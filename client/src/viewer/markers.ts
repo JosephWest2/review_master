@@ -1,4 +1,5 @@
 import type { Side } from "../api";
+import type { Kind } from "../comments/model";
 import { element } from "./paint";
 import type { Found, Rows } from "./rows";
 
@@ -10,7 +11,7 @@ export interface Marker {
   // Tells apart the threads on one line. An annotation opens its whole line.
   id?: string;
   title: string;
-  kind: "comment" | "draft" | "resolved" | "annotation";
+  kind: Kind | "annotation";
   unread?: boolean;
   open(row: number, stripLines?: Partial<Record<Side, number>>): void;
 }
@@ -71,17 +72,26 @@ export function markerLayer(
       hovered = mark;
       describe(mark);
     };
-    mark.onpointerleave = () => {
+    let from: PointerEvent | undefined;
+    mark.onpointerleave = (e) => {
       hovered = undefined;
       preview.hidden = true;
+      // A press that leaves it marks lines, like one beside it.
+      if (from && !strip && e.buttons & 1)
+        mark.parentElement?.dispatchEvent(
+          new PointerEvent("pointerdown", from),
+        );
+      from = undefined;
     };
     let pressed: Map<string, Located> | undefined;
     mark.onpointerdown = (e) => {
       e.stopPropagation();
+      from = e;
       pressed = drawn.get(mark);
     };
     mark.onclick = (e) => {
       e.stopPropagation();
+      from = undefined;
       preview.hidden = true;
       const now = drawn.get(mark) ?? new Map<string, Located>();
       // A mark that arrived during the press is not what was clicked.
@@ -142,7 +152,12 @@ export function markerLayer(
       mark.className = `marker ${first.kind}${group.some((m) => m.unread) ? " unread" : ""}${group.length > 9 ? " many" : ""}`;
       mark.ariaLabel = group.map((m) => m.title).join("\n");
       if (top !== undefined) mark.style.top = `${top}px`;
-      else mark.textContent = group.length > 1 ? String(group.length) : "";
+      else {
+        const sign =
+          mark.querySelector("i") ?? mark.appendChild(element("i", "sign-of"));
+        sign.dataset.kind = first.kind;
+        sign.textContent = group.length > 1 ? String(group.length) : "";
+      }
       return mark;
     });
     for (const node of old)

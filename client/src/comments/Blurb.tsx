@@ -20,8 +20,10 @@ import {
   heldAt,
   moved,
   outsideReview,
+  type standing,
   type Thread,
 } from "./model";
+import { Sign } from "./Sign";
 
 export function Blurb(props: {
   anchor: Anchor;
@@ -37,7 +39,8 @@ export function Blurb(props: {
   hold: boolean;
   canPush: boolean;
   push: boolean;
-  heard: boolean;
+  // Of the discussion, or of a new comment once it is sent.
+  stands: ReturnType<typeof standing>;
   togglePush: (value: boolean, body: string) => void;
   active: boolean;
   // Why nothing can be sent any more.
@@ -201,7 +204,8 @@ export function Blurb(props: {
         {(t) => (
           <>
             <div class="threadState">
-              <strong>{published() ? t().state : "Held"}</strong>
+              <Sign kind={props.stands.kind} />
+              <strong>{props.stands.text}</strong>
               <Show when={t().state_session}>
                 {(session) => (
                   <span class="cut" title={session()}>
@@ -212,8 +216,9 @@ export function Blurb(props: {
               <Show when={t().addressed_in}>
                 in revision {t().addressed_in}
               </Show>
-              <Show when={t().claimed_by}>
-                <span>Claimed by {t().claimed_by}</span>
+              {/* It can answer and go on. */}
+              <Show when={props.stands.rank !== 1 && t().claimed_by}>
+                {(session) => <span>Still taken by {session()}</span>}
               </Show>
               <Show when={t().intent}>
                 Original label · {t().intent?.replaceAll("_", " ")}
@@ -312,14 +317,16 @@ export function Blurb(props: {
             props.change(value);
           }}
         />
-        <Show when={props.active && props.push}>
-          <div class="listening" role="status">
-            {/* Both lines keep their place, so the box fits either. */}
-            <span classList={{ shown: props.heard }}>
-              An agent is listening.
-            </span>
-            <span classList={{ shown: !props.heard }}>
-              No agent is listening. The next one will get this.
+        <Show when={props.active && !props.thread}>
+          <div class="threadState" role="status">
+            <Sign kind={props.stands.kind} />
+            <span>
+              <strong>{props.stands.text}</strong>
+              {props.stands.kind === "held"
+                ? " until you publish or answer"
+                : props.stands.kind === "comment"
+                  ? " once you post it"
+                  : ""}
             </span>
           </div>
         </Show>

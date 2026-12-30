@@ -507,15 +507,7 @@ export function secondPane(
       ),
     );
     return (
-      <div
-        class="panes"
-        ref={panes}
-        data-place={shown() ? place() : undefined}
-        style={{
-          "--second-width": `${secondWidth.value()}%`,
-          "--second-height": `${secondHeight.value()}%`,
-        }}
-      >
+      <div class="panes" ref={panes} data-place={shown() ? place() : undefined}>
         <div class="mainPane">{props.children}</div>
         <Show when={shown()}>
           <Pane />

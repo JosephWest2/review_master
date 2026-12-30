@@ -1,11 +1,13 @@
 .marker.annotation {
   --note: var(--annotation);
 }
-.code .marker.annotation {
+.sign-of[data-kind="annotation"] {
+  --note: var(--annotation);
+  width: min(var(--sign-width), var(--sign-height));
   border-radius: 50%;
-}
-.code .marker.annotation::after {
-  display: none;
+  &::after {
+    content: none;
+  }
 }
 .threadMarks .marker.annotation {
   left: auto;
@@ -14,16 +16,18 @@
 /* A comment and a note on one line share the room before its number. */
 .code .marker:has(+ .annotation),
 .code .marker + .marker.annotation {
-  width: var(--pair);
-  min-width: 0;
-  --pair: min(1.06rem, (var(--mark-room) - 0.06rem) / 2);
+  --pair: min(1.2rem, (var(--mark-room) - 0.06rem) / 2);
+  --sign-width: var(--pair);
+  width: calc(var(--mark-left) + var(--pair));
 }
-.code .marker.many:has(+ .annotation) {
+.code .marker.many:has(+ .annotation) > .sign-of {
   /* A bold digit is up to 0.7 of this wide in some system fonts. */
   font-size: min(0.78rem, var(--pair) * 0.7);
 }
 .code .marker + .marker.annotation {
   left: calc(var(--mark-left) + var(--mark-room) - var(--pair));
+  width: var(--pair);
+  padding-left: 0;
 }
 .annotationBox .contents section {
   padding: 1rem;
