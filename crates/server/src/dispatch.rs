@@ -143,6 +143,14 @@ fn unpack_items(input: &mut Value) -> Result<()> {
                     "Use letters, digits, underscores or dashes in an item id",
                 ));
             }
+            for name in ["lines", "base_lines"] {
+                let ranges = fields.get(name).and_then(Value::as_array);
+                if ranges.is_some_and(|all| all.iter().any(Value::is_number)) {
+                    return Err(invalid(format!(
+                        "Give {name} as a list of ranges, such as [[12,30]]"
+                    )));
+                }
+            }
             let section = match (fields.remove("section"), fields.remove("priority")) {
                 (Some(_), Some(_)) => return Err(invalid("Give only one section title")),
                 (Some(Value::String(s)), None) | (None, Some(Value::String(s))) => Some(s),

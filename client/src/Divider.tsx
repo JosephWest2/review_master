@@ -1,4 +1,9 @@
-import { createSignal, onCleanup } from "solid-js";
+import {
+  createRenderEffect,
+  createRoot,
+  createSignal,
+  onCleanup,
+} from "solid-js";
 import { request } from "./api";
 import { control, is } from "./commands";
 import { compactWindow } from "./look";
@@ -12,7 +17,7 @@ function size(key: string, initial: number, min: number, max: number) {
 }
 
 export const panelWidth = size("viewer.panel_width", 0, 200, 2000);
-export const listHeight = size("viewer.list_height", 0, 15, 85);
+export const listHeight = size("viewer.list_height", 0, 1, 85);
 export const splitWidth = size("viewer.split_width", 50, 20, 80);
 // The share of the pane that comes after the divider.
 export const secondWidth = size("viewer.second_width", 50, 20, 80);
@@ -24,6 +29,54 @@ export const sizes = [
   secondWidth,
   secondHeight,
 ];
+
+// The sizes are set on the elements that have them, by rules in the layer of the
+// settings, so that any rule of the person's own stylesheet wins. A custom
+// property would style everything inside them again in each frame of a drag, and with
+// it all the code.
+const sheet = new CSSStyleSheet();
+sheet.replaceSync(`
+  @layer look {
+    aside {}
+    .panelEdge {}
+    .reading:not(:has(.items[hidden])) {}
+    .splitTrack,
+    .code.split ~ .panBars .panBar:first-child,
+    .split .cell:first-child,
+    .lane[data-side="base"] {}
+    .lane[data-side="head"] {}
+    .panes[data-place="right"] > .secondPane {}
+    .panes[data-place="bottom"] > .secondPane {}
+  }
+`);
+document.adoptedStyleSheets.splice(-1, 0, sheet);
+// Only the values change. A new text for a sheet with a layer styles the whole page.
+const [aside, panelEdge, list, left, right, beside, below] = Array.from(
+  (sheet.cssRules[0] as CSSLayerBlockRule).cssRules,
+  (rule) => (rule as CSSStyleRule).style,
+);
+createRoot(() => {
+  const share = (pane: typeof panelWidth) => `round(${pane.value()}%, 1px)`;
+  createRenderEffect(() => {
+    const width = panelWidth.value() ? `${panelWidth.value()}px` : "22rem";
+    aside.width = `min(${width}, var(--panel-max))`;
+    panelEdge.left = `calc(${aside.width} - 3px)`;
+  });
+  createRenderEffect(() => {
+    list.height = listHeight.value() ? share(listHeight) : "";
+    list.maxHeight = listHeight.value() ? "none" : "";
+  });
+  createRenderEffect(() => {
+    left.width = `clamp(min(50%, var(--split-min)), ${share(splitWidth)}, 100% - var(--split-min))`;
+    right.left = `calc(${left.width} + var(--split-handle))`;
+  });
+  createRenderEffect(() => {
+    beside.width = share(secondWidth);
+  });
+  createRenderEffect(() => {
+    below.height = share(secondHeight);
+  });
+});
 
 let version = 0;
 let writes = Promise.resolve();
@@ -127,7 +180,15 @@ export function Divider(props: {
     if (second) {
       const own = parent.getBoundingClientRect();
       const initial = vertical ? own.width : own.height;
-      return { unit, initial, min: pane.min, max: pane.max };
+      // Such as "min(204.8px, 67%)", as second.css has it for a pane below.
+      const least = getComputedStyle(parent).minHeight;
+      const floors = Array.from(
+        least.matchAll(/([\d.]+)(px|%)/g),
+        ([, n, of]) => (of === "%" ? Number(n) : Number(n) / unit),
+      );
+      const floor = floors.length ? Math.min(pane.max, ...floors) : 0;
+      const min = Math.max(pane.min, floor);
+      return { unit, initial, min, max: pane.max };
     }
     const initial = vertical
       ? edge.left + (panel ? edge.width / 2 : 0) - box.left
@@ -140,7 +201,7 @@ export function Divider(props: {
       const floor = parseFloat(
         getComputedStyle(parent).getPropertyValue("--split-min"),
       );
-      min = Math.min(50, Math.max(min, Math.ceil(floor / unit)));
+      min = Math.min(50, Math.max(min, floor / unit));
       max = 100 - min;
     } else {
       const list = handle.previousElementSibling;
@@ -152,11 +213,8 @@ export function Divider(props: {
         const rows =
           tree.clientHeight - parseFloat(getComputedStyle(tree).minHeight);
         const floor = parseFloat(getComputedStyle(list).minHeight);
-        min = Math.min(max, Math.max(min, Math.ceil(floor / unit)));
-        max = Math.min(
-          max,
-          Math.floor((initial + Math.min(room, rows)) / unit),
-        );
+        min = Math.min(max, Math.max(min, floor / unit));
+        max = Math.min(max, (initial + Math.min(room, rows)) / unit);
       }
     }
     return { unit, initial, min, max };
@@ -165,19 +223,20 @@ export function Divider(props: {
     { initial, unit, min, max }: ReturnType<typeof measure>,
     delta: number,
   ) {
-    const next = Math.max(
-      min,
-      Math.min(max, Math.round((initial + delta) / unit)),
-    );
-    // A window limit can put the displayed edge outside the whole-number
-    // range. Never snap it back in the opposite direction or save that limit.
+    const size = Math.max(min, Math.min(max, (initial + delta) / unit));
+    // The styles round a percentage to the pixel, so two decimals are exact.
+    const next = panel ? Math.round(size) : Math.round(size * 100) / 100;
+    // At a window limit the edge stays, and the limit is not saved.
     const offset = next * unit - initial;
-    return offset * Math.sign(delta) > 0.02 ? next : undefined;
+    return offset * Math.sign(delta) > 0.5 ? next : undefined;
   }
   function nudge(direction: number) {
     if (drag) return;
     const bounds = measure();
-    const next = move(bounds, sign * direction * (panel ? 10 : bounds.unit));
+    const { initial, unit } = bounds;
+    // The keys go from one whole number to the next.
+    const to = Math.round(initial / unit + sign * direction * (panel ? 10 : 1));
+    const next = move(bounds, to * unit - initial);
     if (next !== undefined) save(next);
   }
   const back = () => nudge(-1);

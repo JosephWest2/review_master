@@ -313,8 +313,18 @@ async fn handle(
                 let command = request.strip_suffix('\n')?;
                 let result = match command {
                     "sessions" => api.sessions().await,
-                    _ if command.starts_with("open ") => {
+                    _ if command.starts_with("show ") => {
                         Ok(shown(api.open_window(&command[5..]).await))
+                    }
+                    // From the MCP server of an agent that runs since before an update. It
+                    // knows no answer for a page that is not on screen, and passes this on.
+                    _ if command.starts_with("open ") => {
+                        match api.open_window(&command[5..]).await {
+                            found @ Some(Shown::Opened | Shown::Offered) => Ok(shown(found)),
+                            _ => Err(anyhow!(
+                                "Nothing is on screen: Review Master was updated, and this agent still uses the one from before. Restart the agent, or open the app with rvw open and try again."
+                            )),
+                        }
                     }
                     _ if command.starts_with(AWAIT) => tokio::select! {
                         found = api.await_window(&command[AWAIT.len()..]) => Ok(shown(found)),

@@ -388,9 +388,12 @@ fn show_opens_a_project_by_path_alone() {
         mcp.send("tools/call", json!({"name":"show","arguments":tour}));
         let field = mcp.receive();
         assert_eq!(field["isError"], true);
+        let stops = r#"[{"path":"f","lines":[1,1],"narration":"First"}]"#;
+        let stops = h.refused(&["show", "--locations", stops]);
         for text in [
             String::from_utf8(flag.stderr).unwrap(),
             field["content"][0]["text"].to_string(),
+            stops["message"].to_string(),
         ] {
             assert!(text.contains(rvw_server::operations::TOUR), "{text}");
         }
@@ -416,6 +419,13 @@ fn a_reading_list_opens_at_its_first_entry() {
         "--items",
         &items,
     ];
+    // `show` takes one range, and an entry a list of them.
+    let one = r#"[{"path":"f","lines":[1,1]}]"#;
+    let error = h.refused(&["reading-list", "set", "--title", "x", "--items", one]);
+    assert!(
+        error["message"].as_str().unwrap().contains("[[12,30]]"),
+        "{error}"
+    );
     // Nothing is open, and nothing has to be.
     let quiet = call(&[&set[..], &["--quiet"]].concat());
     assert_eq!(quiet["view"], Value::Null);

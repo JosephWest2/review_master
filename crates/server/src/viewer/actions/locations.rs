@@ -25,6 +25,10 @@ pub(super) struct Place {
 }
 
 pub(super) fn places(input: &Value, notes: bool) -> Result<Vec<Place>> {
+    let narrated = |p: &Value| p.get("narration").is_some();
+    if !notes && input.as_array().is_some_and(|all| all.iter().any(narrated)) {
+        return Err(invalid(crate::operations::TOUR));
+    }
     let places: Vec<Place> = decode(input.clone())?;
     if !(1..=256).contains(&places.len()) {
         return Err(invalid("Give 1 to 256 locations"));

@@ -188,7 +188,8 @@ export async function ownStylesheet(page, repo, env, rvw, openPlain) {
     await drawn(".code", "line-height", "0px");
     await few(".code .row", 1500);
     await few(".file", 1500);
-    write(":root { --interface-scale: 0; } .code { font: 13px / 18px monospace; }");
+    write(`:root { --interface-scale: 0; } .code { font: 13px / 18px monospace; }
+      [data-area="second-pane"] { width: 321px; height: 321px; }`);
     await spacing(18);
     await point(page, "pear7 ", "weigh");
     await page.keyboard.press("w");
@@ -197,6 +198,10 @@ export async function ownStylesheet(page, repo, env, rvw, openPlain) {
     await point(page, "pear7 ", "weigh");
     await page.keyboard.press("v");
     await named("second-pane");
+    // Its size wins over the one from dragging the edge.
+    const place = await page.locator(".panes").getAttribute("data-place");
+    const side = place === "bottom" ? "height" : "width";
+    await drawn('[data-area="second-pane"]', side, "321px");
     await page.keyboard.press("q");
     await page.keyboard.press("Control+f");
     await named("find-bar");
