@@ -4385,7 +4385,7 @@ async fn repository_list_and_progress_survive_restart_without_a_review() {
         .unwrap();
     let mut replacement = reading_list();
     replacement.title = "New".into();
-    db.set_reading_list("other".into(), None, replacement)
+    db.replace_reading_list("other".into(), None, replacement)
         .await
         .unwrap();
     let view = db.list_view("example".into()).await.unwrap();
@@ -4587,6 +4587,80 @@ async fn pause_items<T: Send + 'static>(
 }
 
 #[tokio::test]
+async fn a_new_list_does_not_drop_the_entries_of_another_agent_unasked() {
+    let (db, _) = list_store().await;
+    db.set_reading_list("s".into(), None, reading_list())
+        .await
+        .unwrap();
+    db.add_own_items(None, repo_target(), vec![extra("mine")])
+        .await
+        .unwrap();
+    let at = |id: &str| Item {
+        target: json!(format!("{id}.rs")),
+        ..extra(id)
+    };
+    let with = |ids: &[&str]| ReadingList {
+        title: "New".into(),
+        items: ids.iter().map(|id| at(id)).collect(),
+        ..reading_list()
+    };
+    let ids = async || {
+        let list = db.reading_list("example".into()).await.unwrap();
+        let ids: Vec<_> = list.items.into_iter().map(|i| i.id).collect();
+        (list.title, ids.join(" "))
+    };
+    let key = || Some("retry".to_owned());
+    let refused = db
+        .set_reading_list("other".into(), key(), with(&["b"]))
+        .await;
+    let Err(Error::Conflict(Conflict::OtherItems { title, count })) = refused else {
+        panic!("{refused:?}");
+    };
+    assert_eq!((title.as_str(), count), ("Time", 1));
+    assert_eq!(ids().await, ("Time".into(), "a mine".into()));
+    // Its id alone, at another place, does not keep an entry.
+    let refused = db
+        .set_reading_list("other".into(), None, with(&["b", "a"]))
+        .await;
+    assert!(
+        matches!(
+            refused,
+            Err(Error::Conflict(Conflict::OtherItems { count: 1, .. }))
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(ids().await, ("Time".into(), "a mine".into()));
+    // One that has them is no loss, and nor is one's own list. Here the person has an
+    // entry at the same place, which takes the other one in.
+    let mut both = with(&["b"]);
+    both.items.push(extra("a"));
+    db.set_reading_list("other".into(), key(), both.clone())
+        .await
+        .unwrap();
+    assert_eq!(ids().await, ("New".into(), "b mine".into()));
+    db.remove_own_reading_list(None, "example".into())
+        .await
+        .unwrap();
+    db.set_reading_list("s".into(), None, reading_list())
+        .await
+        .unwrap();
+    db.set_reading_list("other".into(), None, both)
+        .await
+        .unwrap();
+    assert_eq!(ids().await, ("New".into(), "b a".into()));
+    db.add_own_items(None, repo_target(), vec![extra("mine")])
+        .await
+        .unwrap();
+    db.replace_reading_list("other".into(), None, with(&["c"]))
+        .await
+        .unwrap();
+    db.set_reading_list("other".into(), None, with(&["d"]))
+        .await
+        .unwrap();
+    assert_eq!(ids().await, ("New".into(), "d mine".into()));
+}
+
+#[tokio::test]
 async fn addition_refuses_a_replaced_or_removed_repository_list() {
     for action in ["replace", "remove", "recreate"] {
         let (db, kind) = list_store().await;
@@ -4607,7 +4681,7 @@ async fn addition_refuses_a_replaced_or_removed_repository_list() {
         }
         if action != "remove" {
             // Even an identical replacement is a different list.
-            db.set_reading_list("other".into(), None, reading_list())
+            db.replace_reading_list("other".into(), None, reading_list())
                 .await
                 .unwrap();
         }

@@ -311,7 +311,14 @@ fn cli() -> Command {
         );
     let mut list = Command::new("reading-list")
         .subcommand_required(true)
-        .about("Manage the repository reading list");
+        // In the overview it stands for the whole group.
+        .about(
+            OPERATIONS
+                .iter()
+                .find(|op| op.action == Action::SetList)
+                .map(|op| settings.description(op))
+                .unwrap_or_default(),
+        );
     let mut index = Command::new("index")
         .subcommand_required(true)
         .about("Build, attach or remove precise navigation indexes")
@@ -428,7 +435,8 @@ fn arguments(op: &Operation, m: &ArgMatches) -> Result<Value> {
                 | "claim"
                 | "release"
                 | "modified"
-                | "tour"
+                | "replace"
+                | "quiet"
                 | "clear"
                 | "discard"
                 | "close"
@@ -596,6 +604,13 @@ async fn run() -> Result<ExitCode> {
             && takes_input()
         {
             let tip = "to read the request from a file, use '--input <file>'";
+            e.insert(
+                ContextKind::Suggested,
+                ContextValue::StyledStrs(vec![tip.into()]),
+            );
+        }
+        if e.get(ContextKind::InvalidArg) == Some(&ContextValue::String("--tour".into())) {
+            let tip = rvw_server::operations::TOUR;
             e.insert(
                 ContextKind::Suggested,
                 ContextValue::StyledStrs(vec![tip.into()]),
