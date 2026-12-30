@@ -417,6 +417,9 @@ function Revisions(props: {
   unfold: boolean;
   since: number;
   shown: boolean;
+  // Whether the revision is on screen as the agent sent it.
+  asSent: boolean;
+  back: string;
   whole: () => void;
   changes: (since: number) => void;
   read: (revision: number) => void;
@@ -440,7 +443,7 @@ function Revisions(props: {
           }
         >
           {props.shown
-            ? "Back to the whole review"
+            ? props.back
             : `What changed since revision ${props.since}`}
         </button>
       </Show>
@@ -453,7 +456,7 @@ function Revisions(props: {
                 <span class="spacer">
                   Revision {n}
                   {n === latest() ? " · Newest" : ""}
-                  {n === now() ? " · On screen" : ""}
+                  {n === now() && props.asSent ? " · On screen" : ""}
                 </span>
                 <Show when={n < now()}>
                   <button
@@ -465,7 +468,7 @@ function Revisions(props: {
                     What changed since
                   </button>
                 </Show>
-                <Show when={n !== now()}>
+                <Show when={n !== now() || !props.asSent}>
                   <button
                     type="button"
                     class="link"
@@ -489,6 +492,9 @@ export function Summary(props: {
   revisions: boolean;
   since: number;
   shown: boolean;
+  // Whether the revision is on screen as the agent sent it.
+  asSent: boolean;
+  back: string;
   whole: () => void;
   changes: (since: number) => void;
   read: (revision: number) => void;
@@ -563,6 +569,8 @@ export function Summary(props: {
           unfold={props.revisions}
           since={props.since}
           shown={props.shown}
+          asSent={props.asSent}
+          back={props.back}
           whole={props.whole}
           changes={props.changes}
           read={props.read}

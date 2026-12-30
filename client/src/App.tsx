@@ -3479,7 +3479,7 @@ export function App() {
       {
         id: "changes_since",
         name: comparedSince()
-          ? "Back to the whole review"
+          ? wayBack()
           : num() > 1
             ? `What changed since revision ${lastSeen()}`
             : undefined,
@@ -3946,38 +3946,39 @@ export function App() {
         .catch(fail);
     }),
   );
+  // Whether the revision is on screen as the agent sent it.
+  const asSent = () => !shot() && place()?.base_revision === undefined;
+  const wayBack = () =>
+    stale() ? `Back to revision ${num()}` : "Back to the whole review";
+  // The way to the newest revision, from an older one.
+  const toNewest = () => {
+    if (!stale()) return;
+    const news = !entry()?.opened;
+    return {
+      text: news
+        ? "The agent has sent changes"
+        : `Revision ${num()} of ${latest()}`,
+      short: news ? "New changes" : `Revision ${num()}`,
+      action: news ? "Open the new version" : "Back to the newest",
+      news,
+      run: () => switchTo(latest()),
+    };
   };
   // What is on screen instead of the newest revision as the agent sent it, and
-  // the way there.
+  // the way back.
   const standing = createMemo(() => {
     if (!review()) return;
+    if (asSent()) return toNewest();
     const from = comparedSince();
-    if (stale()) {
-      const news = !entry()?.opened;
-      const run = () => switchTo(latest());
-      if (news)
-        return {
-          text: "The agent has sent changes",
-          short: "New changes",
-          action: "Open the new version",
-          news,
-          run,
-        };
-      return {
-        text: from
-          ? `What changed from revision ${from} to ${num()}`
-          : `Revision ${num()} of ${latest()}`,
-        short: `Revision ${num()}`,
-        action: "Back to the newest",
-        run,
-      };
-    }
-    if (!shot() && from === undefined) return;
     const other = compared() ? "Another comparison" : "No comparison";
+    const changes = stale()
+      ? `What changed from revision ${from} to ${num()}`
+      : `What changed since revision ${from}`;
     return {
-      text: from ? `What changed since revision ${from}` : other,
+      text: from ? changes : other,
       short: from ? `Since revision ${from}` : other,
-      action: "Back to the whole review",
+      action: wayBack(),
+      news: false,
       run: whole,
     };
   });
@@ -4053,6 +4054,22 @@ export function App() {
                       </span>
                       <span class="link">{now().action}</span>
                       <Icon name={now().news ? "right" : "close"} />
+                    </button>
+                  )}
+                </Show>
+                {/* Beside what is on screen, the newest has a short form. */}
+                <Show when={!asSent() && toNewest()}>
+                  {(to) => (
+                    <button
+                      type="button"
+                      class="newest"
+                      classList={{ warning: to().news }}
+                      aria-label={to().action}
+                      title={to().action}
+                      onClick={() => to().run()}
+                    >
+                      <span>{to().news ? to().short : "Newest"}</span>
+                      <Icon name="right" />
                     </button>
                   )}
                 </Show>
@@ -4594,6 +4611,8 @@ export function App() {
                   revisions={summary() === "revisions"}
                   since={lastSeen()}
                   shown={!!comparedSince()}
+                  asSent={asSent()}
+                  back={wayBack()}
                   whole={fromSummary(whole)}
                   changes={fromSummary(since)}
                   read={fromSummary(switchTo)}
@@ -4660,7 +4679,7 @@ export function App() {
               <span class="cut">
                 {/* In here it takes no room from the buttons, which could wrap. */}
                 <output>{building()}</output>
-                {named()} {standing() ? ` · Revision ${num()}` : ""}
+                {named()} {standing() && !shot() ? ` · Revision ${num()}` : ""}
               </span>
               <Show when={git()}>
                 <button

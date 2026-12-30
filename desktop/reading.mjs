@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { changeAndRead } from "./installation.mjs";
 import { frames } from "./navigation.mjs";
-import { since, whole as wholeReview } from "./responses.mjs";
+import { news, openRevision, since, whole as wholeReview } from "./responses.mjs";
 
 const paragraph =
   "The scale is read before the total is written, so that the evening count includes the last basket. ".repeat(
@@ -91,6 +91,82 @@ async function stepsOverRemoved(page, { git, commit, repo }) {
 
 // What a person does with a review from an agent: read its notes beside the code,
 // answer it, and see what the next revision changed.
+// The bar says what is on screen, also while a newer revision waits, and leads back to
+// the revision as it was sent. `answered` has an answer to the first of its three
+// revisions, and `open` has none.
+async function olderRevisions(page, agent, answered, open) {
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  const bar = async (...names) => {
+    await button(names.at(-1)).waitFor();
+    const all = page.locator(".standing button");
+    assert.deepEqual(await all.evaluateAll((els) => els.map((el) => el.ariaLabel)), names);
+  };
+  const footer = () => page.locator("footer").textContent();
+  const summary = page.locator(".revisions");
+  // "Since" is since the answer, and without one since the revision before.
+  await button("Summary").click();
+  await summary.getByText("What changed since revision 1", { exact: true }).click();
+  await bar("What changed since revision 1 · Back to the whole review");
+  const changedBase = page.getByText("The submitted base also changed.");
+  assert.equal(await changedBase.count(), 0);
+  agent("revise", { review_id: answered, head: "second", base: "change" });
+  await bar("What changed from revision 1 to 3 · Back to revision 3", "Open the new version");
+  // In a narrow window both are still there, and in the window.
+  await page.setViewportSize({ width: 700, height: 720 });
+  for (const el of await page.locator(".standing button").all()) {
+    const inside = await el.evaluate((el) => {
+      const [own, bar] = [el, el.parentElement].map((e) => e.getBoundingClientRect());
+      return own.width > 20 && own.right <= bar.right + 1;
+    });
+    assert.ok(inside, "a way out of the comparison is cut off");
+  }
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await button("What changed from revision 1 to 3 · Back to revision 3").click();
+  await bar("The agent has sent changes · Open the new version");
+  await news(page).click();
+  await news(page).waitFor({ state: "detached" });
+  // Revisions 1 and 3 have the same base. That of 4 is another.
+  await since(page, 1);
+  await changedBase.waitFor();
+  await openRevision(page, 2);
+  await bar("Revision 2 of 4 · Back to the newest");
+  await since(page, 1);
+  await bar("What changed from revision 1 to 2 · Back to revision 2", "Back to the newest");
+  assert.equal(await changedBase.count(), 0);
+
+  // Another commit is no revision.
+  await openRevision(page, 1);
+  await bar("Revision 1 of 4 · Back to the newest");
+  assert.match(await footer(), /Revision 1/);
+  await button("At").click();
+  await page.locator(".picker input").fill("second");
+  await page.locator(".picker input").press("Enter");
+  await bar("Another comparison · Back to revision 1", "Back to the newest");
+  assert.doesNotMatch(await footer(), /Revision/);
+  await button("Summary").click();
+  await summary.locator("summary").click();
+  await button("Open revision 1").waitFor();
+  assert.doesNotMatch(await summary.textContent(), /On screen/);
+  await page.keyboard.press("Escape");
+  await button("Another comparison · Back to revision 1").click();
+  await bar("Revision 1 of 4 · Back to the newest");
+  await page.locator(".code").press("d");
+  await bar("No comparison · Back to revision 1", "Back to the newest");
+  // Summary leads back to it too, and to the newest.
+  await openRevision(page, 1);
+  await bar("Revision 1 of 4 · Back to the newest");
+  await button("Revision 1 of 4 · Back to the newest").click();
+  await page.locator(".standing button").waitFor({ state: "detached" });
+
+  agent("revise", { review_id: open, head: "second" });
+  const { url } = agent("revise", { review_id: open, head: "change" });
+  await page.goto(url);
+  await button("Summary").click();
+  await summary.getByText("What changed since revision 2", { exact: true }).waitFor();
+  await page.keyboard.press("Escape");
+  agent("withdraw", { review_id: open });
+}
+
 export async function readReview(page, root, env, rvw) {
   const repo = join(root, "harvest");
   const options = { cwd: repo, env: { ...env, RVW_SESSION: "harvest" }, encoding: "utf8" };
@@ -436,8 +512,16 @@ export async function readReview(page, root, env, rvw) {
   await page.keyboard.press("j");
   await at(".cargo/audit.txt", "fresh 60");
   await page.locator('.file[data-path=".cargo/audit.txt"]').click();
+  // A step that the daemon hears of after a show wins over it.
+  const heard = (text) =>
+    page.waitForResponse((r) => {
+      if (!r.url().endsWith("/owner/viewer_state") || !r.ok()) return false;
+      return r.request().postDataJSON().context.target?.text === text;
+    });
+  let step = heard("measured");
   await page.keyboard.press("k");
   await entry(0);
+  await step;
   // The lines of an entry are those of the review. With another commit on screen the
   // name opens only the file, and a click on the entry brings the review's own.
   const another = async () => {
@@ -453,8 +537,10 @@ export async function readReview(page, root, env, rvw) {
   await byName("audit.txt");
   await page.locator('.code[aria-label=".cargo/audit.txt"]').waitFor();
   assert.ok(await button("Check off and next").isDisabled());
+  step = heard("fresh 20");
   await page.locator(".itemLink").nth(2).click();
   await at(".cargo/audit.txt", "fresh 20");
+  await step;
   // Nor does a check record an entry that is open with other lines.
   await another();
   await at(".cargo/audit.txt", "line 20");
@@ -470,9 +556,11 @@ export async function readReview(page, root, env, rvw) {
   for (let i = 0; i < 2; i++) await page.locator(".itemLink").nth(2).click();
   await frames(page);
   assert.equal(loads.length, 1, JSON.stringify(loads));
+  step = heard("fresh 20");
   own.resolve();
   await notices.filter({ hasText: "Showing the lines of this entry" }).waitFor();
   await at(".cargo/audit.txt", "fresh 20");
+  await step;
   await page.locator(".progress").filter({ hasText: "2/3" }).waitFor();
   await page.unroute("**/owner/get_review");
   // One without lines opens at the first change, also with another commit on screen.
@@ -512,16 +600,8 @@ export async function readReview(page, root, env, rvw) {
   await at("basket/count.txt", "measured");
   await page.keyboard.press("j");
   await instead.waitFor();
-  // A step that the daemon hears of after a show wins over it.
-  const heard = (text) =>
-    page.waitForResponse((r) => {
-      if (!r.url().endsWith("/owner/viewer_state") || !r.ok()) return false;
-      return r.request().postDataJSON().context.target?.text === text;
-    });
-  let step = heard("measured");
   await button("Show read files").click();
   await stepsOverRemoved(page, { git, commit, repo });
-  await step;
   agent("withdraw", { review_id: other.review_id });
   // A step from a file under its old name goes on from the new one, also when the
   // part of the list that is there has neither.
@@ -537,10 +617,8 @@ export async function readReview(page, root, env, rvw) {
   const near = page.waitForResponse(
     (r) => r.url().endsWith("/owner/file_tree") && r.request().postDataJSON().changed_only,
   );
-  step = heard("fresh 20");
   await page.goto(moved.url);
   await at("basket/count.txt", "measured");
-  await step;
   await (await near).finished();
   await button("Summary").click();
   await page
@@ -556,11 +634,9 @@ export async function readReview(page, root, env, rvw) {
   await page.locator(".code").focus();
   await page.keyboard.press("k");
   await at("store/count.txt", "measured");
-  step = heard("fresh 20");
   await page.unrouteAll({ behavior: "wait" });
   agent("withdraw", { review_id: moved.review_id });
 
-  await step;
   // A diagram that is drawn after the code is shown does not move it.
   const drawn = Promise.withResolvers();
   const later = (route) => drawn.promise.then(() => route.continue());
@@ -756,6 +832,7 @@ export async function readReview(page, root, env, rvw) {
   // The base keeps the name it had in the first revision.
   const base = page.locator('.selector[aria-label="Compare with"]');
   assert.equal((await base.textContent()).trim(), "main");
+  await olderRevisions(page, agent, review.review_id, submit("Unanswered harvest").review_id);
 
   // A changed setting is named as in Settings. Its notice goes by itself, but not
   // from under the pointer.

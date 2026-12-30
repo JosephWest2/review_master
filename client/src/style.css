@@ -636,6 +636,27 @@ header {
     display: none;
   }
 }
+/* Two buttons need the short words sooner. What is on screen comes first. */
+@container (max-width: 29rem) {
+  .standing:has(.newest) .short {
+    display: block;
+  }
+  .standing:has(.newest) .long {
+    display: none;
+  }
+}
+@container (max-width: 20rem) {
+  .standing .newest span {
+    display: none;
+  }
+}
+.standing .newest {
+  flex: none;
+}
+.standing :where(.newest) svg {
+  display: block;
+  color: inherit;
+}
 @container (max-width: 17rem) {
   .standing .short {
     display: block;
