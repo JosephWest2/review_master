@@ -115,6 +115,8 @@ export async function closesWhatIsPointedAt(page, review, window) {
     const text = await moveToName(page, "salesTax(net);", "salesTax", "head");
     await page.mouse.down();
     await page.mouse.move(text[0] + 60, text[1], { steps: 4 });
+    // The mark follows the pointer in the next frame.
+    await frames(page);
     await page.mouse.up();
     const marked = () => page.evaluate(() => CSS.highlights.get("selection")?.size ?? 0);
     assert.ok(await marked());
