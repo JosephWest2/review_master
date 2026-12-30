@@ -3385,8 +3385,8 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
   const extra = { repo, items: [{ id: "more", path, lines: [[300, 300]], section: "More" }] };
   assert.equal(agent("add-items", extra).not_shown, undefined);
   await page.locator('[data-item="more"].current').waitFor();
-  await row(page, "300").waitFor();
   // Whoever writes stays there.
+  await page.locator(".source").filter({ hasText: "stable 300" }).hover();
   await page.keyboard.press("c");
   const field = page.locator(".blurb textarea");
   await field.fill("Half");
