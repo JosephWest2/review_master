@@ -377,7 +377,7 @@ export function Reading(props: {
                   {(title) => <h3>{title()}</h3>}
                 </Show>
                 <div
-                  class="item"
+                  class="item pressable"
                   data-item={id}
                   ref={row}
                   classList={{
@@ -491,7 +491,7 @@ export function Reading(props: {
                           props.range.last === part().last;
                         return (
                           <div
-                            class="rangeRow"
+                            class="rangeRow pressable"
                             classList={{
                               current: current(),
                               read: part().read,
