@@ -18,6 +18,7 @@ macro_rules! note {
     }};
 }
 
+mod app;
 mod client;
 mod control;
 mod daemon;
@@ -287,7 +288,7 @@ fn cli() -> Command {
         .arg(
             flag("browser")
                 .requires("path")
-                .help("Open the path in a browser"),
+                .help("Open the path in a browser instead of the app"),
         )
         .subcommand(Command::new("stop").about("Stop the local daemon"))
         .subcommand(Command::new("mcp").about("Serve review tools over stdio"))
@@ -298,13 +299,13 @@ fn cli() -> Command {
         )
         .subcommand(
             Command::new("install")
-                .about("Add the MCP server to detected clients and pair the browser")
+                .about("Add the MCP server to detected clients")
                 .arg(flag("dry-run")),
         )
         .subcommand(
             Command::new("open")
-                .about("Open the queue or a review in the running window or browser")
-                .arg(flag("browser").help("Always pair and open the browser"))
+                .about("Open the queue or a review in the desktop app")
+                .arg(flag("browser").help("Pair and open a browser instead"))
                 .arg(flag("without-stylesheet").help("Leave out your own CSS in this window"))
                 .arg(Arg::new("review")),
         );

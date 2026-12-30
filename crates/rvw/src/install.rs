@@ -1,6 +1,6 @@
 //! Plan byte-range edits to user settings. The receipt records only our
 //! generated entry and which containers we created, never unrelated settings.
-use crate::{control, daemon, data};
+use crate::{app, control, daemon, data};
 use anyhow::{Context, Result, ensure};
 use rvw_server::Shown;
 use serde_json::{Value, json, value::RawValue};
@@ -470,9 +470,6 @@ pub async fn install(dry: bool, remove: bool) -> Result<()> {
         say!("No supported MCP clients detected.");
     }
     if dry {
-        if !remove {
-            say!("Would start the daemon on demand and open the browser for pairing");
-        }
         ensure!(
             !crate::LOST.is_completed(),
             "Nothing was changed, and what would change was not shown"
@@ -499,11 +496,6 @@ pub async fn install(dry: bool, remove: bool) -> Result<()> {
     for (change, action) in changes.iter().zip(actions) {
         say!("{action} {NAME} in {}", change.path.display());
     }
-    if !remove {
-        open("", true).await.context(
-            "MCP configuration step completed. To finish browser pairing, run rvw open --browser",
-        )?;
-    }
     Ok(())
 }
 pub async fn open(target: &str, browser: bool) -> Result<()> {
@@ -513,12 +505,12 @@ pub async fn open(target: &str, browser: bool) -> Result<()> {
 pub enum Page {
     /// The file that pairs a browser and opens the target.
     Pair(PathBuf),
-    /// A running window took the target.
+    /// The desktop app took the target.
     Window(Shown),
 }
 pub fn in_window(shown: Shown) -> &'static str {
     match shown {
-        Shown::Opened => "Opened in the Review Master window.",
+        Shown::Opened | Shown::Silent => "Opened in the Review Master window.",
         Shown::Offered => {
             "Someone is typing in the Review Master window, so the page is not open yet. A notice there offers it."
         }
@@ -527,13 +519,10 @@ pub fn in_window(shown: Shown) -> &'static str {
 pub async fn page(target: &str, browser: bool) -> Result<Page> {
     daemon::ensure_running().await?;
     let dir = data::directory()?;
-    let action = if browser { "pair" } else { "open" };
-    let file = control::endpoint(&dir, &format!("{action} {target}")).await?;
-    match file.as_str() {
-        "window" => return Ok(Page::Window(Shown::Opened)),
-        "offered" => return Ok(Page::Window(Shown::Offered)),
-        _ => {}
+    if !browser && !data::settings().in_browser() {
+        return app::show(&dir, target).await.map(Page::Window);
     }
+    let file = control::endpoint(&dir, &format!("pair {target}")).await?;
     ensure!(
         file.starts_with("pair-") && file.ends_with(".html") && !file.contains('/'),
         "Invalid pairing path"

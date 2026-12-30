@@ -4,7 +4,7 @@ use crate::Api;
 use anyhow::{Result, bail, ensure};
 use std::{
     sync::{
-        Arc, Mutex,
+        Arc,
         atomic::{AtomicU64, Ordering},
     },
     time::Duration,
@@ -12,7 +12,7 @@ use std::{
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
     net::UnixStream,
-    sync::{mpsc, oneshot},
+    sync::{mpsc, oneshot, watch},
     time::timeout,
 };
 
@@ -57,6 +57,11 @@ pub fn desktop_environment(command: &mut std::process::Command) {
         "WAYLAND_DISPLAY",
         "XAUTHORITY",
         "XDG_CURRENT_DESKTOP",
+        "XDG_SESSION_TYPE",
+        "XDG_CACHE_HOME",
+        "XDG_DATA_DIRS",
+        "XDG_CONFIG_DIRS",
+        "XMODIFIERS",
         "KDE_SESSION_VERSION",
     ] {
         if let Some(value) = std::env::var_os(key) {
@@ -71,6 +76,8 @@ pub fn desktop_environment(command: &mut std::process::Command) {
 pub enum Shown {
     Opened,
     Offered,
+    /// It is there and did not answer in time.
+    Silent,
 }
 
 type Request = (String, oneshot::Sender<Shown>);
@@ -78,35 +85,54 @@ type Request = (String, oneshot::Sender<Shown>);
 // As many as can ask at the same time, which the slots of the control socket limit.
 const WAITING: usize = 16;
 
-#[derive(Default, Clone)]
-pub(crate) struct Desktop(Arc<Mutex<Option<mpsc::Sender<Request>>>>);
+/// How long a window that runs has for a page. The answer still fits in the time
+/// that a command waits for the control socket.
+const PATIENCE: Duration = Duration::from_secs(8);
+/// How long an app that was just started has until its page is there. It gives up
+/// itself after as long.
+pub const STARTING: Duration = Duration::from_secs(30);
 
-impl Desktop {
-    pub fn connected(&self) -> bool {
-        self.0
-            .lock()
-            .unwrap()
-            .as_ref()
-            .is_some_and(|tx| !tx.is_closed())
-    }
+#[derive(Clone)]
+pub(crate) struct Desktop(Arc<watch::Sender<Option<mpsc::Sender<Request>>>>);
 
-    pub async fn show(&self, path: &str) -> Option<Shown> {
-        let (tx, rx) = oneshot::channel();
-        let sent = self
-            .0
-            .lock()
-            .unwrap()
-            .as_ref()
-            .is_some_and(|sender| sender.try_send((path.to_owned(), tx)).is_ok());
-        if !sent {
-            return None;
-        }
-        timeout(Duration::from_secs(4), rx).await.ok()?.ok()
+impl Default for Desktop {
+    fn default() -> Self {
+        Self(Arc::new(watch::channel(None).0))
     }
 }
 
-// The command stops waiting after a while and opens a browser. A window that
-// needs longer on a busy machine is still the window, so it stays connected.
+fn open(window: &Option<mpsc::Sender<Request>>) -> bool {
+    window.as_ref().is_some_and(|tx| !tx.is_closed())
+}
+
+impl Desktop {
+    pub fn connected(&self) -> bool {
+        open(&self.0.borrow())
+    }
+
+    /// Nothing without a window, also when it closes before it has the page.
+    pub async fn show(&self, path: &str) -> Option<Shown> {
+        self.hand(path, PATIENCE).await
+    }
+
+    async fn hand(&self, path: &str, limit: Duration) -> Option<Shown> {
+        let (tx, rx) = oneshot::channel();
+        let window = self.0.borrow().clone()?;
+        match window.try_send((path.to_owned(), tx)) {
+            Ok(()) => {}
+            Err(mpsc::error::TrySendError::Full(_)) => return Some(Shown::Silent),
+            Err(mpsc::error::TrySendError::Closed(_)) => return None,
+        }
+        drop(window);
+        match timeout(limit, rx).await {
+            Ok(answer) => answer.ok(),
+            Err(_) => Some(Shown::Silent),
+        }
+    }
+}
+
+// The command stops waiting after a while. A window that needs longer on a busy
+// machine is still the window, so it stays connected.
 async fn hand_over(
     mut stream: impl AsyncRead + AsyncWrite + Unpin,
     mut requests: mpsc::Receiver<Request>,
@@ -135,20 +161,45 @@ pub const WITHOUT_STYLESHEET: &str = "?stylesheet=off";
 impl Api {
     pub async fn desktop(&self, mut stream: BufReader<UnixStream>) -> Result<()> {
         let (tx, rx) = mpsc::channel(WAITING);
-        {
-            let mut window = self.desktop.0.lock().unwrap();
-            ensure!(
-                window.as_ref().is_none_or(|sender| sender.is_closed()),
-                "Window already connected"
-            );
-            *window = Some(tx);
-        }
-        let welcome = serde_json::json!({"origin": self.origin, "ticket": self.desktop_ticket()?});
+        // Whoever waits for this window sends it a page now, which it then opens first.
+        let asked = self.desktop.0.receiver_count() > 0;
+        let taken = !self.desktop.0.send_if_modified(|window| {
+            let free = !open(window);
+            if free {
+                *window = Some(tx);
+            }
+            free
+        });
+        ensure!(!taken, "Window already connected");
+        let ticket = self.desktop_ticket()?;
+        let welcome = serde_json::json!({"origin": self.origin, "ticket": ticket, "asked": asked});
         stream.write_all(format!("{welcome}\n").as_bytes()).await?;
-        hand_over(stream, rx).await
+        let ended = hand_over(stream, rx).await;
+        self.app_closed();
+        ended
     }
 
+    /// Nothing if no window runs.
     pub async fn open_window(&self, target: &str) -> Option<Shown> {
+        self.hand_window(target, PATIENCE).await
+    }
+
+    /// The same for an app that is starting, once its window is there.
+    pub async fn await_window(&self, target: &str) -> Option<Shown> {
+        let late = tokio::time::Instant::now() + STARTING;
+        let mut windows = self.desktop.0.subscribe();
+        loop {
+            let there = tokio::time::timeout_at(late, windows.wait_for(open)).await;
+            there.ok()?.ok()?;
+            let left = late.saturating_duration_since(tokio::time::Instant::now());
+            // One that was closing can be the first to be there.
+            if let Some(shown) = self.hand_window(target, left).await {
+                return Some(shown);
+            }
+        }
+    }
+
+    async fn hand_window(&self, target: &str, limit: Duration) -> Option<Shown> {
         let path = if target.is_empty() || target == WITHOUT_STYLESHEET {
             format!("/{target}")
         } else if target.starts_with("view=vw_") || target.starts_with("explore=") {
@@ -161,7 +212,7 @@ impl Api {
         } else {
             format!("/r/{target}")
         };
-        let shown = self.desktop.show(&path).await;
+        let shown = self.desktop.hand(&path, limit).await;
         if shown == Some(Shown::Offered)
             && let Some(view) = target.strip_prefix("view=")
         {
@@ -209,7 +260,7 @@ fn only_review_and_item_links() {
 #[tokio::test(start_paused = true)]
 async fn opens_at_the_same_moment_all_reach_the_window() {
     let (tx, rx) = mpsc::channel(WAITING);
-    let desktop = Desktop(Arc::new(Mutex::new(Some(tx))));
+    let desktop = Desktop(Arc::new(watch::channel(Some(tx)).0));
     let (stream, mut window) = tokio::io::duplex(64);
     tokio::spawn(hand_over(stream, rx));
     tokio::spawn(async move {
@@ -228,11 +279,11 @@ async fn opens_at_the_same_moment_all_reach_the_window() {
 #[tokio::test(start_paused = true)]
 async fn a_slow_window_stays_the_window() {
     let (tx, rx) = mpsc::channel(8);
-    let desktop = Desktop(Arc::new(Mutex::new(Some(tx))));
+    let desktop = Desktop(Arc::new(watch::channel(Some(tx)).0));
     let (stream, mut window) = tokio::io::duplex(64);
     tokio::spawn(hand_over(stream, rx));
     let mut path = [0; 3];
-    assert_eq!(desktop.show("/a").await, None);
+    assert_eq!(desktop.show("/a").await, Some(Shown::Silent));
     window.read_exact(&mut path).await.unwrap();
     assert_eq!(&path, b"/a\n");
     window.write_all(b"+").await.unwrap();
