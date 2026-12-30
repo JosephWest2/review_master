@@ -4,6 +4,8 @@
   position: relative;
   display: grid;
   place-items: center;
+  /* A count as wide as the sign lies over its border. */
+  place-content: center;
   flex: none;
   box-sizing: border-box;
   width: var(--sign-width, 1.2rem);
