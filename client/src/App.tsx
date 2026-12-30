@@ -1219,7 +1219,7 @@ export function App() {
       telling = window.setTimeout(() => {
         const said = messages().some((m) => m.text === listChanged);
         if (!current() && !said) notify(listChanged, false);
-      }, 1000);
+      }, 2000);
       return;
     }
     const next = {

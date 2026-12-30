@@ -3406,11 +3406,21 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
   // says so once.
   const lost = page.locator(".messages .bar").filter({ hasText: "The list changed." });
   const other = { repo, title: "Other", items: [{ id: "else", path, lines: [[1, 1]] }] };
+  agent("add-items", extra);
+  await page.locator('[data-item="more"].current').waitFor();
+  await page.evaluate(() => {
+    window.told = 0;
+    new MutationObserver((changes) => {
+      for (const { addedNodes } of changes)
+        for (const node of addedNodes)
+          if (node.textContent.includes("The list changed.")) window.told++;
+    }).observe(document.querySelector(".messages"), { childList: true });
+  });
   list("set", other);
   await page.locator('[data-item="else"].current').waitFor();
   list("set", { ...input, quiet: true });
-  await lost.first().waitFor();
-  assert.equal(await lost.count(), 1);
+  await lost.waitFor();
+  assert.equal(await page.evaluate(() => window.told), 1);
   agent("add-items", extra);
   await page.locator('[data-item="more"].current').waitFor();
   await lost.waitFor({ state: "detached" });
