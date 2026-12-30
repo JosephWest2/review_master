@@ -132,7 +132,7 @@ pub enum Conflict {
     /// The revision the call named, and the latest one.
     #[error("Revision {0} is not the latest. The latest is revision {1}.")]
     Superseded(u32, u32),
-    #[error("The repository reading list changed during the operation")]
+    #[error("The repository reading list changed during the operation. Try again")]
     StaleList,
     #[error("The item now points somewhere else. Refresh the reading list.")]
     StaleItem,
