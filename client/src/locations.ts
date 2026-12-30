@@ -5,6 +5,7 @@ import {
   onCleanup,
   untrack,
 } from "solid-js";
+import { lastOf } from "./active";
 import type { Comparison, Side, Target } from "./api";
 import { behaviour } from "./behaviour";
 import type { MarkdownEvent } from "./Markdown";
@@ -184,8 +185,10 @@ export function locationLists(
   const regular = slot();
   const [pins, setPins] = createSignal<Slot[]>([]);
   const newest = () => pins().at(-1) ?? regular;
-  const pointed = () => pins().find((pin) => pin.panel?.matches(":hover"));
-  const active = () => pointed() ?? newest();
+  const active = () => {
+    const last = lastOf(pins().map((pin) => pin.panel));
+    return pins().find((pin) => last && pin.panel === last) ?? newest();
+  };
   createEffect(() => {
     if (regular.list()?.by && regular.index() >= 0)
       regular.setCursor(regular.index());
@@ -276,10 +279,13 @@ export function locationLists(
     ...regular,
     pins,
     active,
-    pointed,
+    // The list that the keys for a name are for, which is right under the pointer
+    // or is active while no code is.
     command: () =>
-      pointed() ??
-      (!document.querySelector(".code:hover") ? pins().at(-1) : undefined),
+      pins().find((pin) => pin.panel?.matches(":hover")) ??
+      (pins().length && !document.querySelector(".code:hover")
+        ? active()
+        : undefined),
     find,
     close,
     replace,

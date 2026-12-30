@@ -8,6 +8,7 @@ import {
   Show,
   untrack,
 } from "solid-js";
+import { opens } from "../active";
 import {
   type Comparison,
   type Interval,
@@ -248,6 +249,18 @@ export function feedback(
       else ((inSecond && second.viewer()) || viewer())?.focus();
     }
     inSecond = false;
+  }
+  // The box and the list, each without the other.
+  function closeBox() {
+    setDrafts(saved);
+    setOpen(undefined);
+    if (!menu()) close();
+  }
+  function closeMenu() {
+    setMenu(false);
+    if (prior instanceof HTMLElement && prior.isConnected)
+      prior.focus({ preventScroll: true });
+    else if (!open()) close();
   }
   createEffect(() => {
     if (!menu()) return;
@@ -823,7 +836,7 @@ export function feedback(
     }),
   );
   function toggleMenu() {
-    if (menu()) return close();
+    if (menu()) return closeMenu();
     prior = document.activeElement;
     setDrafts(saved);
     setSelected(0);
@@ -867,12 +880,6 @@ export function feedback(
   }
   const commands = (): Command[] => [
     { id: "feedback", run: toggleMenu },
-    {
-      id: "close",
-      name: "Keep draft and close",
-      enabled: !!open(),
-      run: () => close(),
-    },
     {
       id: "post",
       enabled: active() && !!open(),
@@ -965,6 +972,7 @@ export function feedback(
           data-area="comments"
           ref={(menu) => {
             fades(menu);
+            opens(menu, closeMenu, { scrolls: ".feedbackRows" });
             menu.addEventListener("keydown", pageKey);
           }}
         >
@@ -1156,7 +1164,7 @@ export function feedback(
           send={(body) => send(d, body)}
           discard={() => send(d, "", true)}
           state={changeState}
-          close={() => close()}
+          close={closeBox}
         />
       )}
     </Show>

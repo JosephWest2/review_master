@@ -6,6 +6,7 @@ import {
   Show,
   untrack,
 } from "solid-js";
+import { opens } from "./active";
 import { type Comparison, type Interval, request, type Side } from "./api";
 import { behaviour } from "./behaviour";
 import type { Command } from "./commands";
@@ -730,16 +731,10 @@ export function followCode(
       enabled: !!viewer() || !!second.viewer(),
       run: () => follow("references"),
     },
-    {
-      id: "close",
-      name: "Close message",
-      enabled: !!message() || !!task,
-      run: close,
-    },
   ];
   const Status = () => (
     <Show when={message()}>
-      <div role="status" class="followMessage">
+      <div role="status" class="followMessage" ref={(el) => opens(el, close)}>
         {message()}
       </div>
     </Show>

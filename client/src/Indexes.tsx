@@ -6,6 +6,7 @@ import {
   onMount,
   Show,
 } from "solid-js";
+import { opens } from "./active";
 import { type Comparison, request, type Side } from "./api";
 import { fades } from "./motion";
 import { Keys } from "./Overlay";
@@ -335,7 +336,10 @@ export function Indexes(props: {
   return (
     <section
       class="summary indexes"
-      ref={fades}
+      ref={(el) => {
+        fades(el);
+        opens(el, props.close, { scrolls: ".contents" });
+      }}
       aria-label="Repository indexes"
     >
       <div class="cap bar">

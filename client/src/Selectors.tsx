@@ -7,8 +7,9 @@ import {
   onCleanup,
   Show,
 } from "solid-js";
+import { opens } from "./active";
 import { type Comparison, type Revision, request } from "./api";
-import { choice, closes } from "./commands";
+import { choice } from "./commands";
 import { Icon } from "./Icon";
 import { fades } from "./motion";
 
@@ -328,7 +329,17 @@ export function Selectors(props: {
       <Show when={picker()} keyed>
         <div
           class="picker"
-          ref={fades}
+          ref={(el) => {
+            fades(el);
+            opens(
+              el,
+              () => {
+                setPicker();
+                props.focus();
+              },
+              { scrolls: ".choices" },
+            );
+          }}
           role="dialog"
           aria-label={
             picker() === "compare"
@@ -339,13 +350,6 @@ export function Selectors(props: {
           style={{
             left: `max(6px, min(${left()}px, 100vw - 272px))`,
             "--picker-top": `min(${top()}px, max(6px, 100vh - 160px))`,
-          }}
-          onKeyDown={(e) => {
-            if (!closes(e)) return;
-            setPicker();
-            props.focus();
-            e.preventDefault();
-            e.stopPropagation();
           }}
         >
           <div class="cap bar">

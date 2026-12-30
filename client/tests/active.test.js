@@ -1,0 +1,181 @@
+import assert from "node:assert/strict";
+import { beforeEach, mock, test } from "node:test";
+import { load } from "./load.js";
+
+// As much of a page as the module looks at.
+class Element extends EventTarget {
+  dataset = {};
+  constructor(name, parent, { code = false, field = false } = {}) {
+    super();
+    Object.assign(this, { name, parent, code, field });
+  }
+  contains(other) {
+    for (let el = other; el; el = el.parent) if (el === this) return true;
+    return false;
+  }
+  closest() {
+    for (let el = this; el; el = el.parent) if (el.code) return el;
+    return null;
+  }
+  matches() {
+    return this.field;
+  }
+}
+const page = new Element("page");
+const code = new Element("code", page, { code: true });
+const header = new Element("header", page);
+globalThis.Element = Element;
+
+let active;
+let listen;
+const send = (type, target, more = {}) =>
+  document.dispatchEvent(
+    Object.defineProperties(
+      new Event(type),
+      Object.fromEntries(
+        Object.entries({ target, ...more }).map(([key, value]) => [
+          key,
+          { value },
+        ]),
+      ),
+    ),
+  );
+let x = 0;
+// Moves the pointer onto an element, and waits there.
+function move(target, ms = 200, by = 10) {
+  x += by;
+  send("pointermove", target, { clientX: x, clientY: 0, buttons: 0 });
+  mock.timers.tick(ms);
+}
+const closed = [];
+// Opens something. The page closes it by ending its owner.
+function open(name, { parent = page, ...keys } = {}) {
+  const el = new Element(name, parent, { code: keys.code });
+  listen.createRoot((dispose) => {
+    const close = () => {
+      closed.push(name);
+      dispose();
+    };
+    active.opens(el, close, keys);
+    el.close = close;
+  });
+  return el;
+}
+const name = () => active.activeThing()?.el.name;
+const close = () => active.activeThing()?.close();
+
+beforeEach(async () => {
+  mock.timers.reset();
+  mock.timers.enable({ apis: ["setTimeout"] });
+  closed.length = 0;
+  x = 0;
+  globalThis.document = Object.assign(new EventTarget(), {
+    documentElement: new EventTarget(),
+    activeElement: null,
+  });
+  active = await load("active.ts");
+  listen = await import("solid-js");
+});
+
+test("the pointer chooses by resting, in both directions", () => {
+  const list = open("list");
+  const summary = open("summary");
+  assert.equal(name(), "summary");
+  move(list);
+  assert.equal(name(), "list");
+  move(summary);
+  assert.equal(name(), "summary");
+  move(list, 60);
+  assert.equal(name(), "summary");
+  // Over the code or nothing at all the last one stays.
+  move(code);
+  move(header);
+  assert.equal(name(), "summary");
+  close();
+  close();
+  close();
+  assert.deepEqual(closed, ["summary", "list"]);
+});
+
+test("crossing something does not count, however wide it is", () => {
+  const list = open("list");
+  open("summary");
+  for (let i = 0; i < 20; i++) move(list, 16, 40);
+  move(header);
+  assert.equal(name(), "summary");
+  // Moving about on it does.
+  for (let i = 0; i < 20; i++) move(list, 16, i % 2 ? 6 : -6);
+  assert.equal(name(), "list");
+  // Out of the window from there is not a rest.
+  open("message");
+  move(list, 20);
+  document.documentElement.dispatchEvent(new Event("pointerleave"));
+  mock.timers.tick(500);
+  assert.equal(name(), "message");
+});
+
+test("only a pointer that moves counts", () => {
+  const list = open("list");
+  move(list);
+  open("summary");
+  // The browser repeats the last move when the page changes under the pointer.
+  move(list, 200, 0);
+  move(list, 200, 1);
+  assert.equal(name(), "summary");
+  move(list, 200, 5);
+  assert.equal(name(), "list");
+});
+
+test("what is pressed, scrolled or reached with Tab is active at once", () => {
+  const list = open("list");
+  const summary = open("summary");
+  send("pointerdown", list);
+  assert.equal(name(), "list");
+  send("wheel", summary, { timeStamp: 1000 });
+  assert.equal(name(), "summary");
+  document.activeElement = list;
+  send("keyup", list, { key: "Tab" });
+  assert.equal(name(), "list");
+  // The rest of the same turn of the wheel takes nothing back.
+  send("wheel", summary, { timeStamp: 1100 });
+  assert.equal(name(), "list");
+  // Neither does a pointer that was on its way.
+  move(summary, 50);
+  send("pointerdown", list);
+  mock.timers.tick(500);
+  assert.equal(name(), "list");
+  active.reopens(summary);
+  assert.equal(name(), "summary");
+});
+
+test("a list inside the second pane is a thing of its own", () => {
+  const pane = open("pane", { code: true });
+  const list = open("list", { parent: pane });
+  move(pane);
+  assert.equal(name(), "pane");
+  move(list);
+  assert.equal(name(), "list");
+  assert.equal(active.lastOf([pane, undefined]), pane);
+});
+
+test("a text field keeps the keys of what it belongs to", () => {
+  const box = open("box");
+  const list = open("list");
+  document.activeElement = new Element("field", box, { field: true });
+  move(list);
+  assert.equal(name(), "box");
+  document.activeElement = null;
+  assert.equal(name(), "list");
+});
+
+test("the active one is marked while there is a choice", () => {
+  const marked = (...els) => els.map((el) => "active" in el.dataset);
+  const list = open("list");
+  assert.deepEqual(marked(list), [false]);
+  const summary = open("summary");
+  assert.deepEqual(marked(list, summary), [false, true]);
+  move(list);
+  assert.deepEqual(marked(list, summary), [true, false]);
+  summary.close();
+  assert.deepEqual(marked(list, summary), [false, false]);
+});

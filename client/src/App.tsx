@@ -23,6 +23,7 @@ import {
   summaryTexts,
 } from "./Answers";
 import { appearance } from "./Appearance";
+import { activeThing, moves, opens as register } from "./active";
 import { agents, same } from "./agents";
 import {
   basename,
@@ -304,6 +305,15 @@ export function App() {
   const dismissSidebar = () => {
     if (compactWindow()) setSidebar(false);
   };
+  let aside!: HTMLElement;
+  // In a narrow window it covers the code.
+  createEffect(() => {
+    if (!view() || !compact() || !sidebar()) return;
+    register(aside, () => {
+      dismissSidebar();
+      focusReader();
+    });
+  });
   const [hidden, setHidden] = starting("viewer.hide_read");
   const [summary, setSummary] = createSignal<boolean | "note">(false);
   const [expanded, setExpanded] = createSignal(false);
@@ -3449,6 +3459,11 @@ export function App() {
     return [
       ...comments.commands(),
       ...follow.commands(),
+      {
+        id: "close",
+        enabled: !!activeThing(),
+        run: () => activeThing()?.close(),
+      },
       ...session.commands(),
       ...search.commands(),
       ...second.commands(),
@@ -3640,39 +3655,27 @@ export function App() {
     }
     if (!launcher() && !comments.visible() && search.key(e)) return;
     if (closes(e)) {
+      // The launcher covers the rest, and a jump on its way was asked for last.
       const close =
         launcher() && view()
           ? closeLauncher
-          : comments.visible()
-            ? comments.close
-            : indexes()
-              ? toggleIndexes
-              : summary()
-                ? () => setSummary(false)
-                : undefined;
+          : follow.waits()
+            ? follow.close
+            : activeThing()?.close;
+      setMessages((items) => items.filter((m) => m.toast !== "failed"));
       if (close) {
         e.preventDefault();
         close();
         return;
       }
-      if (compactWindow() && sidebar()) {
-        // It covers the code, and a list there takes the next press.
-        e.preventDefault();
-        dismissSidebar();
-        focusReader();
-        return;
-      }
-      // The key still does what it does without one.
-      setMessages((items) => items.filter((m) => m.toast !== "failed"));
       if (leaves(e) && document.activeElement?.matches("input,select,textarea"))
         focusReader();
     }
-    // The browser scrolls a long note, and a box over the code, while the focus is on
-    // something inside. A few
+    if (!launcher() && moves(e)) return;
+    // The browser scrolls a long note while the focus is on something inside. A few
     // pixels are only rounding.
     const note =
-      e.target instanceof Element &&
-      e.target.closest(".note.expanded, .summary:not(.indexes) .contents");
+      e.target instanceof Element && e.target.closest(".note.expanded");
     if (
       note &&
       note.scrollHeight > note.clientHeight + 4 &&
@@ -4034,6 +4037,7 @@ export function App() {
                 onClick={dismissSidebar}
               />
               <aside
+                ref={aside}
                 data-area="side-panel"
                 hidden={!sidebar()}
                 inert={!sidebar()}
