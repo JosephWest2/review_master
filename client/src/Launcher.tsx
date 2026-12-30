@@ -224,7 +224,11 @@ export function Launcher(props: {
               />
               <Show when={!!entry()?.held?.due && entry()}>
                 {(value) => (
-                  <Hold entry={value()} undo={() => props.undo(value())} />
+                  <Hold
+                    named
+                    entry={value()}
+                    undo={() => props.undo(value())}
+                  />
                 )}
               </Show>
               <Show

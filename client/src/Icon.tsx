@@ -16,6 +16,7 @@ const icons = {
   arrow: "m9 6 6 6-6 6",
   right: "m9 6 6 6-6 6",
   summary: "M6 3h9l4 4v14H5V3h1m8 0v5h5M9 12h6m-6 4h5",
+  feedback: "M4 4h16v12h-9l-5 4v-4H4z",
   copy: "M9 9h11v11H9zM5 15H4V4h11v1",
   editor: "M14 4H4v16h16V10M10 14 21 3m-7 0h7v7",
   wrap: "M3 6h18M3 12h14a3 3 0 1 1 0 6h-6m3-3-3 3 3 3M3 18h3",

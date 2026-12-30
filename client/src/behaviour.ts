@@ -9,6 +9,7 @@ const initial = {
   "viewer.hide_read": false,
   "viewer.expand_notes": true,
   "viewer.open_summary": false,
+  "viewer.revisions_in_bar": false,
   "viewer.hover_cards": true,
   "viewer.second_pane": "auto" as "auto" | "right" | "bottom",
   "viewer.pin_limit": 3,

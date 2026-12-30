@@ -16,6 +16,8 @@
   },
   "Reviews": {
     "summary": ["Review summary", "code", ["i"], "description"],
+    "changes_since": ["What changed since an earlier revision", "code", [], "previous compare new fixes agent"],
+    "revisions": ["Open another revision", "code", [], "older earlier previous version history"],
     "read_note": ["Show the whole note", "code", ["Shift-n"], "reading list item description"],
     "policy": ["Rubric and policy", "code", [], "guidelines"],
     "respond": ["Respond", "code", ["r"], "answer"],

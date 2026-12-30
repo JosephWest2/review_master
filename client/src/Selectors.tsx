@@ -34,6 +34,8 @@ export function Selectors(props: {
   bind: (open: () => void) => void;
   choose: (selection: { at?: string; compare?: string | null }) => void;
   focus: () => void;
+  // Whether earlier revisions are among the choices.
+  revisions: boolean;
   revision: (n: number) => void;
 }) {
   const [picker, setPicker] = createSignal<"at" | "compare">();
@@ -179,7 +181,7 @@ export function Selectors(props: {
     for (const { ref, name } of named())
       if (ref !== active && (query || ref.startsWith("refs/heads/")))
         add(ref, name);
-    if (picker() === "compare")
+    if (picker() === "compare" && props.revisions)
       for (let n = (props.snapshot.revision ?? 0) - 1; n > 0; n--)
         if (n !== active) add(n);
     // Only the refs can be too many to list.

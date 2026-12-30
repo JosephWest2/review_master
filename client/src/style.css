@@ -544,8 +544,47 @@ header {
   padding: 0.19rem 0.5rem;
   border-radius: 0.3rem;
 }
-.summaryToggle {
+/* What is on screen instead of the newest version, and the way back. It has the room
+   that is left, and says less where that is little. */
+.standing {
+  align-self: stretch;
+  display: flex;
+  min-width: 7rem;
+  container-type: inline-size;
+}
+.standing button {
+  min-width: 0;
+  flex: 0 1 auto;
+}
+.standing :is(.link, svg) {
+  flex: none;
+}
+.standing .short,
+.standing svg {
+  display: none;
+}
+@container (max-width: 29rem) {
+  .standing svg {
+    display: block;
+    color: var(--blue);
+  }
+  .standing .link {
+    display: none;
+  }
+}
+@container (max-width: 17rem) {
+  .standing .short {
+    display: block;
+  }
+  .standing .cut:not(.short) {
+    display: none;
+  }
+}
+:is(.summaryToggle, .feedbackButton) {
   font-weight: 500;
+}
+.feedbackButton .cut {
+  max-width: 16rem;
 }
 .summaryToggle svg {
   color: var(--muted);
@@ -1954,6 +1993,29 @@ dialog.leaving {
   flex-wrap: wrap;
   margin-bottom: 1rem;
 }
+.revisions {
+  margin-bottom: 1rem;
+  font-size: 1rem;
+  summary {
+    color: var(--blue);
+  }
+  .btn + details {
+    margin-top: 0.5rem;
+  }
+  ul {
+    margin: 0.35rem 0 0;
+    padding: 0;
+    list-style: none;
+  }
+  li {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.35rem;
+    padding: 0.2rem 0.35rem;
+    border-bottom: 1px solid var(--line);
+  }
+}
 .reason {
   margin-bottom: 0.8em;
 }
@@ -2413,7 +2475,8 @@ textarea {
   padding: 0.65rem 1rem;
 }
 @container window (max-width: 59.08rem) {
-  .top:has(> .link, > .hold) .summaryToggle span {
+  .top:has(> .link, > .hold) .summaryToggle span,
+  .feedbackButton:has(.cut) .word {
     display: none;
   }
 }
@@ -2437,7 +2500,8 @@ textarea {
   .top .hold > .cut {
     max-width: 100%;
   }
-  .summaryToggle span {
+  .summaryToggle span,
+  .feedbackButton .word {
     display: none;
   }
 }
