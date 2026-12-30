@@ -1441,9 +1441,11 @@ export async function repositoryIndexes(page, fixture) {
       const { exploration_id } = await (await owner("explore", { repo })).json();
       location.hash = `explore=${exploration_id}`;
     }, repo);
-    // The review has the same file. A click there would stay in the review, which follows
-    // no edit.
-    await page.locator("footer").getByText("Revision 1").waitFor({ state: "detached" });
+    // The review before has the same file, and a click there would stay in it. It names its
+    // code "Saved working tree", and follows no edit.
+    await button(page, "At")
+      .filter({ hasText: /^Working tree/ })
+      .waitFor();
     await page.locator('.file[data-path="order.rs"]').click();
     await source("SCIP").waitFor();
     const saved = readFileSync(join(repo, "order.py"));
