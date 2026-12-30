@@ -504,7 +504,7 @@ async function versions(page, url, revise, show) {
   const code = second(page).locator(".code");
   await open(page, url);
   if (show) {
-    show("use.ts", 1);
+    show("use.ts", 1, "import");
     await page.locator(".agentBanner").waitFor();
     await page.locator("#source .row.active").filter({ hasText: "import" }).waitFor();
     await second(page).locator(".currentRange").filter({ hasText: "function add200" }).waitFor();
@@ -725,31 +725,30 @@ async function place(page, url, noted) {
   await page.setViewportSize(size);
 }
 
-// The note above is folded while the pane is open. The code goes up with its pane then,
-// and stays there when the second one moves or closes.
-async function folded(page, noted) {
+// The bar of an agent's show goes while the pane is open. The code goes up with its pane
+// then, and stays there when the second one moves or closes.
+async function dismissed(page, url, show) {
   const size = page.viewportSize();
   await page.setViewportSize({ width: 1920, height: 900 });
   await change(page, "viewer.second_pane", "right");
-  await page.goto(noted);
+  await page.goto(url);
   await page.locator("#source .source").first().waitFor();
-  await page.keyboard.press("Control+g");
-  await page.getByLabel("Line number").fill(String(line(250) + 1));
-  await page.keyboard.press("Enter");
   const text = "return add249(count) + 250";
-  const button = (name) => page.getByRole("button", { name, exact: true });
+  const bar = page.locator(".agentBanner");
   for (const moves of [[], ["bottom", "right"]]) {
-    await button("Collapse").waitFor();
+    show("counts.ts", line(250) + 1, "return add249");
+    await bar.waitFor();
+    await rowAt(main(page), text).waitFor();
     await point(page, text, "add249");
     await page.keyboard.press("v");
     await second(page).locator(".currentRange").first().waitFor();
     await frames(page);
     const open = await y(main(page), text);
-    await button("Collapse").click();
-    await button("Expand").waitFor();
+    await bar.getByLabel("Dismiss agent update").click();
+    await gone(bar);
     await frames(page);
     const now = await y(main(page), text);
-    assert.ok(now < open - 50, `the note gave no room: ${open} and ${now}`);
+    assert.ok(now < open - 10, `the bar gave no room: ${open} and ${now}`);
     const stays = async (what) => {
       await frames(page);
       const at = await y(main(page), text);
@@ -763,7 +762,6 @@ async function folded(page, noted) {
     await page.keyboard.press("q");
     await gone(second(page));
     await stays("Closing");
-    await button("Expand").click();
   }
   await change(page, "viewer.second_pane", "auto");
   await page.setViewportSize(size);
@@ -873,6 +871,8 @@ export async function secondPane(page, root, env, rvw, browser) {
   });
   const { review_id } = review;
   const [{ url }, noted] = review.items;
+  const show = (path, n, quote) =>
+    agent("show", { review_id, locations: [{ path, lines: [n, n], quote, reason: "Here" }] });
   await oneSide(page, url);
   await twoPlaces(page, url);
   await keysForLines(page, url);
@@ -883,20 +883,10 @@ export async function secondPane(page, root, env, rvw, browser) {
     await place(page, url, noted.url);
     await moves(page, url);
     await thereAndBack(page, url);
-    await folded(page, noted.url);
+    await dismissed(page, url, show);
     await movesWithBar(page, url);
     await limits(page, url);
   }
-  await versions(
-    page,
-    url,
-    (head) => agent("revise", { review_id, head }),
-    browser &&
-      ((path, n) =>
-        agent("show", {
-          review_id,
-          locations: [{ path, lines: [n, n], quote: "import", reason: "Here" }],
-        })),
-  );
+  await versions(page, url, (head) => agent("revise", { review_id, head }), browser && show);
   agent("withdraw", { review_id });
 }

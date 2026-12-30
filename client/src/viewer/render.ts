@@ -2173,7 +2173,7 @@ export function renderCode(
     const y =
       wasAt !== start.place
         ? Math.max(0, (start.y * pane) / start.height)
-        : // A note above the main pane can have made room for the other one.
+        : // In a narrower window the note gets a row above, as the pane moves below.
           start.y + (second ? 0 : start.edge - edge);
     if (height !== pane) hint.clear();
     height = pane;
@@ -2248,8 +2248,8 @@ export function renderCode(
       line === heights.line &&
       document.querySelector(".divider[data-dragging]");
     if (dragging) width = host.clientWidth;
-    // The lines get other heights, or the pane another place on the screen, as below
-    // a note that was folded. The code does not have to scroll for that.
+    // The lines get other heights, or the pane another place on the screen, as when
+    // the bar of an agent goes. The code does not have to scroll for that.
     if (resized || fontChanged || movedSplit || edge !== was) kept = undefined;
     if (resized && !dragging) {
       width = host.clientWidth;
