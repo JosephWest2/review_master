@@ -2582,8 +2582,8 @@ async function lastChoice(page, env, rvw, repo, path) {
     pause("SIGCONT");
   }
   await page.reload();
-  await page.locator(".progress").filter({ hasText: "1/6" }).waitFor();
-  assert.equal(await page.locator(".item.read").getAttribute("data-item"), "n6");
+  await page.locator('.item.read[data-item="n6"]').waitFor();
+  assert.equal(await page.locator(".item.read").count(), 1);
   list("set", { repo, title: "Last", items: [], quiet: true });
 }
 
