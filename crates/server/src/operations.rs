@@ -217,7 +217,7 @@ operations! {
         &["repo"], &[], &["repo","title","items"];
     RemoveList, "remove_reading_list", "reading-list remove", "Take away the repository list that you wrote. One with entries of the person stays.",
         &["repo"], &["key"], &["removed"];
-    Context, "get_context", "context", "Describe the last window for repo or review_id, including navigation precision, its snapshot, filters, visible lines, selection and pointer target. not_shown is the last show of your session, if it did not reach the screen, for example because the reader stopped it.",
+    Context, "get_context", "context", "Describe the last window for repo or review_id, including navigation precision, its snapshot, filters, visible lines, selection and pointer target. not_shown is the last show of your session, if it did not reach the screen.",
         &[], &["repo","review_id","view"], &["view","repo","snapshot","at","compare","files"];
     Show, "show", "show", "Open a repo by path and report navigation precision. Point at something now: one place, or the few that answer a question. Set a comparison or filter files. Give repo or review_id, optionally a specific view. To show the key files or explain how code works, use set_reading_list (rvw reading-list set). This starts the desktop app if it does not run. After an error the person does not see the page, so tell them what it says.",
         &[], &["repo","review_id","view","agent","title","locations","at","compare","files"], &["view","locations"];
@@ -536,6 +536,7 @@ impl Operation {
                 "opening",
                 "offered",
                 "not_shown",
+                "next",
                 "standing_instructions",
             ],
             Action::Context | Action::Show | Action::Annotate => &[
@@ -550,6 +551,7 @@ impl Operation {
                 "files",
                 "file",
                 "note",
+                "entry",
                 "visible",
                 "selection",
                 "target",
@@ -568,7 +570,7 @@ impl Operation {
                 ("compare", _) => json!(["string", "integer"]),
                 ("file" | "head_commit" | "base_commit", _) => json!(["string", "null"]),
                 ("note", _) if self.viewer() => json!(["string", "null"]),
-                ("visible" | "selection" | "target", _) => json!(["object", "null"]),
+                ("entry" | "visible" | "selection" | "target", _) => json!(["object", "null"]),
                 ("undo_of", _) => json!(["integer", "null"]),
                 ("id" | "documents" | "occurrences" | "skipped" | "retry_after_ms", _) => {
                     json!("integer")
@@ -606,6 +608,11 @@ impl Operation {
         if self.sometimes().contains(&"offered") {
             schema["properties"]["offered"]["description"] = json!(
                 "The person is typing in the window, or has a review open and this is a repository's reading list, so this is not on screen yet. A notice there offers it. With opening, the view ends if the notice goes and nobody opened it. Otherwise get_context says in not_shown whether it still waits."
+            );
+        }
+        if self.viewer() {
+            schema["properties"]["entry"]["description"] = json!(
+                "The reading list's entry that is open, with its note in note. sides are those that show the version its lines are from."
             );
         }
         if matches!(self.action, Action::SetList | Action::Add) {

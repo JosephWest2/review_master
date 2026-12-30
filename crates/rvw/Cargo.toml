@@ -13,7 +13,7 @@ clap = { version = "4", features = ["string"] }
 dirs = "6"
 percent-encoding = "2"
 getrandom = { version = "0.4", features = ["std"] }
-rustix = { version = "1", features = ["process", "stdio"] }
+rustix = { version = "1", features = ["param", "process", "stdio", "time"] }
 rvw-server = { path = "../server" }
 semver = "1"
 tempfile = "3"

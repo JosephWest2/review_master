@@ -231,19 +231,26 @@ fn operation(
     if op.action == Action::Wait {
         cmd = cmd.arg(flag("response").conflicts_with("until"));
     }
+    if client::named(op) {
+        cmd = cmd.arg(identity(
+            "Your session name, any that you keep using. Needed here, or in RVW_SESSION",
+        ));
+    }
     cmd
+}
+
+fn identity(help: &'static str) -> Arg {
+    Arg::new("identity").long("session").help(help)
 }
 
 // A global clap option keeps only the last value across subcommands.
 // Keep each occurrence until the caller identity has been checked.
 fn with_session(command: Command) -> Command {
-    command
-        .arg(
-            Arg::new("identity")
-                .long("session")
-                .help("Caller name, defaults to RVW_SESSION"),
-        )
-        .mut_subcommands(with_session)
+    let own = command
+        .get_arguments()
+        .any(|arg| arg.get_id() == "identity");
+    let general = (!own).then(|| identity("Caller name, defaults to RVW_SESSION"));
+    command.args(general).mut_subcommands(with_session)
 }
 
 fn cli() -> Command {

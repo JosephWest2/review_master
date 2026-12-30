@@ -49,6 +49,31 @@ export async function response(
   }
   return response;
 }
+// What a person sets goes out one after another, so that the last choice counts. A page
+// that goes away sends at once what still waits for its turn, as nobody else would.
+export function inTurn() {
+  let last: Promise<unknown> = Promise.resolve();
+  const waiting = new Set<() => unknown>();
+  window.addEventListener("pagehide", () => {
+    for (const go of [...waiting]) go();
+  });
+  return {
+    send<T>(ask: () => Promise<T>) {
+      let sent: Promise<T> | undefined;
+      const go = () => {
+        waiting.delete(go);
+        sent ??= ask();
+        return sent;
+      };
+      waiting.add(go);
+      const answer = last.then(go);
+      last = answer.catch(() => {});
+      return answer;
+    },
+    /** When all of them have an answer. */
+    done: () => last,
+  };
+}
 export type Interval = [number, number];
 export type Side = "head" | "base";
 export interface Target {
@@ -62,6 +87,14 @@ export interface Target {
   // The ranges whose lines are not in this version, head ranges first. They have
   // their old numbers.
   gone?: number[];
+}
+/** Whether these lines are in the target. All of a file is in one without lines. */
+export function covers(target: Target, side: Side, [first, last]: Interval) {
+  const { lines = [], base_lines = [] } = target;
+  if (!lines.length && !base_lines.length) return true;
+  return (side === "base" ? base_lines : lines).some(
+    ([a, b]) => a <= first && last <= b,
+  );
 }
 export interface Item {
   id: string;

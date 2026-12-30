@@ -1,5 +1,5 @@
 import { batch, createEffect, createSignal, untrack } from "solid-js";
-import { type Comparison, request } from "./api";
+import { type Comparison, inTurn, request } from "./api";
 import { sameSnapshot } from "./locations";
 
 export interface Marks {
@@ -33,7 +33,7 @@ export function fileMarks(
   const [writes, setWrites] = createSignal<
     { at: Comparison; path: string; read: boolean }[]
   >([]);
-  let saving: Promise<unknown> = Promise.resolve();
+  const saving = inTurn();
   let heard = 0;
   const asking = new Set<string>();
 
@@ -90,10 +90,9 @@ export function fileMarks(
     const write = { at, path, read };
     const of = chosen();
     setWrites((all) => [...all, write]);
-    const save = saving.then(() =>
+    const save = saving.send(() =>
       request<Reply>("read_files", { ...at, mark: { path, read } }),
     );
-    saving = save.catch(() => {});
     const done = () => setWrites((all) => all.filter((w) => w !== write));
     try {
       const reply = await save;

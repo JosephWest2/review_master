@@ -27,13 +27,16 @@ import { agents, same } from "./agents";
 import {
   basename,
   type Comparison,
+  called,
   checked,
   checkItem,
+  covers,
   type Entry,
   type Inbox,
   type Interval,
   type Item,
   type ItemRange,
+  inTurn,
   itemRanges,
   removeItem,
   request,
@@ -1076,7 +1079,7 @@ export function App() {
       request<Who>("viewer_offered", { view }).then(
         ({ repo, agent, title: list }) => {
           const what = [title ?? basename(repo), list].filter(Boolean);
-          say(`${agent} wants to show ${what.join(" · ")}`);
+          say(`${called(agent)} wants to show ${what.join(" · ")}`);
         },
         () => {},
       );
@@ -1626,6 +1629,7 @@ export function App() {
     const offset = path ? stays(path, side, first, last) : undefined;
     return {
       range: { index, side, first, last },
+      pointed: undefined,
       changes: false,
       split: split(),
       baseVisit: undefined,
@@ -1636,6 +1640,41 @@ export function App() {
         active: { side, line: first, column: 1, offset },
       },
     };
+  }
+  // A place that comes closes what lay over the code when it was asked for.
+  function uncover(asked: number, summary = false) {
+    if (openSince.launcher <= asked) setLauncher(false);
+    if (openSince.summary <= asked && openSince.indexes <= asked) {
+      setSummary(summary);
+      setIndexes();
+    }
+    if (openSince.panel <= asked) closePanel();
+  }
+  // An agent points at lines of the entry that is open. It stays open. Its note stays
+  // closed, or open where the card leaves those lines in view.
+  function pointAt({ path, checked, ...target }: Target) {
+    const here = place();
+    const item = current();
+    const side = checked?.side ?? "head";
+    const lines = (side === "base" ? target.base_lines : target.lines)?.[0];
+    if (!here || !item || !lines || item.target.path !== path) return false;
+    if (!onScreen(item, side) || !covers(item.target, side, lines))
+      return false;
+    const [first, last] = lines;
+    const pointed = { side, first, last };
+    const closed = noteView() === false;
+    batch(() => {
+      move({
+        ...here,
+        ...atRange({ index: 0, ...pointed }, path),
+        range: rangeWith(item, side, first),
+        pointed,
+      });
+      setRendered(false);
+      setNoteView(closed ? false : undefined);
+      uncover(performance.now());
+    });
+    return true;
   }
   function goRange(item: Item, range: ItemRange) {
     if (range.gone) return go(item);
@@ -1685,7 +1724,8 @@ export function App() {
     const file = files.find((f) => f.previous === old);
     if (!file) return;
     const { path } = file;
-    return { path, open: () => move({ ...here, target: { path } }) };
+    const next = { ...here, target: { path }, pointed: undefined };
+    return { path, open: () => move(next) };
   }
   // Without a value, these turn it on or off.
   function showSplit(on?: boolean) {
@@ -2144,18 +2184,14 @@ export function App() {
         setReady(false);
         if (seq === undefined) session.navigate(next);
         arrive(next);
-        if (openSince.launcher <= asked) setLauncher(false);
-        if (openSince.summary <= asked && openSince.indexes <= asked) {
-          setSummary(
-            behaviour("viewer.open_summary") &&
-              !!route.review_id &&
-              another &&
-              !restore &&
-              openSince.panel <= asked,
-          );
-          setIndexes();
-        }
-        if (openSince.panel <= asked) closePanel();
+        uncover(
+          asked,
+          behaviour("viewer.open_summary") &&
+            !!route.review_id &&
+            another &&
+            !restore &&
+            openSince.panel <= asked,
+        );
       });
       if (completed(data.entry)) void afterAnswer();
       // Opening the newest revision answers its notice. Other windows hear of it.
@@ -2760,8 +2796,13 @@ export function App() {
     snapshot,
     scope,
     path,
-    checkedId,
-    () => current()?.note,
+    () => {
+      const item = current();
+      const sides = (["head", "base"] as const).filter(
+        (side) => item && onScreen(item, side),
+      );
+      return item && { ...item, sides };
+    },
     viewer,
     source,
     explorer,
@@ -2782,9 +2823,13 @@ export function App() {
         return selectedId() === item;
       }
       if (target) {
+        if (!loading && same(shot, snapshot()) && pointAt(target)) return true;
         setChanges(false);
         await load({ ...shot, target }, { show: seq });
-      } else if (running || !same(shot, snapshot())) {
+        // A reader can cancel the jump without leaving the snapshot or even the file.
+        return checkedId() === target.checked?.id;
+      }
+      if (running || !same(shot, snapshot())) {
         keepComparison(compared() ? snapshot() : undefined);
         await changeSnapshot(shot, { show: seq });
       }
@@ -3082,7 +3127,7 @@ export function App() {
   }
   // Check writes go out one after another, in click order. The list shows
   // them at once, so the next click acts on what the reader sees.
-  let saving: Promise<unknown> = Promise.resolve();
+  const saving = inTurn();
   const [writes, setWrites] = createSignal<
     { entry: string; read: boolean; range?: ItemRange }[]
   >([]);
@@ -3164,7 +3209,7 @@ export function App() {
     const write = { entry: entryKey(item), read, range };
     setWrites((all) => [...all, write]);
     const to = destination();
-    const save = saving.then(() =>
+    const save = saving.send(() =>
       checkItem(
         to,
         item,
@@ -3172,7 +3217,6 @@ export function App() {
         range && { side: range.side, index: range.index },
       ),
     );
-    saving = save.catch(() => {});
     try {
       await save;
       await refresh();
@@ -4734,7 +4778,7 @@ export function App() {
                     comments.list();
                   }}
                   close={closePanel}
-                  saved={() => saving}
+                  saved={saving.done}
                   sent={(submitted) => {
                     if (
                       submitted.entry.review.id !== review()?.id ||

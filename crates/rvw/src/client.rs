@@ -17,6 +17,14 @@ pub enum Interface {
     Mcp,
 }
 
+/// Whether a command needs a session name. Retryable writes record a session even
+/// without a key. Sets have owners, waits renew claims, and open threads depend on the
+/// caller.
+pub fn named(op: &Operation) -> bool {
+    op.action != Action::Submit
+        && (op.optional.contains(&"key") || matches!(op.action, Action::Annotate | Action::Wait))
+}
+
 /// The session name, and whether it was made up here.
 fn identify(
     op: &Operation,
@@ -35,14 +43,8 @@ fn identify(
                 .flatten()
         })
     else {
-        // Retryable writes record a session even without a key. Sets have
-        // owners, waits renew claims, and open threads depend on the caller.
         ensure!(
-            interface == Interface::Mcp
-                || op.action == Action::Submit
-                || !op.optional.contains(&"key")
-                    && !matches!(op.action, Action::Annotate | Action::Wait)
-                    && args["open_threads"] != true,
+            interface == Interface::Mcp || !named(op) && args["open_threads"] != true,
             "rvw {} needs a session name, because claims, retries and your own events belong to one. Repeat it with --session=NAME: the session in the reply to your submission, or a name you will keep using.",
             op.command
         );
@@ -74,6 +76,10 @@ fn identify(
         "Give a nonempty printable caller session"
     );
     Ok((caller.to_owned(), false))
+}
+
+fn fields(value: &mut Value) -> Result<&mut serde_json::Map<String, Value>> {
+    value.as_object_mut().context("Expected an object")
 }
 
 pub async fn call(
@@ -144,13 +150,17 @@ pub async fn call(
             Ok(offered) => {
                 if offered {
                     value["offered"] = true.into();
+                    // It says that this is on screen.
+                    if !op.viewer() {
+                        fields(&mut value)?.remove("next");
+                    }
                 }
             }
             Err(error) if op.viewer() => return Err(error),
             // The list is saved, so the call did not fail.
             Err(error) => {
-                let fields = value.as_object_mut().context("Expected an object")?;
-                fields.retain(|name, _| name != "view" && name != "opening");
+                fields(&mut value)?
+                    .retain(|name, _| !["view", "opening", "next"].contains(&&**name));
                 value["not_shown"] = format!("{error:#}").into();
             }
         }

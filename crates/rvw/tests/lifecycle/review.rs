@@ -2278,6 +2278,18 @@ fn installation_preserves_existing_config_and_pairs_once_per_ticket() {
     assert!(inserted.get("env_vars").is_none());
     let before = [&toml, &settings].map(|p| p.metadata().unwrap().ino());
     assert_eq!(run(&["install"]).matches("Unchanged").count(), 2);
+    // The longer name of the command registers the same one.
+    let named = home.bin.path().join("review-master");
+    fs::hard_link(home.bin.path().join("rvw"), &named).unwrap();
+    let mut again = home.agent();
+    again.env("PATH", root).envs(desktop).arg("install");
+    let again = Command::new(&named)
+        .env_clear()
+        .envs(again.get_envs().filter_map(|(k, v)| Some((k, v?))))
+        .arg("install")
+        .output()
+        .unwrap();
+    assert_eq!(success(again).matches("Unchanged").count(), 2);
     assert_eq!(
         before,
         [&toml, &settings].map(|p| p.metadata().unwrap().ino())

@@ -34,7 +34,13 @@ test("a linked bin directory still runs the installed app's command", (t) => {
   const install = () => execFileSync(process.execPath, ["desktop/package.mjs", prefix]);
   install();
   assert.equal(realpathSync(command), realpathSync(join(prefix, resources, "rvw")));
+  // Another program with the longer name does not get in the way.
+  const named = join(prefix, "bin/review-master");
+  assert.equal(realpathSync(named), realpathSync(command));
+  rmSync(named);
+  writeFileSync(named, "unrelated");
   install();
+  assert.equal(read(named), "unrelated");
   assert.equal(realpathSync(command), realpathSync(join(prefix, resources, "rvw")));
 });
 
