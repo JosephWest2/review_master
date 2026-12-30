@@ -10,6 +10,7 @@ import {
   Show,
   untrack,
 } from "solid-js";
+import { opens, reopens, watch } from "./active";
 import { type Comparison, request, type Side } from "./api";
 import { behaviour } from "./behaviour";
 import { Code, openRows, type Status } from "./Code";
@@ -82,47 +83,23 @@ export function secondPane(
   const [index, setIndex] = createSignal(0);
 
   // The pane that the keys act in: the one the pointer last moved in, until the
-  // main one goes somewhere. Turning the wheel counts as moving it. What moves
-  // under a pointer at rest is not pointed at. The Comment button, and the line
-  // in the footer, go by the last pane that was pressed, scrolled or used by key,
-  // because the pointer crosses other code on its way to a button.
+  // main one goes somewhere. They are for a name or a line, so this does not wait
+  // for the pointer to rest. The Comment button, and the line in the footer, go by
+  // the last pane that was pressed, scrolled or used by key, because the pointer
+  // crosses other code on its way to a button.
   let pointed: Pane = "main";
   const [used, setUsed] = createSignal<Pane>("main");
-  const paneAt = (target: EventTarget | null) => {
-    const surface =
-      target instanceof Element && target.closest(".readingSurface");
-    if (!surface) return;
-    return surface.closest(".secondPane") ? "second" : "main";
-  };
-  function point({ target }: PointerEvent) {
-    pointed = paneAt(target) ?? pointed;
-  }
   function usePane(pane: Pane) {
     pointed = pane;
     setUsed(pane);
   }
-  function use({ target }: Event) {
-    const pane = paneAt(target);
-    if (pane) usePane(pane);
-  }
-  // A touchpad goes on after the fingers left it. Only the start of a turn chooses
-  // the pane, so that a jump meanwhile keeps the keys.
-  let turned: { pane?: Pane; at: number } = { at: Number.NEGATIVE_INFINITY };
-  function wheel(e: WheelEvent) {
-    // With Ctrl it zooms.
-    if (e.ctrlKey) return;
-    const last = turned;
-    turned = { pane: paneAt(e.target), at: e.timeStamp };
-    if (turned.pane !== last.pane || turned.at - last.at > 200) use(e);
-  }
-  function tab({ key }: KeyboardEvent) {
-    if (key === "Tab" && document.activeElement?.matches(".code"))
-      usePane(paneAt(document.activeElement) ?? "main");
-  }
-  document.addEventListener("pointermove", point, true);
-  document.addEventListener("pointerdown", use, true);
-  document.addEventListener("wheel", wheel, { capture: true, passive: true });
-  document.addEventListener("keyup", tab, true);
+  watch((target, uses) => {
+    const surface = target.closest(".readingSurface");
+    if (!surface) return;
+    const pane = surface.closest(".secondPane") ? "second" : "main";
+    if (uses) usePane(pane);
+    else pointed = pane;
+  });
   const toMain = () => usePane("main");
   const active = (button = false): Pane =>
     shown() && (button ? used() : pointed) === "second" ? "second" : "main";
@@ -143,6 +120,7 @@ export function secondPane(
       },
     }));
 
+  let section: HTMLElement | undefined;
   // Only the newest of several openings counts.
   let turn = 0;
   // Where the reader is now, for when they come back to it.
@@ -203,6 +181,7 @@ export function secondPane(
       setIndex(entries().length - 1);
       if (sameSnapshot(at, snapshot())) setShown({ at, entry });
     });
+    reopens(section);
     if (!sameSnapshot(at, snapshot())) await bring(entry);
   }
   // Shows an entry in the version that the main pane shows.
@@ -391,6 +370,10 @@ export function secondPane(
   });
   const Pane = () => (
     <section
+      ref={(el) => {
+        section = el;
+        opens(el, closeAndRead);
+      }}
       class="secondPane"
       data-area="second-pane"
       aria-label="Second pane"
@@ -448,7 +431,7 @@ export function secondPane(
           {place() === "right" ? "Move below" : "Move right"}
         </button>
         <button type="button" onClick={closeAndRead}>
-          <Keys id="close_second_pane" first />
+          <Keys id="close" first />
           Close
         </button>
       </div>
@@ -533,10 +516,6 @@ export function secondPane(
     );
   };
   onCleanup(() => {
-    document.removeEventListener("pointermove", point, true);
-    document.removeEventListener("pointerdown", use, true);
-    document.removeEventListener("wheel", wheel, true);
-    document.removeEventListener("keyup", tab, true);
     window.removeEventListener("pagehide", save);
   });
   return {

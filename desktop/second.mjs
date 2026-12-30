@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { change } from "./installation.mjs";
 import { frames, moveToName, point } from "./navigation.mjs";
-import { editorReady, routesApply, settles } from "./responses.mjs";
+import { editorReady, news, routesApply, settles } from "./responses.mjs";
 
 const parts = 400;
 const line = (n) => 4 * n + 2;
@@ -183,7 +183,7 @@ async function twoPlaces(page, url) {
   assert.equal(page.url(), address);
   assert.equal(await top(main(page)), before);
 
-  // Escape closes a list in it and leaves the pane, as a reload of the page does.
+  // The keys close a list in it first. A reload of the page keeps the pane.
   await point(page, "return add198(count)", "add198", "head", code);
   await press("w");
   const list = second(page).locator(".navigationResults");
@@ -192,7 +192,6 @@ async function twoPlaces(page, url) {
   assert.ok(arrow, "the list is not at its name");
   await press("Escape");
   await gone(list);
-  for (let i = 0; i < 2; i++) await press("Escape");
   await page.reload();
   await code.locator(".currentRange").filter({ hasText: "function add199" }).waitFor();
   await press("q");
@@ -510,19 +509,17 @@ async function versions(page, url, revise, show) {
     await page.locator("#source .row.active").filter({ hasText: "import" }).waitFor();
     await second(page).locator(".currentRange").filter({ hasText: "function add200" }).waitFor();
   }
-  // The toolbar above can take another line for a second revision.
   const height = async () => (await y(code, "function add200")) - (await code.boundingBox()).y;
   const before = await height();
-  const newer = (n) => page.getByText(`Open newer revision ${n}`).click();
   revise("next");
-  await newer(2);
+  await news(page).click();
   await second(page).getByText("Changed since you opened it").waitFor();
   const moved = rowAt(code, "function add200");
   await moved.waitFor();
   assert.equal(await moved.locator(".number").textContent(), String(line(200) + 10));
   assert.ok(Math.abs((await height()) - before) < 2);
   revise("gone");
-  await newer(3);
+  await news(page).click();
   await second(page).getByText("This file is not in this version").waitFor();
   await page.goBack();
   await moved.waitFor();
@@ -640,8 +637,9 @@ async function moves(page, url) {
     await second(page).getByRole("button", { name: "Move right" }).click();
     await kept("right", "The button");
     await change(page, "viewer.second_pane", "auto");
+    // There the note of an entry has a row of its own, also for one without a note.
     await drawFirst(page);
-    await page.setViewportSize({ width: 1000, height: 900 });
+    await page.setViewportSize({ width: 1000, height: 940 });
     await kept("bottom", "A narrow window");
     await page.setViewportSize({ width: 1920, height: 900 });
     await kept("right", "A wide window");

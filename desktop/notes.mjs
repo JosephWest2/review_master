@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { changeAndRead } from "./installation.mjs";
+import { point } from "./navigation.mjs";
+import { since } from "./responses.mjs";
 
 export function noteReview({ agent }, repo) {
   return agent("submit", {
@@ -49,7 +52,9 @@ export async function fileNotes(page, review, window) {
       .evaluate((p) => {
         const ink = document.createRange();
         ink.selectNodeContents(p.firstChild);
-        return [ink.getBoundingClientRect().top, document.querySelector(".code").scrollTop];
+        const code = document.querySelector(".code");
+        const { top } = code.getBoundingClientRect();
+        return [ink.getBoundingClientRect().top, code.scrollTop, top];
       });
 
   try {
@@ -150,15 +155,11 @@ export async function fileNotes(page, review, window) {
     await text.click();
     await expanded();
     assert.deepEqual(await position(), before);
-    // The first click of a double-click must leave the second on the same word.
+    // A click in the open card is for its text. Only the button and the keys close it.
     const word = bar.locator("li").nth(2);
-    // Chromium still recognizes a second press at the same position
-    // after 400 ms. A premature collapse would send it to the code below.
-    await word.click({ position: { x: 12, y: 8 } });
-    await page.waitForTimeout(400);
-    await page.mouse.down({ clickCount: 2 });
-    await page.mouse.up({ clickCount: 2 });
-    assert.equal(await page.evaluate(() => getSelection().toString().trim()), "Compare");
+    const marked = () => page.evaluate(() => getSelection().toString().trim());
+    await word.dblclick({ position: { x: 12, y: 8 } });
+    assert.equal(await marked(), "Compare");
     if (process.env.RVW_TEST_XVFB === "1") {
       await page.keyboard.press("Control+c");
       await page.evaluate(() =>
@@ -169,19 +170,103 @@ export async function fileNotes(page, review, window) {
       await page.evaluate(() => document.activeElement.remove());
     }
     await expanded();
-    // The clipboard probe clears the selection on X11. Start the next
-    // single-click test with the same selection state on every platform.
     await page.evaluate(() => getSelection().removeAllRanges());
-    await word.click({ position: { x: 12, y: 8 } });
-    await folded();
-    await text.click();
-    await expanded();
     const padding = { position: { x: 3, y: 3 } };
     await bar.click(padding);
+    await expanded();
+    await page.keyboard.press("Escape");
     await folded();
     assert.deepEqual(await position(), before);
+    // A double click on the closed one opens it, and still marks the word.
+    await text.dblclick();
+    await expanded();
+    assert.equal(await marked(), "counts");
+    await page.evaluate(() => getSelection().removeAllRanges());
+    await page.keyboard.press("Escape");
+    await folded();
+    // It opens in the next frame.
+    await bar.click(padding);
+    await page.evaluate(() => new Promise(requestAnimationFrame));
+    assert.ok(await bar.evaluate((el) => el.classList.contains("expanded")));
+    // A list opened from a name lies over the card, and closes before it.
+    await code.evaluate((el) => {
+      el.scrollTop = 0;
+    });
+    const list = page.locator(".navigationResults.popover");
+    for (const key of ["Escape", "q"]) {
+      await point(page, "function countCalls", "countCalls");
+      await page.keyboard.press("w");
+      const close = list.getByRole("button", { name: "Close locations" });
+      await close.waitFor();
+      assert.ok(
+        await list.evaluate((list) => {
+          const [a, b] = [list, document.querySelector(".note.expanded")].map((el) =>
+            el.getBoundingClientRect(),
+          );
+          const [x, y] = [Math.max(a.left, b.left) + 9, Math.max(a.top, b.top) + 9];
+          const both = x < Math.min(a.right, b.right) && y < Math.min(a.bottom, b.bottom);
+          return both && list.contains(document.elementFromPoint(x, y));
+        }),
+        "the card covers the list, or they are apart",
+      );
+      await page.keyboard.press(key);
+      await list.waitFor({ state: "detached" });
+      await expanded();
+      await page.keyboard.press(key);
+      await folded();
+      await bar.click(padding);
+      await expanded();
+    }
+    // With the pointer on the card that goes first, also under a list.
+    await point(page, "function countCalls", "countCalls");
+    await page.keyboard.press("w");
+    await list.locator(".results button").first().waitFor();
+    await bar.hover(padding);
+    await page.locator(".note[data-foremost]").waitFor();
+    await page.keyboard.press("q");
+    await folded();
+    assert.equal(await list.count(), 1);
+    await page.keyboard.press("q");
+    await list.waitFor({ state: "detached" });
     await bar.click(padding);
     await expanded();
+    // Find and a second pane would be under the card, which closes for them.
+    await page.keyboard.press("Control+f");
+    await folded();
+    await page.keyboard.press("Escape");
+    await bar.click(padding);
+    await expanded();
+    await point(page, "function countCalls", "countCalls");
+    await page.keyboard.press("v");
+    const pane = page.locator(".secondPane");
+    await pane.locator(".code .row").first().waitFor();
+    await folded();
+    await page.keyboard.press("q");
+    await pane.waitFor({ state: "detached" });
+    // A card that opens by itself comes behind the pane that a person opened before.
+    await changeAndRead(page, { "viewer.second_pane": "bottom" });
+    for (const first of ["newest", "pointed"]) {
+      await changeAndRead(page, { "viewer.close_first": first });
+      await point(page, "function countCalls", "countCalls");
+      await page.keyboard.press("v");
+      await pane.locator(".code .row").first().waitFor();
+      await pane.locator(".code").hover();
+      await page.keyboard.press("j");
+      await fits();
+      await page.keyboard.press("k");
+      await expanded();
+      await page.keyboard.press("q");
+      await pane.waitFor({ state: "detached" });
+      await expanded();
+      await page.keyboard.press("q");
+      await folded();
+    }
+    await changeAndRead(page, { "viewer.second_pane": "auto" });
+    await bar.click(padding);
+    await expanded();
+    await code.evaluate((el, top) => {
+      el.scrollTop = top;
+    }, before[1]);
     // From the button, the keys scroll the note instead of the code. Press only
     // one: Chrome drops a key that comes just as another's smooth scroll ends.
     await toggle.press("End");
@@ -288,16 +373,9 @@ export async function fileNotes(page, review, window) {
           const body = el.closest(".markdown").getBoundingClientRect();
           return [line.top, line.bottom, body.bottom];
         });
-      const [top, bottom, clip] = await bounds();
+      const [, bottom, clip] = await bounds();
       assert.ok(bottom <= clip + 0.1, `${id} heading ends at ${bottom}, clipped at ${clip}`);
-      if (id === "multi") {
-        await expanded();
-        await toggle.click();
-        await folded();
-        assert.equal((await bounds())[0], top);
-      } else {
-        await fits();
-      }
+      await fits();
     }
     // At 80% native zoom the outer table borders alone can trigger
     // Expand. Exercise the same rounding even on high-density displays.
@@ -310,13 +388,6 @@ export async function fileNotes(page, review, window) {
     });
     await resize(1200);
     await page.waitForFunction(() => innerWidth === 1200);
-    await page.waitForFunction(() => {
-      const note = document.querySelector(".note");
-      return (
-        parseFloat(note.style.getPropertyValue("--note-line")) + 0.1 >=
-        note.querySelector("table").getBoundingClientRect().height
-      );
-    });
     await fits();
     await resize(1240);
     await open("rows");
@@ -402,7 +473,7 @@ export async function noteFromAnotherComparison(page, repo, { agent }) {
   const note = (text) => page.locator(".note").getByText(text).waitFor();
   await page.goto(url);
   await note("New lines");
-  await page.getByRole("button", { name: "Previous revision", exact: true }).click();
+  await since(page, 1);
   await compared.getByText("Revision 1").waitFor();
   await page.locator(".code .source").first().waitFor();
   const release = Promise.withResolvers();

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { changeAndRead } from "./installation.mjs";
 import { frames } from "./navigation.mjs";
+import { news, openRevision, setLayout, since, whole as wholeReview } from "./responses.mjs";
 
 const paragraph =
   "The scale is read before the total is written, so that the evening count includes the last basket. ".repeat(
@@ -90,6 +91,82 @@ async function stepsOverRemoved(page, { git, commit, repo }) {
 
 // What a person does with a review from an agent: read its notes beside the code,
 // answer it, and see what the next revision changed.
+// The bar says what is on screen, also while a newer revision waits, and leads back to
+// the revision as it was sent. `answered` has an answer to the first of its three
+// revisions, and `open` has none.
+async function olderRevisions(page, agent, answered, open) {
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  const bar = async (...names) => {
+    await button(names.at(-1)).waitFor();
+    const all = page.locator(".standing button");
+    assert.deepEqual(await all.evaluateAll((els) => els.map((el) => el.ariaLabel)), names);
+  };
+  const footer = () => page.locator("footer").textContent();
+  const summary = page.locator(".revisions");
+  // "Since" is since the answer, and without one since the revision before.
+  await button("Summary").click();
+  await summary.getByText("What changed since revision 1", { exact: true }).click();
+  await bar("What changed since revision 1 · Back to the whole review");
+  const changedBase = page.getByText("The submitted base also changed.");
+  assert.equal(await changedBase.count(), 0);
+  agent("revise", { review_id: answered, head: "second", base: "change" });
+  await bar("What changed from revision 1 to 3 · Back to revision 3", "Open the new version");
+  // In a narrow window both are still there, and in the window.
+  await page.setViewportSize({ width: 700, height: 720 });
+  for (const el of await page.locator(".standing button").all()) {
+    const inside = await el.evaluate((el) => {
+      const [own, bar] = [el, el.parentElement].map((e) => e.getBoundingClientRect());
+      return own.width > 20 && own.right <= bar.right + 1;
+    });
+    assert.ok(inside, "a way out of the comparison is cut off");
+  }
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await button("What changed from revision 1 to 3 · Back to revision 3").click();
+  await bar("The agent has sent changes · Open the new version");
+  await news(page).click();
+  await news(page).waitFor({ state: "detached" });
+  // Revisions 1 and 3 have the same base. That of 4 is another.
+  await since(page, 1);
+  await changedBase.waitFor();
+  await openRevision(page, 2);
+  await bar("Revision 2 of 4 · Back to the newest");
+  await since(page, 1);
+  await bar("What changed from revision 1 to 2 · Back to revision 2", "Back to the newest");
+  assert.equal(await changedBase.count(), 0);
+
+  // Another commit is no revision.
+  await openRevision(page, 1);
+  await bar("Revision 1 of 4 · Back to the newest");
+  assert.match(await footer(), /Revision 1/);
+  await button("At").click();
+  await page.locator(".picker input").fill("second");
+  await page.locator(".picker input").press("Enter");
+  await bar("Another comparison · Back to revision 1", "Back to the newest");
+  assert.doesNotMatch(await footer(), /Revision/);
+  await button("Summary").click();
+  await summary.locator("summary").click();
+  await button("Open revision 1").waitFor();
+  assert.doesNotMatch(await summary.textContent(), /On screen/);
+  await page.keyboard.press("Escape");
+  await button("Another comparison · Back to revision 1").click();
+  await bar("Revision 1 of 4 · Back to the newest");
+  await page.locator(".code").press("d");
+  await bar("No comparison · Back to revision 1", "Back to the newest");
+  // Summary leads back to it too, and to the newest.
+  await openRevision(page, 1);
+  await bar("Revision 1 of 4 · Back to the newest");
+  await button("Revision 1 of 4 · Back to the newest").click();
+  await page.locator(".standing button").waitFor({ state: "detached" });
+
+  agent("revise", { review_id: open, head: "second" });
+  const { url } = agent("revise", { review_id: open, head: "change" });
+  await page.goto(url);
+  await button("Summary").click();
+  await summary.getByText("What changed since revision 2", { exact: true }).waitFor();
+  await page.keyboard.press("Escape");
+  agent("withdraw", { review_id: open });
+}
+
 export async function readReview(page, root, env, rvw) {
   const repo = join(root, "harvest");
   const options = { cwd: repo, env: { ...env, RVW_SESSION: "harvest" }, encoding: "utf8" };
@@ -326,7 +403,7 @@ export async function readReview(page, root, env, rvw) {
       { path: ".cargo/audit.txt", lines: [[20, 20]] },
     ],
   });
-  await notices.filter({ hasText: "Blocking review · Revision 2 · Another harvest" }).waitFor();
+  await notices.filter({ hasText: "Blocking review · New changes · Another harvest" }).waitFor();
   // The revision before leads to what changed since, and the list marks it. An
   // entry without lines opens at the first change of its file.
   await page.goto(revised.items[0].url);
@@ -345,14 +422,14 @@ export async function readReview(page, root, env, rvw) {
     assert.ok(cut <= 0, `${cut} px of the title are cut at ${width} px`);
   }
   await page.setViewportSize({ width: 1280, height: 720 });
-  await button("Previous revision").click();
+  await since(page, 1);
   await at(".cargo/audit.txt", "fresh 20");
   const marked = page.locator(".item").filter({ hasText: "Changed" });
   await marked.first().waitFor();
   assert.equal(await marked.filter({ hasText: "audit.txt" }).count(), 2);
   assert.equal(await marked.count(), 2);
   // A jump to a new block starts at the lines that it replaced.
-  await button("Submitted").click();
+  await wholeReview(page).click();
   await page.keyboard.press("k");
   await at("basket/count.txt", "measured");
   await page.keyboard.press("j");
@@ -435,8 +512,16 @@ export async function readReview(page, root, env, rvw) {
   await page.keyboard.press("j");
   await at(".cargo/audit.txt", "fresh 60");
   await page.locator('.file[data-path=".cargo/audit.txt"]').click();
+  // A step that the daemon hears of after a show wins over it.
+  const heard = (text) =>
+    page.waitForResponse((r) => {
+      if (!r.url().endsWith("/owner/viewer_state") || !r.ok()) return false;
+      return r.request().postDataJSON().context.target?.text === text;
+    });
+  let step = heard("measured");
   await page.keyboard.press("k");
   await entry(0);
+  await step;
   // The lines of an entry are those of the review. With another commit on screen the
   // name opens only the file, and a click on the entry brings the review's own.
   const another = async () => {
@@ -452,8 +537,10 @@ export async function readReview(page, root, env, rvw) {
   await byName("audit.txt");
   await page.locator('.code[aria-label=".cargo/audit.txt"]').waitFor();
   assert.ok(await button("Check off and next").isDisabled());
+  step = heard("fresh 20");
   await page.locator(".itemLink").nth(2).click();
   await at(".cargo/audit.txt", "fresh 20");
+  await step;
   // Nor does a check record an entry that is open with other lines.
   await another();
   await at(".cargo/audit.txt", "line 20");
@@ -469,9 +556,11 @@ export async function readReview(page, root, env, rvw) {
   for (let i = 0; i < 2; i++) await page.locator(".itemLink").nth(2).click();
   await frames(page);
   assert.equal(loads.length, 1, JSON.stringify(loads));
+  step = heard("fresh 20");
   own.resolve();
   await notices.filter({ hasText: "Showing the lines of this entry" }).waitFor();
   await at(".cargo/audit.txt", "fresh 20");
+  await step;
   await page.locator(".progress").filter({ hasText: "2/3" }).waitFor();
   await page.unroute("**/owner/get_review");
   // One without lines opens at the first change, also with another commit on screen.
@@ -548,6 +637,138 @@ export async function readReview(page, root, env, rvw) {
   await page.unrouteAll({ behavior: "wait" });
   agent("withdraw", { review_id: moved.review_id });
 
+  // The lines of an entry are at one height, whatever the length of its note, and
+  // below the card, also at the right in Split.
+  const points = "- A point of the note.\n".repeat(40);
+  const placed = submit("Where the lines are", [
+    { path: "store/count.txt", lines: [[60, 62]], note: "Short." },
+    { path: "basket/count.txt", lines: [[60, 62]], note: points },
+  ]);
+  await page.goto(placed.items[0].url);
+  await at("store/count.txt", "line 60");
+  await setLayout(page, "Split");
+  await page.locator(".code.split .row.active").waitFor();
+  const stands = () =>
+    page.evaluate(() => [
+      document.querySelector(".code .row.active").getBoundingClientRect().top,
+      document.querySelector(".note").getBoundingClientRect().bottom,
+    ]);
+  await page.keyboard.press("j");
+  await at("basket/count.txt", "line 60");
+  await button("Collapse").waitFor();
+  const [stood, card] = await stands();
+  assert.ok(stood >= card, `the line at ${stood} px, and the card down to ${card} px`);
+  // A step to a line that is behind the card brings it out.
+  await page.locator(".code").evaluate((el) => {
+    el.scrollTop = 88 * el.querySelector(".row").offsetHeight;
+  });
+  await page.keyboard.press("Alt+ArrowDown");
+  await at("basket/count.txt", "measured");
+  const [change] = await stands();
+  assert.ok(change >= card, `the change at ${change} px, and the card down to ${card} px`);
+  await page.keyboard.press("k");
+  await at("store/count.txt", "line 60");
+  assert.equal((await stands())[0], stood);
+  await setLayout(page, "Unified");
+  agent("withdraw", { review_id: placed.review_id });
+
+  // Code cannot go down to below a card near the start of a file. There the note opens
+  // by itself only beside the lines, and never opens to close again.
+  const early = submit("The first lines", [
+    { path: "store/count.txt", lines: [[60, 62]], note: points },
+    { path: "basket/count.txt", lines: [[3, 6]], note: points },
+  ]);
+  const usual = page.viewportSize();
+  await page.goto(early.items[0].url);
+  await at("store/count.txt", "line 60");
+  await page.evaluate(() => {
+    const step = () => {
+      const card = document.querySelector(".note.expanded")?.getBoundingClientRect();
+      const row = document.querySelector('.code[aria-label="basket/count.txt"] .row.active');
+      const text = row?.querySelector(".cell:last-child .source").firstChild;
+      if (card && text) {
+        const ink = document.createRange();
+        ink.selectNodeContents(text);
+        const { left, right, top } = ink.getBoundingClientRect();
+        if (right > card.left && left < card.right && top < card.bottom) window.covered = true;
+      }
+      requestAnimationFrame(step);
+    };
+    step();
+  });
+  const noteButton = (name) => page.locator(".note").getByRole("button", { name, exact: true });
+  for (const [width, height, layout, opens] of [
+    [700, 800, "Unified", false],
+    [1000, 700, "Split", false],
+    [1280, 720, "Unified", true],
+  ]) {
+    await page.setViewportSize({ width, height });
+    await setLayout(page, layout);
+    await page.locator(".code").focus();
+    await page.keyboard.press("j");
+    await at("basket/count.txt", "line 3");
+    await noteButton(opens ? "Collapse" : "Expand").waitFor();
+    await frames(page);
+    assert.equal(
+      await page.locator(".note.expanded").count(),
+      opens ? 1 : 0,
+      `${layout}, ${width}`,
+    );
+    await page.keyboard.press("k");
+    await at("store/count.txt", "line 60");
+    await noteButton("Collapse").waitFor();
+  }
+  assert.equal(await page.evaluate(() => window.covered), undefined);
+  // A card that opened by itself leaves the page keys to the code. The pointer is on
+  // neither of them, and moved before the card came.
+  await page.mouse.move(8, 8);
+  await page.keyboard.press("j");
+  await at("basket/count.txt", "line 3");
+  await page.keyboard.press("k");
+  await at("store/count.txt", "line 60");
+  await noteButton("Collapse").waitFor();
+  await page.keyboard.press("PageDown");
+  await page.waitForFunction(
+    () => !/line 60$/.test(document.querySelector(".code .row.active").textContent),
+  );
+  assert.equal(await page.locator(".note.expanded").evaluate((el) => el.scrollTop), 0);
+  // What was open before it closes first, and nothing of the card shows under Summary.
+  const over = page.getByRole("region", { name: "Review summary" });
+  for (const first of ["newest", "pointed"]) {
+    await changeAndRead(page, { "viewer.close_first": first });
+    await page.keyboard.press("i");
+    await over.hover();
+    await page.keyboard.press("j");
+    await at("basket/count.txt", "line 3");
+    await page.keyboard.press("k");
+    await at("store/count.txt", "line 60");
+    await noteButton("Expand").waitFor();
+    await page.keyboard.press("q");
+    await over.waitFor({ state: "hidden" });
+    await noteButton("Collapse").waitFor();
+    await page.keyboard.press("q");
+    await noteButton("Expand").waitFor();
+  }
+  await page.mouse.move(8, 8);
+  // It gives way when the window leaves no room beside the lines, and comes back with it.
+  await page.keyboard.press("j");
+  await noteButton("Collapse").waitFor();
+  await setLayout(page, "Split");
+  await page.setViewportSize({ width: 1000, height: 700 });
+  await noteButton("Expand").waitFor();
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await setLayout(page, "Unified");
+  await noteButton("Collapse").waitFor();
+  await page.setViewportSize({ width: 700, height: 800 });
+  await noteButton("Expand").waitFor();
+  // What a person opens stays open.
+  await page.keyboard.press("Shift+n");
+  await noteButton("Collapse").waitFor();
+  await page.setViewportSize(usual);
+  await frames(page);
+  assert.equal(await page.locator(".note.expanded").count(), 1);
+  agent("withdraw", { review_id: early.review_id });
+
   // A diagram that is drawn after the code is shown does not move it.
   const drawn = Promise.withResolvers();
   const later = (route) => drawn.promise.then(() => route.continue());
@@ -620,55 +841,58 @@ export async function readReview(page, root, env, rvw) {
           return [x, y];
         });
       const note = head.querySelector(".note");
+      const slot = note.parentElement;
       const before = parts();
       note.remove();
       const after = parts();
-      head.append(note);
+      slot.append(note);
       return [before, after];
     });
     assert.deepEqual(places[0], places[1], `at ${width} px`);
   }
   await page.setViewportSize({ width: 1280, height: 720 });
-  // A short note takes its line, and a long one a good part of the window. The
-  // code below keeps more than that.
+  // A long note is a card over the code, which stays where it was for a short one.
   const heights = () =>
     page.evaluate(() => [
       document.querySelector(".note").offsetHeight,
-      document.querySelector(".code").offsetHeight,
+      document.querySelector(".code").getBoundingClientRect().top,
     ]);
-  assert.ok((await heights())[0] < 50);
+  const [closed, top] = await heights();
   assert.equal(await button("Show all").count(), 0);
   await page.keyboard.press("j");
   await button("Show all").waitFor();
-  const [note, below] = await heights();
-  assert.ok(note > 0.35 * 720 && below > note, `${note} px of note over ${below} px of code`);
-  // One action shows it whole over the code, which stays where it is. The keys
-  // scroll it, and the next entry closes it.
+  const [open, same] = await heights();
+  assert.ok(open > 0.35 * 720 && open > closed, `${open} px of note`);
+  assert.equal(same, top);
+  // One action shows all of it. The keys scroll it, and the next entry closes it.
   await button("Show all").click();
-  const whole = page.locator(".summary .contents");
-  await whole.locator("canvas").waitFor();
-  assert.deepEqual(await heights(), [note, below]);
-  // Closing it leaves the focus where it was.
+  const full = page.locator(".note.whole");
+  await full.locator("canvas").waitFor();
   const focused = (selector) =>
     page.waitForFunction((s) => document.activeElement.matches(s), selector);
+  await focused(".note");
+  assert.equal((await heights())[1], top);
   await page.keyboard.press("Escape");
-  await focused(".note button:not([aria-expanded])");
-  await page.locator(".code").focus();
-  await page.keyboard.press("Shift+n");
-  await focused(".summary .contents");
-  await page.keyboard.press("Escape");
+  await button("Expand").waitFor();
+  assert.deepEqual(await heights(), [closed, top]);
   await focused(".code");
-  // So does closing the start page.
+  for (const shown of [1, 0]) {
+    await page.keyboard.press("Shift+n");
+    await page.waitForFunction((n) => document.querySelectorAll(".note.whole").length === n, shown);
+    await focused(shown ? ".note" : ".code");
+  }
+  // Closing the start page leaves the focus where it was too.
   await page.keyboard.press("Shift+l");
   await focused(".launcher input");
   await page.keyboard.press("Escape");
   await focused(".code");
-  await button("Show all").click();
+  await page.keyboard.press("Shift+n");
+  await focused(".note");
   await page.setViewportSize({ width: 1280, height: 420 });
   await page.keyboard.press("End");
-  await page.waitForFunction(() => document.querySelector(".summary .contents").scrollTop > 0);
+  await page.waitForFunction(() => document.querySelector(".note").scrollTop > 0);
   await page.keyboard.press("k");
-  await whole.waitFor({ state: "detached" });
+  await full.waitFor({ state: "detached" });
   await page.setViewportSize({ width: 1280, height: 720 });
 
   // The key that posts a comment records the answer once there is one.
@@ -719,6 +943,7 @@ export async function readReview(page, root, env, rvw) {
   await page.locator(".note").waitFor();
   await button("Summary").click();
   const plain = (text) => text.replace(/\s/g, "");
+  const whole = page.locator(".summary .contents");
   const text = plain(await whole.textContent());
   const parts = [
     "Your answer to revision 1 · Request changes Keep the old total.",
@@ -743,6 +968,7 @@ export async function readReview(page, root, env, rvw) {
   // The base keeps the name it had in the first revision.
   const base = page.locator('.selector[aria-label="Compare with"]');
   assert.equal((await base.textContent()).trim(), "main");
+  await olderRevisions(page, agent, review.review_id, submit("Unanswered harvest").review_id);
 
   // A changed setting is named as in Settings. Its notice goes by itself, but not
   // from under the pointer.

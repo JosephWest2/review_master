@@ -661,7 +661,17 @@ async function readsPages(page, repo, agent, deleted) {
   await page.goBack();
   await opens("The guide");
   await link("a secret").click();
-  await page.getByText("../../secret.md is outside this repository").waitFor();
+  const outside = page.getByText("../../secret.md is outside this repository");
+  await outside.waitFor();
+  // It stays while a key closes something else, and goes with the next press.
+  const summary = page.getByRole("region", { name: "Review summary" });
+  await page.keyboard.press("i");
+  await summary.waitFor();
+  await page.keyboard.press("q");
+  await summary.waitFor({ state: "hidden" });
+  assert.ok(await outside.isVisible());
+  await page.keyboard.press("q");
+  await outside.waitFor({ state: "detached" });
   await opensWeb(page, doc);
   // Tab reaches a link. A heading in another file is in view there.
   await link("the next page").focus();
