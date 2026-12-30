@@ -37,6 +37,9 @@ fn validate(op: &Operation, v: &Value) -> Result<()> {
     for (name, value) in obj {
         let rule = &schema["properties"][name];
         if rule.is_null() {
+            if op.action == Action::Show && name == "tour" {
+                return Err(invalid(crate::operations::TOUR));
+            }
             return Err(invalid(format!(
                 "Unknown field {} for {}",
                 core::quoted(name),
@@ -98,6 +101,9 @@ fn validate(op: &Operation, v: &Value) -> Result<()> {
     {
         return Err(invalid("Give repo or both review_id and revision"));
     }
+    if op.action == Action::Add && obj.contains_key("quiet") && obj.contains_key("review_id") {
+        return Err(invalid("quiet is for a repository's list"));
+    }
     if op.action == Action::Wait
         && !matches!(
             (
@@ -136,6 +142,14 @@ fn unpack_items(input: &mut Value) -> Result<()> {
                 return Err(invalid(
                     "Use letters, digits, underscores or dashes in an item id",
                 ));
+            }
+            for name in ["lines", "base_lines"] {
+                let ranges = fields.get(name).and_then(Value::as_array);
+                if ranges.is_some_and(|all| all.iter().any(Value::is_number)) {
+                    return Err(invalid(format!(
+                        "Give {name} as a list of ranges, such as [[12,30]]"
+                    )));
+                }
             }
             let section = match (fields.remove("section"), fields.remove("priority")) {
                 (Some(_), Some(_)) => return Err(invalid("Give only one section title")),
@@ -529,29 +543,45 @@ impl Api {
                         Some(self.url(id)),
                     )
                 } else {
+                    let scope = scope.clone();
                     (Target::Scope { scope, kind }, None)
                 };
                 let added = db
-                    .add_items(session, key, target, decode(v["items"].take())?)
+                    .add_items(session.clone(), key, target, decode(v["items"].take())?)
                     .await?;
-                json!({"items":items(&added,url.as_deref())})
+                let mut result = json!({"items":items(&added,url.as_deref())});
+                // A retry can come after the list was removed.
+                if url.is_none()
+                    && v["quiet"] != true
+                    && let Ok(list) = db.reading_list(scope).await
+                {
+                    self.show_list(session, list.scope, &list.title, added.first(), &mut result)
+                        .await;
+                }
+                result
             }
-            SetList => list(
-                self.items_now(
-                    db.set_reading_list(
-                        session,
-                        key,
-                        core::ReadingList {
-                            scope,
-                            kind,
-                            title: decode(v["title"].take())?,
-                            items: decode(v["items"].take())?,
-                        },
-                    )
-                    .await?,
-                )
-                .await?,
-            ),
+            SetList => {
+                let input = core::ReadingList {
+                    scope,
+                    kind,
+                    title: decode(v["title"].take())?,
+                    items: decode(v["items"].take())?,
+                };
+                let shows = v["quiet"] != true && !input.items.is_empty();
+                let saved = if v["replace"] == true {
+                    db.replace_reading_list(session.clone(), key, input).await?
+                } else {
+                    db.set_reading_list(session.clone(), key, input).await?
+                };
+                let saved = self.items_now(saved).await?;
+                let mut result = list(saved.clone());
+                if shows {
+                    let first = saved.items.first();
+                    self.show_list(session, saved.scope, &saved.title, first, &mut result)
+                        .await;
+                }
+                result
+            }
             GetList => {
                 let mut view = db.list_view(scope).await?;
                 view.list = self.items_now(view.list).await?;

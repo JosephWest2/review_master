@@ -246,7 +246,32 @@ impl Store {
         key: Option<String>,
         list: ReadingList,
     ) -> Result<ReadingList> {
-        let call = Call::new(session, "set_reading_list", key, &list)?;
+        self.write_list(session, key, list, false).await
+    }
+
+    /// Also drops what other agents put on the list.
+    pub async fn replace_reading_list(
+        &self,
+        session: String,
+        key: Option<String>,
+        list: ReadingList,
+    ) -> Result<ReadingList> {
+        self.write_list(session, key, list, true).await
+    }
+
+    async fn write_list(
+        &self,
+        session: String,
+        key: Option<String>,
+        list: ReadingList,
+        replace: bool,
+    ) -> Result<ReadingList> {
+        let name = "set_reading_list";
+        let call = if replace {
+            Call::new(session, name, key, &(&list, "replace"))?
+        } else {
+            Call::new(session, name, key, &list)?
+        };
         let plan = self
             .run(move |db| {
                 if let Some(result) = call.replay(db)? {
@@ -260,25 +285,26 @@ impl Store {
                 submitted_items(&list.items)?;
                 let kind = db.kind(&list.kind)?;
                 let version = db.list_version(&list.scope, true)?;
-                let previous = match db.reading_list(&list.scope) {
-                    Ok(old) if old.kind == list.kind => old.items,
+                let (title, previous) = match db.reading_list(&list.scope) {
+                    Ok(old) if old.kind == list.kind => (old.title, old.items),
                     Ok(old) if !reader_items(&old.items).is_empty() => {
                         return Err(Conflict::ReaderItems.into());
                     }
-                    Ok(_) => vec![],
-                    Err(Error::Missing(Missing::ReadingList)) => vec![],
+                    Ok(_) => Default::default(),
+                    Err(Error::Missing(Missing::ReadingList)) => Default::default(),
                     Err(error) => return Err(error),
                 };
-                Ok(Continue((call, kind, list, version, previous)))
+                Ok(Continue((call, kind, list, version, title, previous)))
             })
             .await?;
-        let (call, kind, mut list, version, mut previous) = match plan {
+        let (call, kind, mut list, version, title, mut previous) = match plan {
             Break(result) => return Ok(result),
             Continue(plan) => plan,
         };
         let author = call.author();
         let (list, retained, moved) = blocking(move || {
             let origin = origin(kind.as_ref(), &list.scope, None, &list.items)?;
+            let sent: BTreeSet<_> = list.items.iter().map(|i| i.id.clone()).collect();
             // Agents read the lines as they are now, and send those back.
             let stored = previous.clone();
             kind.follow(&list.scope, None, &mut previous)?;
@@ -309,10 +335,24 @@ impl Store {
             // Identity continues only for the same id and prepared target, regardless
             // of title.
             let targets: BTreeMap<_, _> = list.items.iter().map(|i| (&i.id, &i.target)).collect();
-            let retained: Vec<_> = previous
+            let (retained, dropped): (Vec<_>, Vec<_>) = previous
                 .into_iter()
-                .filter(|i| targets.get(&i.id).copied() == Some(&i.target))
-                .collect();
+                .partition(|i| targets.get(&i.id).copied() == Some(&i.target));
+            // One that was sent can have become part of the reader's entry for its place.
+            let joined = |i: &Item| {
+                sent.contains(&i.id)
+                    && !targets.contains_key(&i.id)
+                    && keep.iter().any(|own| own.target == i.target)
+            };
+            let others = dropped.iter().filter(|i| {
+                !matches!(i.added_by, Some(Author::Human { .. }))
+                    && i.added_by.as_ref() != Some(&author)
+                    && !joined(i)
+            });
+            let count = others.count();
+            if !replace && count > 0 {
+                return Err(Conflict::OtherItems { title, count }.into());
+            }
             attribute(&mut list.items, &retained, &author);
             let moved = json!(section_moves(&retained, &list.items));
             // Lines that are gone, or that could not be looked for, keep their origin, so that

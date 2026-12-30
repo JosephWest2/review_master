@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { saved } from "./installation.mjs";
-import { comparison } from "./responses.mjs";
+import { change, saved } from "./installation.mjs";
+import { comparison, whole } from "./responses.mjs";
 
 export async function reviewComparison(page, repo, agent, path) {
   const write = (text) => writeFileSync(join(repo, path), `${text}\n`);
@@ -28,6 +28,8 @@ export async function reviewComparison(page, repo, agent, path) {
   };
   const compare = (name) => pick("Compare with", name);
   await page.goto(url);
+  await change(page, "viewer.revisions_in_bar", true);
+  await page.getByLabel("Revision", { exact: true }).waitFor();
   await source("third snapshot").waitFor();
   await pick("At", "Working tree");
   await source("live edit").waitFor();
@@ -157,7 +159,7 @@ export async function reviewComparison(page, repo, agent, path) {
   update("delete", "");
   await compare("Revision 1");
   await source("first snapshot").waitFor();
-  await button("Previous revision").click();
+  await compare("Revision 2");
   await source("second snapshot").waitFor();
   assert.ok(await source("live edit").isVisible());
   await page.keyboard.press("d");
@@ -217,7 +219,7 @@ export async function reviewComparison(page, repo, agent, path) {
   assert.ok(await source("new value").isVisible());
   await page.keyboard.press("d");
   await source("later edit").waitFor({ state: "hidden" });
-  await button("Submitted").click();
+  await whole(page).click();
   await source("third snapshot").waitFor();
   assert.equal((await button("At").textContent()).trim(), "Saved working tree");
   assert.equal(await page.getByLabel("Revision", { exact: true }).inputValue(), "3");
@@ -225,5 +227,6 @@ export async function reviewComparison(page, repo, agent, path) {
   await page.keyboard.press("d");
   await source("later edit").waitFor();
   assert.ok(await source("third snapshot").isVisible());
+  await change(page, "viewer.revisions_in_bar");
   agent("withdraw", { review_id });
 }

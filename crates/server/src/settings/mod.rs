@@ -70,6 +70,10 @@ impl Snapshot {
     pub fn text(&self, key: &str) -> String {
         self.view().value(key).as_str().unwrap_or_default().into()
     }
+    /// Whether the person wants pages in a browser and not in the desktop app.
+    pub fn in_browser(&self) -> bool {
+        self.view().value("browser.open") == true
+    }
     // Placeholder for decoding an omitted mode. The kind resolves the
     // actual default after the store checks for a keyed replay.
     pub(crate) fn builtin_mode() -> Value {

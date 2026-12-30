@@ -7,14 +7,16 @@ setting does stands beside it in Settings. What is decided but not built is in [
 ## Getting started
 
 - [Install from source](../README.md#install-from-source). The window works before any agent is set up.
-- `rvw install` registers Review Master in the agent clients it finds and pairs a browser. `--dry-run`
+- `rvw install` registers Review Master in the agent clients it finds. `--dry-run`
   shows what it would do, and `rvw uninstall` takes it back.
 - `rvw .` or `rvw <path>[:line]` opens a repository, a directory or a file. `--at <rev>` and
   `--compare <rev>` choose the version and what it is compared with. Linked worktrees and submodules
   count as repositories of their own.
-- `rvw open [review]` opens the queue or a review in the window, or in a browser if no window runs.
-- If the browser does not open, open the printed pairing file by hand. A Snap or Flatpak browser may not
-  be able to read it. `rvw sessions` lists paired browsers and revokes them.
+- `rvw open [review]` opens the queue or a review. All of these, and an agent that shows something, start
+  the app if it does not run.
+- `--browser` pairs a browser and opens the page there. To always use it, turn on **Use a browser instead
+  of the app**. If the browser does not open, open the printed pairing file by hand. A Snap or Flatpak
+  browser may not be able to read it. `rvw sessions` lists paired browsers and revokes them.
 - Closing the window leaves the daemon running. `rvw stop` stops it.
 - Your data is in a private `review-master` directory under the XDG data home (Linux) or Application
   Support (macOS). To back it up or move it, stop the daemon and copy the whole directory, with any
@@ -45,8 +47,9 @@ setting does stands beside it in Settings. What is decided but not built is in [
 - Answer with a button in the header, or with `r` and the answer's number, and add a note if you like. An
   agent can also record your answer for you. *Undo* takes an answer back for 15 seconds
   (`review.undo_ms`). Then the agent gets it, with the comments you held.
-- A new revision arrives as a notice, and you switch when you choose. *Revision* goes back to older ones,
-  and *Previous revision* shows what changed since the last.
+- The bar says when the agent has sent changes, and you switch when you choose. *Summary* and the command
+  list show what changed since an earlier revision and open older ones. `viewer.revisions_in_bar` puts
+  both above the code.
 - You can look at any other comparison in a review. Checks and the answer stay with the submitted one.
 
 ## Reading code
@@ -55,8 +58,8 @@ setting does stands beside it in Settings. What is decided but not built is in [
   working tree, a branch, a tag, a commit such as `HEAD~1`, or *None*. `d` turns the comparison off and
   on.
 - `s` puts the sides next to each other, `u` shows only the new side, `z` only the changes, and `y` wraps
-  lines. `viewer.default_layout` chooses how files open. Click a count of left-out lines, or press
-  `Shift-u` there, to show them in place.
+  lines. The menu beside the path has the same choices. `viewer.default_layout` chooses how files open.
+  Click a count of left-out lines, or press `Shift-u` there, to show them in place.
 - `Alt-↓` and `Alt-↑` go to the next and previous change. Without a reading list `j` and `k` go through
   the changed files.
 - The scroll bar shows changes, reading-list ranges and comments. Click to jump, or drag.
@@ -80,9 +83,12 @@ setting does stands beside it in Settings. What is decided but not built is in [
 - Pointing at a name shows its signature and comment. **Scoped** and **Resolved** say that the answer
   comes from the code, and `g` jumps. **Best matches** are guesses to choose from. *External* is code
   outside the repository.
-- `Alt-←` and `Alt-→` go back and forward. `Esc` or `q` closes what is open.
+- `Alt-←` and `Alt-→` go back and forward.
+- `Esc` or `q` closes what the pointer last rested on, or what you opened or used since. Press again for the
+  one before it. While you write, `Esc` closes what the text belongs to. *What closes first* in Settings can
+  make it always the newest.
 - The second pane stays while you go on in the main one. The keys for a name or a line act in the pane
-  you last pointed at or scrolled, except `f`. `Shift-v` moves it to the side or below, and `q` closes it.
+  you last pointed at or scrolled, except `f`. `Shift-v` moves it to the side or below.
 - Where there are several places, a list opens at the name, and lists of up to three names stay open.
   `F8` and `Shift-F8` step through a list.
 - The status line says who answers: the built-in *Parser*, or *SCIP*, an exact index that knows types.
@@ -115,11 +121,13 @@ setting does stands beside it in Settings. What is decided but not built is in [
 
 ## Agents in your window
 
-- An agent you talk to elsewhere can show you files, lists of places and tours, set the pickers and
-  filters, and leave notes on code (`n` hides them).
+- An agent you talk to elsewhere can show you files and lists of places, set the pickers and filters, and
+  leave notes on code (`n` hides them).
 - It sees what you look at, so "explain this" means the code under your pointer.
-- Ask one for a reading list to explore a code base, such as "show me how sessions expire".
-- While you write or type, what an agent shows waits in a notice with **Show**.
+- Ask "show me the key files" or "how do sessions expire", and it writes a reading list for the repository
+  with a note for each place. The list opens at its first entry, and what you added to it stays.
+- While you write or type, what an agent shows waits in a notice with **Show**. So does a repository's
+  list while a review is open.
 
 ## Settings
 

@@ -4,7 +4,7 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { examples, formattedExamples, openAfterPoll } from "./documentation.mjs";
 import { change, changes, motion } from "./installation.mjs";
-import { comparison, routesApply } from "./responses.mjs";
+import { comparison, routesApply, setLayout, showing } from "./responses.mjs";
 
 export function codeFixture(root, env, rvw) {
   const repo = join(root, "follow");
@@ -359,16 +359,35 @@ export const rowGap = (page) =>
 export async function point(page, line, name, side = "head", scope = page.locator("#source")) {
   const position = await moveToName(page, line, name, side, scope);
   const second = await scope.evaluate((el) => !!el.closest(".secondPane"));
-  await page.waitForFunction(
-    ({ name, side, layer }) => {
-      const range = CSS.highlights.get(layer)?.values().next().value;
-      return (
-        range?.toString() === name &&
-        range.startContainer.parentElement.closest(".cell").dataset.side === side
-      );
-    },
-    { name, side, layer: second ? "second-follow" : "follow" },
-  );
+  const layer = second ? "second-follow" : "follow";
+  try {
+    await page.waitForFunction(
+      ({ name, side, layer }) => {
+        const range = CSS.highlights.get(layer)?.values().next().value;
+        return (
+          range?.toString() === name &&
+          range.startContainer.parentElement.closest(".cell").dataset.side === side
+        );
+      },
+      { name, side, layer },
+    );
+  } catch (cause) {
+    const now = await nameBox(scope, line, name, side);
+    const seen = await page.evaluate(
+      ({ at, layer }) => {
+        const under = document.elementFromPoint(...at);
+        return {
+          follows: CSS.highlights.get(layer)?.values().next().value?.toString(),
+          under: under && [under.className, under.textContent.slice(0, 80)],
+          inside: under?.closest("[class]:not(.row, .row *)")?.className,
+          size: [innerWidth, innerHeight],
+        };
+      },
+      { at: position, layer },
+    );
+    const what = JSON.stringify({ position, now, ...seen });
+    throw Error(`The code does not follow the pointer to ${name}: ${what}`, { cause });
+  }
   return position;
 }
 
@@ -503,12 +522,12 @@ export async function mouseNames(page) {
     await list.waitFor({ state: "hidden" });
   }
   await press("u");
-  await page.locator('button[title="New only (u)"][aria-pressed=true]').waitFor();
+  await showing(page, "New only").waitFor();
   await page.mouse.click(...(await twice()));
   await local();
   assert.equal(await selected(), "twice");
   await press("u");
-  await page.locator('button[title="New only (u)"][aria-pressed=false]').waitFor();
+  await showing(page, "Unified").waitFor();
   const [x, y] = await twice();
   await page.evaluate(() => {
     document.addEventListener(
@@ -1137,11 +1156,11 @@ export async function followNames(page) {
     }
     await press("v");
     await page.locator(".secondPane").filter({ hasText: "function only" }).waitFor();
-    // The list closes first, and then the pane.
-    await press("q");
-    await closeList.waitFor({ state: "detached" });
+    // What opened last closes first.
     await press("q");
     await page.locator(".secondPane").waitFor({ state: "detached" });
+    await press("q");
+    await closeList.waitFor({ state: "detached" });
     // In another file the list is out of sight. The keys are for the name they go to.
     await point(page, "obj.only", "only");
     await press("g");
@@ -1155,9 +1174,9 @@ export async function followNames(page) {
     await page.locator(".secondHead").filter({ hasText: "more.ts" }).waitFor();
     await active("more.ts", "head", 1);
     await press("q");
-    await closeList.waitFor({ state: "detached" });
-    await press("q");
     await page.locator(".secondPane").waitFor({ state: "detached" });
+    await press("q");
+    await closeList.waitFor({ state: "detached" });
     await press("k");
     await page.locator('.code[aria-label="main.ts"] .row.active').waitFor();
     await page.mouse.dblclick(...(await point(page, "math.compute", "compute")));
@@ -1319,15 +1338,15 @@ export async function followExploration(page, { repo, review }) {
   await page.locator(".code .base").first().waitFor();
   await second("base", 1);
   await press("z");
-  await page.getByRole("button", { name: "Changes only", pressed: true }).waitFor();
+  await showing(page, "Changes only").waitFor();
   await point(page, "math.compute", "compute", "base");
   await press("g");
   await page.locator('.code[aria-label="lib.ts"] .row.active[data-active=base]').waitFor();
   await page.goBack();
-  await page.getByRole("button", { name: "Changes only", pressed: true }).waitFor();
+  await showing(page, "Changes only").waitFor();
   await page.locator('.code[aria-label="main.ts"] .row.active[data-active=base]').waitFor();
   await press("z");
-  await page.getByRole("button", { name: "Whole file", pressed: true }).waitFor();
+  await showing(page, "Whole file").waitFor();
   await press("d");
   await comparison(page).filter({ hasText: "None" }).waitFor();
   await point(page, "math.compute", "compute");
@@ -1394,14 +1413,13 @@ export async function skippedNames(page, review) {
     await press("Escape");
   }
   // The search does not read the old side, and says so there.
-  const layout = (name) => page.getByRole("button", { name, exact: true }).click();
-  await layout("Split");
+  await setLayout(page, "Split");
   await page.locator(".code [data-side=base] .source").first().waitFor();
   await moveToName(page, "def lonely", "lonely", "base");
   await press("w");
   await page.getByRole("button", { name: "Search the new side for lonely", exact: true }).waitFor();
   await press("Escape");
-  await layout("Unified");
+  await setLayout(page, "Unified");
 }
 
 // SCSS is coloured without a grammar, and its custom properties are links all the same.
@@ -1793,9 +1811,8 @@ export async function visibleDestinations(page, review, phase, window) {
     await page.locator(".finder .option").filter({ hasText: path }).first().click();
     await page.locator(`.code[aria-label="${path}"] .source`).first().waitFor();
     await file.focus();
-    const split = page.getByRole("button", { name: "Split", exact: true });
-    if ((await split.getAttribute("aria-pressed")) !== "true") await press("s");
-    await page.getByRole("button", { name: "Split", exact: true, pressed: true }).waitFor();
+    if (!(await showing(page, "Split").count())) await press("s");
+    await showing(page, "Split").waitFor();
     await page.locator(path === "tall.ts" ? ".code:not(.split)" : ".code.split").waitFor();
     if ((await file.evaluate((e) => e.classList.contains("wrap"))) !== wrap) await press("y");
     await page.locator(wrap ? ".code.wrap" : ".code:not(.wrap)").waitFor();
@@ -1999,6 +2016,11 @@ export async function visibleDestinations(page, review, phase, window) {
   async function showPick(width, height, block = "center") {
     await resize(width, height);
     await page.goto(review.items[0].url);
+    // The cases in a low window are for three rows above the code, however few it needs.
+    if (height <= 320)
+      await page.locator(".toolbar").evaluate((bar) => {
+        bar.style.minHeight = "calc(3 * var(--bar-height))";
+      });
     const pick = page.locator("[data-side=head] .source").filter({ hasText: "obj.pick" }).first();
     await pick.waitFor();
     if (await page.locator(".code.split").count()) await press("s");
@@ -3140,7 +3162,7 @@ async function scrollBars(page) {
   const source = (text) =>
     file.locator("[data-side=head] .source").filter({ hasText: text }).first();
   for (const view of ["Split", "Unified", "New only"]) {
-    await page.getByRole("button", { name: view, exact: true }).click();
+    await setLayout(page, view);
     await page.locator(view === "Split" ? ".code.split" : ".code:not(.split)").waitFor();
     await scroll(0);
     await frames(page);
@@ -3185,7 +3207,7 @@ async function scrollBars(page) {
   // moved. Without a bar there is more room at the end of the file, but turning
   // wrapping off again leads back to the same place.
   const layout = async (view) => {
-    await page.getByRole("button", { name: view, exact: true }).click();
+    await setLayout(page, view);
     await page.locator(view === "Split" ? ".code.split" : ".code:not(.split)").waitFor();
     await frames(page);
   };
@@ -3294,7 +3316,7 @@ export async function wideLines(page) {
   await press("q");
 
   // A count of removed lines further down does not change the range.
-  await page.getByRole("button", { name: "New only", exact: true }).click();
+  await setLayout(page, "New only");
   await page.locator(".code:not(.split) .source").first().waitFor();
   await scroll(1e6);
   await ended("the first line");
@@ -4665,6 +4687,7 @@ async function fixedLists(page, review) {
   const from = await file.evaluate((code) => code.scrollTop);
   for (const n of [1200, 1199]) {
     await panels.first().hover({ position: { x: 200, y: 5 } });
+    await panels.first().and(page.locator("[data-foremost]")).waitFor();
     await press("Shift+F8");
     await file
       .locator(".row.active")
@@ -4826,7 +4849,7 @@ export async function closingLetter(page, review, window) {
   await page.goto(review.items[0].url);
   await page.mouse.click(...(await point(page, "twice(local)", "twice")));
 
-  // Closing follows the order of Escape and keeps the selected name.
+  // What opened last closes first, and the selected name stays.
   await press("w");
   await list.waitFor();
   await code.focus();
@@ -4836,16 +4859,13 @@ export async function closingLetter(page, review, window) {
   await press("Control+Alt+q");
   assert.equal(await second.count(), 1);
   assert.equal(await list.count(), 1);
-  // Holding the letter closes one of them. Escape never closes the pane.
+  // Holding the letter closes one of them.
   for (let i = 0; i < 3; i++) await page.keyboard.down("q");
   await page.keyboard.up("q");
-  await list.waitFor({ state: "hidden" });
-  assert.equal(await second.count(), 1);
-  await press("Escape");
-  assert.equal(await second.count(), 1);
-  await page.mouse.click(...(await point(page, "twice(local)", "twice")));
+  await second.waitFor({ state: "hidden" });
+  assert.equal(await list.count(), 1);
   await page.mouse.move(8, 8);
-  await closed(second);
+  await closed(list);
   assert.equal(await selected(), "twice");
   await press("q");
   assert.equal(await selected(), "twice");
@@ -4919,7 +4939,7 @@ export async function closingLetter(page, review, window) {
   assert.equal(await palette.getByRole("combobox").inputValue(), "q");
   await palette.getByRole("combobox").fill("");
   const close = palette.locator(".cap button");
-  await palette.getByRole("option", { name: "Keep draft and close", exact: true }).waitFor();
+  await palette.getByRole("option", { name: /^Close what is open/ }).waitFor();
   await close.focus();
   for (let i = 0; i < 3; i++) await page.keyboard.down("q");
   await page.keyboard.up("q");
@@ -4943,6 +4963,7 @@ export async function pinnedLists(page, review, window) {
     ["format(net", "format"],
   ];
   const labels = () => panels.locator("strong.cut").allTextContents();
+  const active = (panel) => panel.and(page.locator("[data-foremost]")).waitFor();
   async function aimed() {
     await frames(page);
     const anchors = await Promise.all(
@@ -5026,6 +5047,7 @@ export async function pinnedLists(page, review, window) {
       JSON.stringify({ narrow, wide }),
     );
     await panels.first().locator(".results button").first().hover();
+    await active(panels.first());
     await press("f");
     const field = page.getByLabel("Search in the file", { exact: true });
     await field.waitFor();
@@ -5033,14 +5055,17 @@ export async function pinnedLists(page, review, window) {
     await field.focus();
     await press("Escape");
     await panels.first().locator(".results button").first().hover();
+    await active(panels.first());
     await press("ArrowDown");
     await panels.first().locator(".chosen").waitFor();
     assert.equal(await panels.locator(".chosen").count(), 1);
+    // It stays the one for the keys when the pointer leaves it.
+    await panels.nth(1).locator(".locationCount").hover();
+    await active(panels.nth(1));
     await away();
     await press("Shift+F8");
-    await panels.last().locator(".chosen").waitFor();
+    await panels.nth(1).locator(".chosen").waitFor();
     assert.equal(await panels.locator(".chosen").count(), 2);
-    await panels.nth(1).locator(".locationCount").hover();
     await press("Escape");
     assert.deepEqual(await labels(), [
       "Where used · lineTotal · head",

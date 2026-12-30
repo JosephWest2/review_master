@@ -30,6 +30,27 @@ pub const TIMEOUT: Duration = Duration::from_secs(5);
 /// Longer than the 5 s that the store waits for a lock, so that the answer can
 /// still say so.
 const REPLY: Duration = Duration::from_secs(10);
+/// Asks for a page in the window of an app that is starting.
+pub const AWAIT: &str = "await ";
+
+/// How long the answer to a command can take.
+fn limit(command: &str) -> Duration {
+    if command.starts_with(AWAIT) {
+        rvw_server::STARTING + Duration::from_secs(2)
+    } else {
+        REPLY
+    }
+}
+
+fn shown(shown: Option<Shown>) -> String {
+    match shown {
+        Some(Shown::Opened) => "window",
+        Some(Shown::Offered) => "offered",
+        Some(Shown::Silent) => "silent",
+        None => "none",
+    }
+    .to_owned()
+}
 /// Begins an answer that is the reason of a refusal.
 const REFUSED: &str = "error ";
 
@@ -278,7 +299,7 @@ async fn handle(
         let _ = api.desktop(stream).await;
         return None;
     }
-    timeout(REPLY, async {
+    timeout(limit(&line), async {
         match line.as_str() {
             "stop\n" => Some(stream.into_inner()),
             "http\n" => {
@@ -292,14 +313,24 @@ async fn handle(
                 let command = request.strip_suffix('\n')?;
                 let result = match command {
                     "sessions" => api.sessions().await,
+                    _ if command.starts_with("show ") => {
+                        Ok(shown(api.open_window(&command[5..]).await))
+                    }
+                    // From the MCP server of an agent that runs since before an update. It
+                    // knows no answer for a page that is not on screen, and passes this on.
                     _ if command.starts_with("open ") => {
-                        let target = &command[5..];
-                        match api.open_window(target).await {
-                            Some(Shown::Opened) => Ok("window".to_owned()),
-                            Some(Shown::Offered) => Ok("offered".to_owned()),
-                            None => api.grant(target),
+                        match api.open_window(&command[5..]).await {
+                            found @ Some(Shown::Opened | Shown::Offered) => Ok(shown(found)),
+                            _ => Err(anyhow!(
+                                "Nothing is on screen: Review Master was updated, and this agent still uses the one from before. Restart the agent, or open the app with rvw open and try again."
+                            )),
                         }
                     }
+                    _ if command.starts_with(AWAIT) => tokio::select! {
+                        found = api.await_window(&command[AWAIT.len()..]) => Ok(shown(found)),
+                        // The command gave up.
+                        _ = stream.read_u8() => return None,
+                    },
                     _ if command.starts_with("launched ")
                         || command.starts_with("launch-failed ") =>
                     {
@@ -373,7 +404,7 @@ pub async fn http(dir: &Path) -> Result<(u16, UnixStream)> {
 }
 
 pub async fn endpoint(dir: &Path, command: &str) -> Result<String> {
-    timeout(REPLY, async {
+    timeout(limit(command), async {
         let (_, mut stream) = connect(dir).await?;
         stream.write_all(format!("{command}\n").as_bytes()).await?;
         let mut response = String::new();
