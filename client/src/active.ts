@@ -123,6 +123,8 @@ function move(e: PointerEvent) {
   going = spot;
   clearTimeout(timer);
   if (spot) rest();
+  // A list can have gone out of sight since.
+  mark();
 }
 // Pressed, scrolled by the wheel or reached with Tab.
 function use(target: EventTarget | null) {

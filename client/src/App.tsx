@@ -3659,7 +3659,7 @@ export function App() {
       const close =
         launcher() && view()
           ? closeLauncher
-          : follow.waits()
+          : follow.jumps()
             ? follow.close
             : activeThing()?.close;
       setMessages((items) => items.filter((m) => m.toast !== "failed"));

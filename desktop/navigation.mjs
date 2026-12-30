@@ -4665,6 +4665,7 @@ async function fixedLists(page, review) {
   const from = await file.evaluate((code) => code.scrollTop);
   for (const n of [1200, 1199]) {
     await panels.first().hover({ position: { x: 200, y: 5 } });
+    await panels.first().and(page.locator("[data-foremost]")).waitFor();
     await press("Shift+F8");
     await file
       .locator(".row.active")
@@ -4940,6 +4941,7 @@ export async function pinnedLists(page, review, window) {
     ["format(net", "format"],
   ];
   const labels = () => panels.locator("strong.cut").allTextContents();
+  const active = (panel) => panel.and(page.locator("[data-foremost]")).waitFor();
   async function aimed() {
     await frames(page);
     const anchors = await Promise.all(
@@ -5023,6 +5025,7 @@ export async function pinnedLists(page, review, window) {
       JSON.stringify({ narrow, wide }),
     );
     await panels.first().locator(".results button").first().hover();
+    await active(panels.first());
     await press("f");
     const field = page.getByLabel("Search in the file", { exact: true });
     await field.waitFor();
@@ -5030,14 +5033,17 @@ export async function pinnedLists(page, review, window) {
     await field.focus();
     await press("Escape");
     await panels.first().locator(".results button").first().hover();
+    await active(panels.first());
     await press("ArrowDown");
     await panels.first().locator(".chosen").waitFor();
     assert.equal(await panels.locator(".chosen").count(), 1);
+    // It stays the one for the keys when the pointer leaves it.
+    await panels.nth(1).locator(".locationCount").hover();
+    await active(panels.nth(1));
     await away();
     await press("Shift+F8");
-    await panels.last().locator(".chosen").waitFor();
+    await panels.nth(1).locator(".chosen").waitFor();
     assert.equal(await panels.locator(".chosen").count(), 2);
-    await panels.nth(1).locator(".locationCount").hover();
     await press("Escape");
     assert.deepEqual(await labels(), [
       "Where used · lineTotal · head",

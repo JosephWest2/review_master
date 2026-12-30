@@ -311,7 +311,16 @@ function LocationPanel(props: PanelProps) {
   let panel!: HTMLElement;
   let scroller!: HTMLDivElement;
   const source = createMemo(() => l.list()?.snapshot);
-  createEffect(on(source, () => reopens(panel), { defer: true }));
+  createEffect(
+    on(
+      source,
+      () => {
+        // A search runs again by itself when the files change.
+        if (!l.list()?.searched) reopens(panel);
+      },
+      { defer: true },
+    ),
+  );
   // Pick the other half of the code area on opening and after a jump.
   // Paging or moving the pointer over the list must not move its controls.
   function place(opening: boolean) {

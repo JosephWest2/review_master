@@ -119,13 +119,14 @@ export function followCode(
   const [message, setMessage] = createSignal("");
   // The lookup under way, the pane that its name is in, and whether it goes on
   // when the pointer leaves the name. That gives up on a jump. The second pane
-  // still opens, because the pointer is often on its way there.
+  // still opens, because the pointer is often on its way there. One that looks
+  // `again` for a row of a list ends with that list.
   let task:
-    | { control: AbortController; pane: Pane; stays: boolean }
+    | { control: AbortController; pane: Pane; stays: boolean; again: boolean }
     | undefined;
-  function begin(pane: Pane, stays: boolean) {
+  function begin(pane: Pane, stays: boolean, again = false) {
     const control = new AbortController();
-    task = { control, pane, stays };
+    task = { control, pane, stays, again };
     return control;
   }
   function end(control: AbortController) {
@@ -418,7 +419,11 @@ export function followCode(
           .join(" · "),
       };
     };
-    const controller = begin(pane ?? "main", action === "second_pane");
+    const controller = begin(
+      pane ?? "main",
+      action === "second_pane",
+      !!prior,
+    );
     const signal = stop
       ? AbortSignal.any([controller.signal, stop])
       : controller.signal;
@@ -744,6 +749,7 @@ export function followCode(
     anchor,
     viewerOf,
     waits: () => !!task,
+    jumps: () => !!task && !task.again,
     Status,
     follow,
     moved,
