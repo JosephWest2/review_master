@@ -61,6 +61,7 @@ fn arrives(context: &Value, input: &Value, checked: &[Value]) -> Option<Value> {
         next["file"] = item["path"].clone();
         next["note"] = item["note"].clone();
         next["entry"] = item.clone();
+        next["entry"]["sides"] = json!(["head", "base"]);
         let entry = next["entry"].as_object_mut()?;
         entry.retain(|name, value| name != "note" && !value.is_null());
         return Some(next);
@@ -73,16 +74,19 @@ fn arrives(context: &Value, input: &Value, checked: &[Value]) -> Option<Value> {
     next["file"] = place["path"].clone();
     let entry = &context["entry"];
     let ranges = |side: &str| entry[side].as_array().into_iter().flatten();
-    let own = if place["side"] == "base" {
-        "base_lines"
+    let (side, own) = if place["side"] == "base" {
+        ("base", "base_lines")
     } else {
-        "lines"
+        ("head", "lines")
     };
+    // In a review its lines can be from another version than the one on screen.
+    let sides = entry["sides"].as_array();
+    let here = sides.is_some_and(|sides| sides.contains(&json!(side)));
     let [first, last] = [0, 1].map(|i| place["lines"][i].as_u64());
     let inside = |r: &Value| r[0].as_u64() <= first && last <= r[1].as_u64();
     let whole = ranges("lines").chain(ranges("base_lines")).next().is_none();
     // The window keeps the entry open then, with its note.
-    if entry["path"] != place["path"] || !(whole || ranges(own).any(inside)) {
+    if entry["path"] != place["path"] || !here || !(whole || ranges(own).any(inside)) {
         next["note"] = Value::Null;
         next["entry"] = Value::Null;
     }

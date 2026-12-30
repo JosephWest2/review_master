@@ -608,8 +608,9 @@ impl Operation {
             );
         }
         if self.viewer() {
-            schema["properties"]["entry"]["description"] =
-                json!("The reading list's entry that is open, with its note in note.");
+            schema["properties"]["entry"]["description"] = json!(
+                "The reading list's entry that is open, with its note in note. sides are those that show the version its lines are from."
+            );
         }
         if matches!(self.action, Action::SetList | Action::Add) {
             schema["properties"]["not_shown"]["description"] =

@@ -2548,6 +2548,40 @@ export async function pagesBroughtBack(open, root, env, rvw, { agent }) {
   for (const { review_id } of [first, second]) agent("withdraw", { review_id });
 }
 
+// In a review that shows another version, the lines of an entry are not those on screen.
+// The window leaves the entry then, and the reply says the same.
+async function entryOfAnotherVersion(page, agent, repo, path, pointed) {
+  const noted = { id: "noted", path, lines: [[100, 110]], note: "As submitted" };
+  const other = agent("submit", { repo, head: "HEAD", mode: "non_blocking", items: [noted] });
+  const of = { review_id: other.review_id };
+  await page.goto(other.url);
+  const chosen = page.locator('[data-item="noted"].current');
+  await chosen.waitFor();
+  const inside = (n) => agent("show", { ...of, locations: [{ path, lines: [n, n + 1] }] });
+  const told = (ready) =>
+    page.waitForResponse(
+      (r) =>
+        r.url().endsWith("/owner/viewer_state") &&
+        r.ok() &&
+        ready(r.request().postDataJSON().context),
+    );
+  const here = () => agent("context", of).entry?.id;
+  await saved(here, "noted");
+  assert.equal(inside(104).entry.id, "noted");
+  await pointed(104, 105);
+  assert.equal(await chosen.count(), 1);
+  const newer = told((c) => c.snapshot.exploration_id && c.entry?.id === "noted");
+  agent("show", { ...of, at: "working-tree" });
+  await newer;
+  const left = told((c) => c.entry === undefined && c.file === path);
+  const gone = inside(106);
+  assert.deepEqual([gone.entry, gone.note], [null, null]);
+  await left;
+  await chosen.waitFor({ state: "detached" });
+  assert.equal(here(), undefined);
+  agent("withdraw", of);
+}
+
 export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
   const { repo } = tools(root, env, rvw);
   const path = "selection-offset.txt";
@@ -3410,8 +3444,8 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
   const { opening, offered, not_shown } = list("set", input);
   assert.deepEqual([opening, offered, not_shown], [false, undefined, undefined]);
   await first.waitFor();
-  // Lines in the open entry are marked there. Its note stays, and a place that nothing is
-  // said about has no bar. The agent has no name.
+  // Lines in the open entry are marked there. Its note stays, and there is no bar if
+  // nothing is said about them. The agent has no name.
   const why = { id: "why", path, lines: [[100, 110]], note: "Why these lines" };
   assert.match(list("set", { ...input, items: [why, ...input.items] }).next, /on screen/);
   const explained = page.locator(".note").getByText(why.note);
@@ -3442,10 +3476,26 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
   await bar.getByText("Look here").waitFor();
   await bar.getByText("An agent", { exact: true }).waitFor();
   assert.ok(await explained.isVisible());
+  // They come into view from under whatever lies over the code.
+  const cover = page.locator(".launcher, dialog[open]");
+  for (const [i, key] of ["Shift+l", "Control+,", "?"].entries()) {
+    await page.locator(".code").focus();
+    await page.keyboard.press(key);
+    await cover.first().waitFor();
+    point(101 + i, 102 + i);
+    await cover.first().waitFor({ state: "detached" });
+    await pointed(101 + i, 102 + i);
+    assert.ok(await explained.isVisible());
+  }
   // Outside its lines the entry is left, and the reply says that too.
   assert.equal(point(200, 200).note, null);
   await explained.waitFor({ state: "detached" });
-  await bar.waitFor({ state: "detached" });
+  await bar.getByText("An agent opened this", { exact: true }).waitFor();
+  const two = [120, 130].map((n) => ({ path, lines: [n, n] }));
+  const both = ["show", "--repo", repo, "--locations", JSON.stringify(two)];
+  execFileSync(rvw, both, { env: unnamed, cwd: repo });
+  await page.locator(".locationHeader").getByText("An agent", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Close locations" }).click();
   list("set", input);
   await first.waitFor();
   // Entries that are added open at the first of them.
@@ -3578,4 +3628,5 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
   writeFileSync(file, text);
   unlinkSync(join(repo, "saved.txt"));
   list("set", { ...input, items: [] });
+  await entryOfAnotherVersion(page, agent, repo, path, pointed);
 }

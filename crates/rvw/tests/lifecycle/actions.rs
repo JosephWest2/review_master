@@ -499,8 +499,8 @@ fn a_show_in_the_open_entry_keeps_it_and_the_reply_says_so() {
     ];
     let list = call(&set);
     let shot = h.owner("viewer_start", json!({"view":list["view"]}));
-    let entry = json!({"id":"a","path":"g","lines":[[1,2]]});
-    let report = |n: u32, ack: u32, writing: bool| {
+    let entry = json!({"id":"a","path":"g","lines":[[1,2]],"sides":["head","base"]});
+    let state = |n: u32, ack: u32, writing: bool, entry: &Value| {
         h.owner(
             "viewer_state",
             json!({"view":list["view"],"report":n,"ack":ack,"active":true,"writing":writing,
@@ -512,6 +512,7 @@ fn a_show_in_the_open_entry_keeps_it_and_the_reply_says_so() {
         let at = json!([{"path":path,"lines":[line,line]}]).to_string();
         call(&["show", "--locations", &at])
     };
+    let report = |n, ack, writing| state(n, ack, writing, &entry);
     report(1, 1, false);
     let inside = show("g", 2);
     assert_eq!(
@@ -523,8 +524,15 @@ fn a_show_in_the_open_entry_keeps_it_and_the_reply_says_so() {
         ]),
         json!(["g", "Why", entry, null])
     );
-    // It is right also while the window has not answered the last one.
-    for (path, line) in [("g", 3), ("f", 1)] {
+    // Another file, whose line has a number of the entry, other lines, and the lines
+    // of the entry in another version of the file.
+    let elsewhere = json!({"id":"a","path":"g","lines":[[1,2]],"sides":["base"]});
+    for (n, path, line, open) in [
+        (2, "f", 1, &entry),
+        (3, "g", 3, &entry),
+        (4, "g", 2, &elsewhere),
+    ] {
+        state(n, n, false, open);
         let away = show(path, line);
         assert_eq!(
             json!([away["file"], away["note"], away["entry"]]),
@@ -532,7 +540,7 @@ fn a_show_in_the_open_entry_keeps_it_and_the_reply_says_so() {
         );
     }
     // Whoever writes stays where they are.
-    report(2, 4, true);
+    report(5, 5, true);
     let offered = show("f", 1);
     assert_eq!(
         json!([offered["offered"], offered["file"], offered["note"]]),

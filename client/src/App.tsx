@@ -1602,6 +1602,15 @@ export function App() {
       },
     };
   }
+  // A place that comes closes what lay over the code when it was asked for.
+  function uncover(asked: number, summary = false) {
+    if (openSince.launcher <= asked) setLauncher(false);
+    if (openSince.summary <= asked && openSince.indexes <= asked) {
+      setSummary(summary);
+      setIndexes();
+    }
+    if (openSince.panel <= asked) closePanel();
+  }
   // An agent points at lines of the entry that is open. It stays open with its note.
   function pointAt({ path, checked, ...target }: Target) {
     const here = place();
@@ -1623,6 +1632,7 @@ export function App() {
       });
       setRendered(false);
       setExpanded(note);
+      uncover(performance.now());
     });
     return true;
   }
@@ -2133,18 +2143,14 @@ export function App() {
         setReady(false);
         if (seq === undefined) session.navigate(next);
         arrive(next);
-        if (openSince.launcher <= asked) setLauncher(false);
-        if (openSince.summary <= asked && openSince.indexes <= asked) {
-          setSummary(
-            behaviour("viewer.open_summary") &&
-              !!route.review_id &&
-              another &&
-              !restore &&
-              openSince.panel <= asked,
-          );
-          setIndexes();
-        }
-        if (openSince.panel <= asked) closePanel();
+        uncover(
+          asked,
+          behaviour("viewer.open_summary") &&
+            !!route.review_id &&
+            another &&
+            !restore &&
+            openSince.panel <= asked,
+        );
       });
       if (completed(data.entry)) void afterAnswer();
       // Opening the newest revision answers its notice. Other windows hear of it.
@@ -2752,7 +2758,13 @@ export function App() {
     snapshot,
     scope,
     path,
-    current,
+    () => {
+      const item = current();
+      const sides = (["head", "base"] as const).filter(
+        (side) => item && onScreen(item, side),
+      );
+      return item && { ...item, sides };
+    },
     viewer,
     source,
     explorer,

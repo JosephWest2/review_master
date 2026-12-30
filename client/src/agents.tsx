@@ -94,8 +94,9 @@ export function agents(
   snapshot: () => Comparison,
   scope: () => string,
   path: () => string | undefined,
-  // The entry of the reading list that is open.
-  item: () => Item | undefined,
+  // The entry of the reading list that is open, and the sides that show the version
+  // its lines are from.
+  item: () => (Item & { sides: Side[] }) | undefined,
   viewer: () => Viewer | undefined,
   source: () => Page | undefined,
   explorer: () => ExplorerActions | undefined,
@@ -174,6 +175,7 @@ export function agents(
         path: open.target.path,
         lines: open.target.lines,
         base_lines: open.target.base_lines,
+        sides: open.sides,
       },
       files: explorer()?.filters() ?? {},
       visible: null,
@@ -392,11 +394,17 @@ export function agents(
             snapshot: snapshot(),
             title: action.title || "Locations",
             titleEvents: action.title_events,
-            by: by(action),
+            by: called(action.agent),
             locations: list,
           });
       }
-      setNotice(single || !(list.length || action.item) ? action : undefined);
+      // The lines of an open entry need no word. Any other place says who opened it.
+      const quiet = single && !!item() && !list[0].reason?.trim();
+      setNotice(
+        !quiet && (single || !(list.length || action.item))
+          ? action
+          : undefined,
+      );
     });
     return true;
   }
@@ -616,19 +624,17 @@ export function agents(
       </Show>
     </Show>
   );
-  // A place that an agent says nothing about has no bar.
-  const said = () => {
-    const action = notice();
-    const [place] = action?.locations ?? [];
-    return !place || place.reason?.trim() ? action : undefined;
-  };
   const Banner = () => (
-    <Show when={said()}>
+    <Show when={notice()}>
       {(action) => (
         <div class="agentBanner bar">
           <span>
             {called(action().agent)}
-            {action().locations.length ? "" : " · View updated"}
+            {!action().locations.length
+              ? " · View updated"
+              : action().locations[0].reason?.trim()
+                ? ""
+                : " opened this"}
           </span>
           <Markdown
             text={action().locations[0]?.reason ?? ""}
