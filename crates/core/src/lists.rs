@@ -285,33 +285,19 @@ impl Store {
                 submitted_items(&list.items)?;
                 let kind = db.kind(&list.kind)?;
                 let version = db.list_version(&list.scope, true)?;
-                let previous = match db.reading_list(&list.scope) {
-                    Ok(old) if old.kind == list.kind => {
-                        let own = Some(call.author());
-                        let named: BTreeSet<_> = list.items.iter().map(|i| &i.id).collect();
-                        let others = old.items.iter().filter(|i| {
-                            !matches!(i.added_by, Some(Author::Human { .. }))
-                                && i.added_by != own
-                                && !named.contains(&i.id)
-                        });
-                        let count = others.count();
-                        if !replace && count > 0 {
-                            let title = old.title;
-                            return Err(Conflict::OtherItems { title, count }.into());
-                        }
-                        old.items
-                    }
+                let (title, previous) = match db.reading_list(&list.scope) {
+                    Ok(old) if old.kind == list.kind => (old.title, old.items),
                     Ok(old) if !reader_items(&old.items).is_empty() => {
                         return Err(Conflict::ReaderItems.into());
                     }
-                    Ok(_) => vec![],
-                    Err(Error::Missing(Missing::ReadingList)) => vec![],
+                    Ok(_) => Default::default(),
+                    Err(Error::Missing(Missing::ReadingList)) => Default::default(),
                     Err(error) => return Err(error),
                 };
-                Ok(Continue((call, kind, list, version, previous)))
+                Ok(Continue((call, kind, list, version, title, previous)))
             })
             .await?;
-        let (call, kind, mut list, version, mut previous) = match plan {
+        let (call, kind, mut list, version, title, mut previous) = match plan {
             Break(result) => return Ok(result),
             Continue(plan) => plan,
         };
@@ -348,10 +334,17 @@ impl Store {
             // Identity continues only for the same id and prepared target, regardless
             // of title.
             let targets: BTreeMap<_, _> = list.items.iter().map(|i| (&i.id, &i.target)).collect();
-            let retained: Vec<_> = previous
+            let (retained, dropped): (Vec<_>, Vec<_>) = previous
                 .into_iter()
-                .filter(|i| targets.get(&i.id).copied() == Some(&i.target))
-                .collect();
+                .partition(|i| targets.get(&i.id).copied() == Some(&i.target));
+            let others = dropped.iter().filter(|i| {
+                !matches!(i.added_by, Some(Author::Human { .. }))
+                    && i.added_by.as_ref() != Some(&author)
+            });
+            let count = others.count();
+            if !replace && count > 0 {
+                return Err(Conflict::OtherItems { title, count }.into());
+            }
             attribute(&mut list.items, &retained, &author);
             let moved = json!(section_moves(&retained, &list.items));
             // Lines that are gone, or that could not be looked for, keep their origin, so that

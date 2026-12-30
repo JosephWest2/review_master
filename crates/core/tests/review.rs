@@ -4618,6 +4618,23 @@ async fn a_new_list_does_not_drop_the_entries_of_another_agent_unasked() {
     };
     assert_eq!((title.as_str(), count), ("Time", 1));
     assert_eq!(ids().await, ("Time".into(), "a mine".into()));
+    // Its id alone, at another place, does not keep an entry.
+    let elsewhere = ReadingList {
+        items: vec![Item {
+            id: "a".into(),
+            ..at("b")
+        }],
+        ..with(&[])
+    };
+    let refused = db.set_reading_list("other".into(), None, elsewhere).await;
+    assert!(
+        matches!(
+            refused,
+            Err(Error::Conflict(Conflict::OtherItems { count: 1, .. }))
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(ids().await, ("Time".into(), "a mine".into()));
     // One that has them is no loss, and nor is one's own list.
     db.set_reading_list("other".into(), key(), with(&["b", "a"]))
         .await
