@@ -44,6 +44,7 @@ import {
   feedbackList,
   fixture,
   openWhileTyping,
+  whoHasIt,
   zoomComments,
 } from "./comments.mjs";
 import { diagrams } from "./diagrams.mjs";
@@ -2475,6 +2476,7 @@ async function reviewsInBrowser(
   phase("browser feedback before file selection");
   await initialFeedback(tab, root, submission);
   await feedbackList(tab, root, submission);
+  await whoHasIt(tab, submission);
   await awayDrafts(tab, root, submission);
   phase("published discussions");
   await publishedDiscussions(tab, root, env, rvw, pairBrowser, submission);
