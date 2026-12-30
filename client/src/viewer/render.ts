@@ -994,16 +994,20 @@ export function renderCode(
   let edge = host.getBoundingClientRect().top;
   // Where the line that is read was before the second pane opened, moved or changed
   // size. Each later change starts from there and not from the one before, until the
-  // code is back or the reader scrolls. `to` is where the code was put meanwhile.
+  // reader scrolls, or goes to another line when the code is back `there`. `read` is
+  // the line that is read by now, `to` where the code was put, and `under` the line
+  // that came to be under a pointer at rest.
   const noted = (row: number) => ({
     row,
+    read: row,
     y: heights.top(row) - drawnTop,
     edge,
     place: wasAt,
     height,
     width,
-    from: drawnTop,
     to: drawnTop,
+    under: active,
+    there: false,
   });
   let kept: ReturnType<typeof noted> | undefined;
   // The scale of the current layout.
@@ -2028,7 +2032,9 @@ export function renderCode(
   if (wrap && (options.snippet || restored)) openingScroll = host.scrollTop;
   draw();
   if (!wrap && (placed || options.snippet || restored)) {
-    // The first draw can add a sideways scroll bar.
+    // The first draw can add a sideways scroll bar. The place is for the height that
+    // is left, and nothing moved.
+    height = host.clientHeight;
     const before = host.scrollTop;
     host.scrollTop = openingTop();
     if (host.scrollTop !== before) draw();
@@ -2121,15 +2127,18 @@ export function renderCode(
     const chosen = selection?.clicked && selection.anchor.row;
     // The pointer crosses other lines of the pane on its way to a button.
     const opened = second && range && followsMouse() && range.first - 1;
+    const last = kept?.to === drawnTop ? kept : undefined;
     const row =
       typeof chosen === "number" && inView(chosen)
         ? chosen
         : typeof opened === "number" && inView(opened)
           ? opened
-          : inView(active)
+          : inView(active) && active !== last?.under
             ? active
-            : heights.row(drawnTop);
-    const start = kept?.to === drawnTop ? kept : noted(row);
+            : (last?.read ?? heights.row(drawnTop));
+    // Back where it was, another line that the reader went to since starts anew.
+    const start =
+      last && (last.read === row || !last.there) ? last : noted(row);
     edge = host.getBoundingClientRect().top;
     wasAt = paneAt();
     const pane = host.clientHeight;
@@ -2155,13 +2164,15 @@ export function renderCode(
       hint.layoutChanged();
     }
     rail.draw();
-    // Wrapped lines get their new heights as they are drawn, around this one. Those
-    // that come into view then can move it once more.
+    // Wrapped lines get their new heights as they are drawn, around the first line.
+    // Those that come into view then can move it once more. Another line that the
+    // reader went to since only has to be in view.
     function keep() {
       const [top, bottom] = [heights.top(row), heights.top(row + 1)];
       let to = heights.top(start.row) - y;
       if (!back && bottom <= to) to = top;
-      else if (!back) to = Math.max(to, Math.min(top, bottom - pane));
+      else if (!back && (row === start.row || top >= to + pane))
+        to = Math.max(to, Math.min(top, bottom - pane));
       host.scrollTop = to;
     }
     // At the same width they have their heights. Scroll first, so that no line is
@@ -2175,9 +2186,13 @@ export function renderCode(
       keep();
     }
     draw();
+    start.read = row;
     start.to = host.scrollTop;
-    const same = back && width === start.width && start.to === start.from;
-    kept = same ? undefined : start;
+    start.under = active;
+    // The end of the file can keep it off.
+    const off = heights.top(start.row) - y - start.to;
+    start.there = back && width === start.width && Math.abs(off) < 1;
+    kept = start;
   }
   function steady() {
     return (
@@ -2207,6 +2222,8 @@ export function renderCode(
       line === heights.line &&
       document.querySelector(".divider[data-dragging]");
     if (dragging) width = host.clientWidth;
+    // The lines get other heights, also where the code does not scroll.
+    if (resized || fontChanged || movedSplit) kept = undefined;
     if (resized && !dragging) {
       width = host.clientWidth;
       laidOut = devicePixelRatio;
