@@ -37,6 +37,22 @@ pub fn desktop_command(program: &str) -> std::process::Command {
     command
 }
 
+/// What a program needs to open a window in the person's desktop session. The values
+/// change from one login to the next.
+pub const DESKTOP_SESSION: &[&str] = &[
+    "DBUS_SESSION_BUS_ADDRESS",
+    "XDG_RUNTIME_DIR",
+    "DISPLAY",
+    "WAYLAND_DISPLAY",
+    "XAUTHORITY",
+    "XDG_CURRENT_DESKTOP",
+    "XDG_SESSION_TYPE",
+    "XDG_DATA_DIRS",
+    "XDG_CONFIG_DIRS",
+    "XMODIFIERS",
+    "KDE_SESSION_VERSION",
+];
+
 // Keep agent credentials out of the detached daemon and editor. A foreground
 // daemon may have inherited the caller's full environment.
 pub fn desktop_environment(command: &mut std::process::Command) {
@@ -51,18 +67,10 @@ pub fn desktop_environment(command: &mut std::process::Command) {
         "LOGNAME",
         "XDG_CONFIG_HOME",
         "XDG_DATA_HOME",
-        "DBUS_SESSION_BUS_ADDRESS",
-        "XDG_RUNTIME_DIR",
-        "DISPLAY",
-        "WAYLAND_DISPLAY",
-        "XAUTHORITY",
-        "XDG_CURRENT_DESKTOP",
-        "XDG_SESSION_TYPE",
-        "XDG_DATA_DIRS",
-        "XDG_CONFIG_DIRS",
-        "XMODIFIERS",
-        "KDE_SESSION_VERSION",
-    ] {
+    ]
+    .iter()
+    .chain(DESKTOP_SESSION)
+    {
         if let Some(value) = std::env::var_os(key) {
             command.env(key, value);
         }
