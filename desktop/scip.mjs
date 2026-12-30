@@ -1101,10 +1101,11 @@ export async function repositoryIndexes(page, fixture) {
   const source = (name) => button(page.locator("footer"), `Indexes · ${name}`);
   const press = (key) => page.keyboard.press(key);
   const show = (scope, text) => scope.getByText(text).first().waitFor();
-  // The shared fixture's policy and index pin notices can cover panel buttons.
+  // Notices of the shared fixture's policy, and of settings that were just changed, can
+  // cover panel buttons.
   const dismiss = page
     .locator(".messages > div")
-    .filter({ hasText: /Policy warning|changed \S+ release/ })
+    .filter({ hasText: /Policy warning|changed .+ → / })
     .getByRole("button", { name: "Dismiss" })
     .first();
   try {
