@@ -2111,9 +2111,7 @@ async function installed(t, part, pages, phase) {
   // reports its new safe area. titleBar waits for both.
   await page.waitForFunction(() => innerWidth === 916);
   await titleBar(".top");
-  // Long answers that do not fit beside the links give way to one button.
   await top.getByRole("button", { name: "Respond", exact: true }).waitFor();
-  assert.equal(await top.locator(".answers").isVisible(), false);
   assert.ok(await top.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
   await window.evaluate((w) => w.setContentSize(600, 520));
   await window.evaluate((w) => w.webContents.setZoomFactor(2));

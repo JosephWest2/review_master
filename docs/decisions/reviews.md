@@ -22,20 +22,21 @@ status on the hosting service: it ties a local tool to a service and to credenti
 ## D18: The submission sets the response options
 
 **Decision.** The submitting agent sets the options: each has an id, a label and an optional line
-saying what the agent will do with it. A response is one option plus a note. Nothing is fixed as
-accept or reject, and there is no verdict on each item: a check-off is a reading aid.
+saying what the agent will do with it. A response is one option or none, plus a note. Without one it is
+stored so, and approves nothing. Nothing is fixed as accept or reject, and there is no verdict on each item: a check-off is a reading aid.
 
 **Status.** Accepted as built.
 
 **Reason.** A fixed verdict backs the tool into a corner: one review needs only *Seen*, another
 three alternatives. People comment where they have something to say and then answer the whole.
 It is in the core because the viewer and the agent need one record of the choice, on the revision
-the reader saw.
+the reader saw. Often the comments say it all, and none of the options fits.
 
 **What would change it.** Nothing foreseen.
 
 **Alternatives.** Approved or changes requested, declared by the review's kind, with a mark on
-each item that gates approval: rejected for the reasons above.
+each item that gates approval: rejected for the reasons above. A made-up option for none: an agent or
+the gate could take it for one that was offered.
 
 ## D21: A queue and a history, and status that does not follow Git
 

@@ -13,7 +13,7 @@ import {
   untrack,
 } from "solid-js";
 import {
-  AnswerGroup,
+  answerName,
   Box,
   Hold,
   putBack,
@@ -26,7 +26,6 @@ import { appearance } from "./Appearance";
 import { agents, same } from "./agents";
 import {
   basename,
-  type Choice,
   type Comparison,
   checked,
   checkItem,
@@ -311,7 +310,6 @@ export function App() {
   const summing = () => !!summary() && summary() !== "note";
   const [expanded, setExpanded] = createSignal(false);
   const [panel, setPanel] = createSignal<Panel>();
-  const [choice, setChoice] = createSignal<Choice>();
   const [newOnly, setNewOnly] = createSignal(false);
   const [split, setSplit] = createSignal(false);
   const [changes, setChanges] = createSignal(false);
@@ -1252,8 +1250,7 @@ export function App() {
     setSummary(false);
     setPanel(name);
   }
-  function answer(option?: Choice) {
-    setChoice(option);
+  function answer() {
     // What is typed in a comment that is open is a draft from here on.
     comments.close(false);
     modal("respond");
@@ -3520,7 +3517,7 @@ export function App() {
         enabled: !!review(),
         run: () => modal("policy"),
       },
-      { id: "respond", run: () => answer(), enabled: canAnswer() },
+      { id: "respond", run: answer, enabled: canAnswer() },
       {
         name: "Undo answer",
         enabled: (entry()?.held?.due ?? 0) > Date.now(),
@@ -3913,7 +3910,7 @@ export function App() {
   const latest = () => review()?.latest_revision ?? 1;
   const stale = () => num() !== latest();
   const outcome = () => {
-    const label = view()?.response?.option.label ?? review()?.status;
+    const label = answerName(view()?.response) ?? review()?.status;
     return stale() ? `${label} · Revision ${num()}` : label;
   };
   // Whoever comes back has read the one that they answered.
@@ -4104,8 +4101,15 @@ export function App() {
                         </Show>
                       }
                     >
-                      <span class="answerDivider" aria-hidden="true" />
-                      <AnswerGroup view={reviewData()} choose={answer} />
+                      <button
+                        type="button"
+                        class="respond"
+                        aria-haspopup="dialog"
+                        title={tip("Respond", "respond")}
+                        onClick={answer}
+                      >
+                        Respond
+                      </button>
                     </Show>
                   </>
                 )}
@@ -4675,7 +4679,6 @@ export function App() {
               <Match when={panel() === "respond"}>
                 <Respond
                   view={data() as View}
-                  option={choice()}
                   unsent={comments.unsent()}
                   drafts={() => {
                     closePanel();

@@ -2015,20 +2015,14 @@ Count all three.`,
   ]);
   await find(".expanded li").waitFor();
   await button("Collapse").click();
-  // Summary is a view toggle. A divider separates it from the offered
-  // answers, including the single Respond control on narrow screens.
-  const checkHeader = async (control) => {
+  // One button for the answers in every width, with a ground of its own.
+  const respond = find(".top").getByRole("button", { name: "Respond", exact: true });
+  const checkHeader = async () => {
     const summary = button("Summary");
     await summary.locator('svg[aria-hidden="true"]').waitFor();
-    const separator = find(".top .answerDivider");
-    const [info, line, answer] = await Promise.all(
-      [summary, separator, control].map((el) => el.boundingBox()),
-    );
-    assert.ok(info.x + info.width <= line.x + 0.1 && line.x + line.width <= answer.x + 0.1);
-    assert.ok(Math.abs(line.height - info.height) < 1 && line.width === 1);
     const background = (el) => el.evaluate((node) => getComputedStyle(node).backgroundColor);
-    assert.notEqual(await background(separator), "rgba(0, 0, 0, 0)");
-    assert.equal(await background(summary), await background(control));
+    assert.notEqual(await background(summary), await background(respond));
+    assert.equal(await find(".top .answerDivider").count(), 0);
   };
   // Every control fills its row and meets the next one. Labels and the free
   // space beside the path are the only places without a control.
@@ -2093,7 +2087,7 @@ Count all three.`,
     }
     assert.deepEqual(same, [], "every bar control shows the pointer");
   };
-  await checkHeader(find(".answers button").first());
+  await checkHeader();
   await checkHover();
   // With a single revision there is nothing to choose.
   assert.equal(await page.getByLabel("Revision", { exact: true }).count(), 0);
@@ -2103,7 +2097,7 @@ Count all three.`,
     assert.deepEqual(await checkBars(), [], `the bars at ${width} px`);
   }
   await page.setViewportSize({ width: 620, height: 740 });
-  await checkHeader(button("Respond"));
+  await checkHeader();
   await checkHover();
   assert.deepEqual(await checkBars(), []);
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -2146,15 +2140,11 @@ Count all three.`,
     assert.deepEqual(await descriptions.allTextContents(), details);
   }
   await checkOptions(".summary");
-  const choices = find(".answers button");
-  assert.deepEqual(await choices.allTextContents(), labels);
-  assert.deepEqual(await choices.evaluateAll((buttons) => buttons.map((b) => b.title)), details);
   const badge = find(".top .badge").filter({ hasText: "Blocking" });
   await button("Make non-blocking").click();
   await button("Make blocking").waitFor();
   assert.equal(await badge.count(), 0);
   assert.equal(read().mode, "non_blocking");
-  assert.deepEqual(await choices.allTextContents(), labels);
   await button("Make blocking").click();
   await badge.waitFor();
   assert.equal(read().mode, "blocking");
@@ -2187,7 +2177,9 @@ Count all three.`,
     }
   }
   page.off("request", recordMode);
-  await page.mouse.move(0, 0);
+  await press("Escape");
+  await respond.click();
+  const choices = find("dialog .option");
   const emphasis = await choices.evaluateAll((buttons) =>
     buttons.map((button) => {
       const { backgroundColor, borderColor, color, fontWeight } = getComputedStyle(button);
@@ -2196,8 +2188,6 @@ Count all three.`,
   );
   assert.equal(emphasis.length, labels.length);
   assert.deepEqual(emphasis[0], emphasis[1]);
-  await press("Escape");
-  await find(".answers button").first().click();
   assert.equal(await button(/Record response/).isDisabled(), true);
   await checkOptions("dialog");
   assert.deepEqual(await find("dialog .option kbd").allTextContents(), ["1", "2"]);
@@ -2575,7 +2565,7 @@ Count all three.`,
   const note = find("dialog textarea");
   await note.fill("Ready to land.");
   await page.reload();
-  await find(".answers button").first().waitFor();
+  await respond.waitFor();
   await code.focus();
   await press("r");
   await press("1");
@@ -2609,7 +2599,7 @@ Count all three.`,
   assert.equal(await find(".summary .reviewMode").count(), 0);
   await press("Escape");
   await find(".top .hold button").click();
-  await find(".answers button").first().waitFor();
+  await respond.waitFor();
   assert.equal(read().status, "pending");
   // Undo gives back what was written, to correct it.
   await press("r");
@@ -2722,7 +2712,7 @@ Count all three.`,
   }
   await find(".progress").filter({ hasText: "3/4" }).waitFor();
   await savedChecks(3);
-  await find(".answers button").first().click();
+  await respond.click();
   assert.equal(await button(/Record response/).isDisabled(), true);
   await press("Escape");
   assert.equal(
@@ -3193,7 +3183,7 @@ Count all three.`,
     options: [{ id: "ship", label: "Approve" }],
   });
   await page.goto(delegated.url);
-  await find(".top .answer").filter({ hasText: "Approve" }).waitFor();
+  await respond.waitFor();
   agent("decide", {
     review_id: delegated.review_id,
     revision: 1,
@@ -3235,19 +3225,20 @@ Count all three.`,
   await page.route(reviewRoute, beforeSettings);
   try {
     await page.goto(legacy.url);
-    await button("Keep left").waitFor();
+    await respond.waitFor();
     await button("Settings").click();
     await settings.getByText("No rules were saved with this revision.").waitFor();
     assert.doesNotMatch(await settings.textContent(), /require_read|Rules at submission/);
     await press("Escape");
-    await button("Keep left").click();
+    await respond.click();
+    await find("dialog .option").filter({ hasText: "Keep left" }).click();
     await button("Flag this review").click();
     await button(/Record response/).click();
     await find(".top .hold .cut")
       .filter({ hasText: /^Keep left$/ })
       .waitFor();
     await find(".top .hold button").click();
-    await button("Keep left").waitFor();
+    await respond.waitFor();
     assert.equal(agent("status", { review_id: legacy.review_id }).review.status, "pending");
   } finally {
     // The page can be reading the review again. Let that read be answered first.
@@ -3266,11 +3257,11 @@ Count all three.`,
   });
   await page.setViewportSize({ width: 1280, height: 720 });
   await page.goto(crowded.items[0].url);
-  await button("Merge it").waitFor();
+  await respond.waitFor();
   agent("revise", { review_id: crowded.review_id, head: revision, notes: "Second pass" });
   const revisionLink = news(page);
   await revisionLink.waitFor();
-  assert.ok(await button("Merge it").isVisible(), "the notice leaves the answers their room");
+  assert.ok(await respond.isVisible(), "the notice leaves the button its room");
   await page.setViewportSize({ width: 1024, height: 650 });
   // A shrinking button used to paint its last letters over Settings.
   const end = await revisionLink.boundingBox();

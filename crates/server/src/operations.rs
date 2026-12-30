@@ -189,7 +189,7 @@ operations! {
         &["review_id","head"], &["base","compare","why","notes","items","options","addresses","repo","key"], RECEIPT;
     Status, "get_review", "status", "Read a saved revision's list, choices, rules, answer and thread locations. An item with several ranges has progress: what the reader has ticked. Omit revision for the latest.",
         &["review_id"], &["revision","repo"], &["review","revision","threads","thread_state","pin_pending","url"];
-    Wait, "wait_for_feedback", "wait", "Watch reviews or their submitting session for review feedback, or repo for standalone exploration. Use until=push for code the reader sends, including unanswered pushes when listening starts. Repeat with the returned cursor after events or timeouts. Keep a separate cursor per filter.",
+    Wait, "wait_for_feedback", "wait", "Watch reviews or their submitting session for review feedback, or repo for standalone exploration. Use until=push for code the reader sends, including unanswered pushes when listening starts. Repeat with the returned cursor after events or timeouts. Keep a separate cursor per filter. A response whose option is null means that the reader finished without choosing: it approves nothing, and what they wrote says what they want.",
         &[], &["reviews","session","repo","until","cursor"], &["events","reviews","removed","cursor","more","timed_out"];
     StartThread, "start_thread", "thread start", "Publish one comment as your session. Give review_id and revision, or exploration_id and an anchor. For a viewer note use annotate.",
         &["body"], &["review_id","revision","exploration_id","anchor","repo","key"], &["thread_id"];
@@ -199,7 +199,7 @@ operations! {
         &["review_id","comment"], &["thread_id","body","discard","repo"], &["discarded"];
     Withdraw, "withdraw_review", "withdraw", "Take back abandoned work. Its history remains available.",
         &["review_id"], &["repo","key"], &["withdrawn"];
-    Decide, "record_review_decision", "decide", "Record the reader's chosen option on the latest revision, close the review at their request, or do both. Closing ends the discussion and prevents further revisions.",
+    Decide, "record_review_decision", "decide", "Record the reader's response on the latest revision, close the review at their request, or do both. Leave out option if the reader finished without choosing one. close with neither option nor note records no response. Closing ends the discussion and prevents further revisions.",
         &["review_id","revision"], &["option","note","close","repo","key"], &["review"];
     List, "list_reviews", "list", "Find reviews and available discussions in repo. Use all_repositories instead for summaries across projects.",
         &[], &["repo","all_repositories","open_threads","status"], &["reviews","threads"];
@@ -309,7 +309,9 @@ fn field(name: &str) -> Value {
         "option" => {
             json!({"type":"string","description":"ID of an answer offered on this revision."})
         }
-        "note" => json!({"type":"string","description":"Note delivered with the selected option."}),
+        "note" => {
+            json!({"type":"string","description":"What the reader wrote for the whole review."})
+        }
         "close" => {
             json!({"type":"boolean","description":"End the review, preserving any delivered answer."})
         }
@@ -519,6 +521,7 @@ impl Operation {
             Action::Amend => &["repository", "why", "notes_why"],
             Action::Revise => &["repository"],
             Action::Wait => &["retry_after_ms"],
+            Action::Gate => &["reason"],
             Action::Context | Action::Show | Action::Annotate => &[
                 "repo",
                 "opening",

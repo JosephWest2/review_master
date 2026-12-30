@@ -3368,7 +3368,8 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
     await whole(page).click();
     await box(page, "1").click();
     await page.locator(".progress").filter({ hasText: "0/1" }).waitFor();
-    await page.locator(".top .answer").filter({ hasText: "Approve" }).click();
+    await page.locator(".top .respond").click();
+    await page.locator("dialog .option").filter({ hasText: "Approve" }).click();
     await page.getByRole("button", { name: "Record response" }).click();
     reply.resolve();
     await page.locator("dialog").getByText("Read all listed items before answering").waitFor();

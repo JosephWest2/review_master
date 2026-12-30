@@ -27,7 +27,12 @@ for (const event of ["focusin", "focusout"])
 
 // The keys in use for a command, each followed by a space. A button has them as
 // its shortcuts, and not in its name.
-export function Keys(props: { id: Shortcut; first?: boolean }) {
+export function Keys(props: {
+  id: Shortcut;
+  first?: boolean;
+  // Letters are text here, wherever the focus is.
+  writes?: boolean;
+}) {
   let marks!: HTMLSpanElement;
   onMount(() => {
     const button = marks.closest("button");
@@ -42,7 +47,12 @@ export function Keys(props: { id: Shortcut; first?: boolean }) {
       <For
         each={keys(props.id)
           // Where text is typed, a letter does not close.
-          .filter((key) => props.id !== "close" || !typing() || !edits(key))
+          .filter(
+            (key) =>
+              props.id !== "close" ||
+              !(props.writes || typing()) ||
+              !edits(key),
+          )
           .slice(0, props.first ? 1 : undefined)}
       >
         {(key) => (
@@ -62,6 +72,8 @@ export function Overlay(props: {
   class?: string;
   // The name a person's stylesheet has for it.
   area?: string;
+  // Letters are text in it, so that only the other keys close it.
+  writes?: boolean;
 }) {
   let dialog!: HTMLDialogElement;
   // The browser turns Escape into a cancel event for the dialog on top. Only a
@@ -112,7 +124,7 @@ export function Overlay(props: {
       <div class="cap bar">
         <span>{props.title}</span>
         <button type="button" onClick={props.close}>
-          <Keys id="close" />
+          <Keys id="close" writes={props.writes} />
           Close
         </button>
       </div>

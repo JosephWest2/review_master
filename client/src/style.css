@@ -345,7 +345,6 @@ footer,
 .toolbar,
 .note,
 .segment,
-.answers,
 .hold,
 .item,
 .workspace,
@@ -560,7 +559,7 @@ header {
 .summaryToggle:where(:hover, [aria-expanded="true"]) svg {
   color: inherit;
 }
-/* The line between two answers stands before the first one too. */
+/* The line before an answer that can still be taken back. */
 .answerDivider {
   align-self: stretch;
   width: 1px;
@@ -632,32 +631,23 @@ header {
     display: none;
   }
 }
-.answers {
-  overflow: hidden;
-  /* Keep the revision and repository links inside their click targets. */
-  min-width: 8rem;
-  flex: 0 1 auto;
+/* It takes a click over the height of the bar, as everything there does, and is
+   painted smaller. */
+.bar .respond {
+  --inset: 0.45rem;
+  --rest: var(--highlight);
+  --over: color-mix(in srgb, var(--blue) 22%, var(--rest));
+  --down: color-mix(in srgb, var(--blue) 36%, var(--rest));
+  padding: 0 1rem;
+  border: var(--inset) solid transparent;
+  border-radius: calc(var(--inset) + 0.45rem);
+  background-clip: padding-box;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--blue) 50%, var(--rest));
+  color: var(--strong);
+  font-weight: 600;
 }
-.bar .answer {
-  /* A single short answer still fills the group's minimum width. */
-  flex: 1 0 auto;
-  max-width: 24rem;
-}
-.answer + .answer {
-  box-shadow: inset 1px 0 var(--edge);
-}
-.compact,
-.answers.tight {
-  display: none;
-}
-.tight + .compact {
-  display: inline-flex;
-}
-.top > .compact,
-.answers .answer {
-  --rest: transparent;
-  --over: var(--hover-here);
-  --down: var(--press-here);
+.bar .respond:focus-visible {
+  outline-offset: calc(-1 * var(--inset));
 }
 .workspace {
   align-items: stretch;
@@ -1102,11 +1092,8 @@ main {
   gap: 0.5rem;
   padding-left: 0.5rem;
 }
-.bar :is(.segment, .answers, .hold, .fileBar, .pathSlot, .tools, .against) {
+.bar :is(.segment, .hold, .fileBar, .pathSlot, .tools, .against) {
   align-self: stretch;
-}
-.bar .answers {
-  gap: 0;
 }
 .pathSlot {
   flex: 1 1 0;
@@ -2275,6 +2262,9 @@ textarea {
 .option[aria-pressed="true"] {
   box-shadow: inset 2px 0 var(--blue);
 }
+.choosing {
+  outline: none;
+}
 .option .markdown {
   font-size: 0.92rem;
   color: var(--muted);
@@ -2543,12 +2533,6 @@ textarea {
   }
 }
 @container window (max-width: 70.16rem) {
-  .answers {
-    display: none;
-  }
-  .compact {
-    display: inline-flex;
-  }
   .app {
     grid-template-rows:
       minmax(var(--bar-height), auto) minmax(0, 1fr)

@@ -749,7 +749,23 @@ impl Api {
                         invalid("Cannot resolve that commit locally")
                     }
                 })?;
-                json!({"allowed":!tree.is_empty() && db.gate(scope,tree.clone(),id,revision.get(),option).await?,"tree":tree})
+                let allowed = !tree.is_empty()
+                    && db
+                        .gate(scope.clone(), tree.clone(), id, revision.get(), option)
+                        .await?;
+                let mut result = json!({"allowed":allowed,"tree":tree});
+                if !allowed
+                    && let Ok(review) = db.get(id).await
+                    && review.scope == scope
+                    && let Some(response) = review.response
+                    && response.revision == revision.get()
+                    && response.option.is_none()
+                {
+                    result["reason"] = json!(format!(
+                        "The reader finished revision {revision} without choosing an answer, which approves nothing."
+                    ));
+                }
+                result
             }
         })
     }

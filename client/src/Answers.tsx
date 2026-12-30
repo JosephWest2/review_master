@@ -18,7 +18,7 @@ import {
   request,
   type View,
 } from "./api";
-import { is } from "./commands";
+import { is, keys, pressed, silent, types, writable } from "./commands";
 import { storage } from "./comments/Feedback";
 import { Icon } from "./Icon";
 import { Markdown } from "./Markdown";
@@ -34,60 +34,9 @@ export function required(view: View) {
     view.revision.items.some((item) => !checked(view.checks, item))
   );
 }
-export function AnswerButtons(props: {
-  view: View;
-  choose: (option: Choice) => void;
-}) {
-  return (
-    <For each={props.view.revision.options}>
-      {(option) => (
-        <button
-          type="button"
-          class="btn answer"
-          title={option.detail ?? option.label}
-          onClick={() => props.choose(option)}
-        >
-          <bdi class="cut">{option.label}</bdi>
-        </button>
-      )}
-    </For>
-  );
-}
-// All answers side by side, or one button for them where they do not fit.
-export function AnswerGroup(props: {
-  view: View;
-  choose: (option?: Choice) => void;
-}) {
-  let group!: HTMLDivElement;
-  onMount(() => {
-    const header = group.parentElement;
-    const fit = () => {
-      // Their own width only shows while they are there.
-      group.classList.remove("tight");
-      group.classList.toggle("tight", group.scrollWidth > group.clientWidth);
-    };
-    const resize = new ResizeObserver(fit);
-    createEffect(() => {
-      // An amendment can bring longer ones.
-      void props.view.revision.options;
-      fit();
-    });
-    // The space between the controls changes with what is beside them.
-    for (const node of [header, header?.querySelector(".spacer")])
-      if (node) resize.observe(node);
-    onCleanup(() => resize.disconnect());
-  });
-  return (
-    <>
-      <div class="answers" ref={group}>
-        <AnswerButtons view={props.view} choose={props.choose} />
-      </div>
-      <button type="button" class="btn compact" onClick={() => props.choose()}>
-        Respond
-      </button>
-    </>
-  );
-}
+// The lists and the bar name a response by its answer.
+export const answerName = (answer?: Answer | null) =>
+  answer ? (answer.option?.label ?? "Responded") : undefined;
 export function Hold(props: {
   entry: Entry;
   // Whether to say which revision the answer is to.
@@ -108,8 +57,8 @@ export function Hold(props: {
           <Show when={held()}>
             {(h) => (
               <>
-                <span class="heldLabel" title={h().response.option.label}>
-                  {h().response.option.label}
+                <span class="heldLabel" title={answerName(h().response)}>
+                  {answerName(h().response)}
                 </span>
                 <Show when={props.named}>
                   <span> · Revision {h().response.revision}</span>
@@ -149,19 +98,18 @@ export function putBack(
 ) {
   if (storage.getItem(noteKey(id))) return;
   store(noteKey(id), note);
-  store(answerKey(id), JSON.stringify({ revision, option: option.id, flag }));
+  store(answerKey(id), JSON.stringify({ revision, option: option?.id, flag }));
 }
 // It belongs to its own revision only.
 function undone({ entry, revision }: View) {
   const saved = storage.getItem(answerKey(entry.review.id));
   const answer = saved && JSON.parse(saved);
   if (answer?.revision === revision.revision)
-    return answer as { option: string; flag: boolean };
+    return answer as { option?: string; flag: boolean };
 }
 
 export function Respond(props: {
   view: View;
-  option?: Choice;
   unsent: number;
   drafts: () => void;
   close: () => void;
@@ -171,8 +119,7 @@ export function Respond(props: {
   const id = props.view.entry.review.id;
   const before = undone(props.view);
   const [choice, setChoice] = createSignal(
-    props.option ??
-      props.view.revision.options.find((o) => o.id === before?.option),
+    props.view.revision.options.find((o) => o.id === before?.option),
   );
   const [error, setError] = createSignal("");
   const [busy, setBusy] = createSignal(false);
@@ -183,32 +130,69 @@ export function Respond(props: {
         o.label === choice()?.label &&
         o.detail === choice()?.detail,
     );
+  // The agent can change the answers while the window is open. Sending then would
+  // drop the one that the reader chose.
+  const lost = () => !!choice() && !selected();
+  const says = () => {
+    const label = choice()?.label;
+    if (lost()) return `The answer “${label}” was changed. Choose again.`;
+    return label
+      ? `The agent gets “${label}” and what you wrote.`
+      : "No answer chosen. The agent hears that you are done and goes by what you wrote. This approves nothing.";
+  };
+  let list!: HTMLElement;
   let note!: HTMLTextAreaElement;
   let submit!: HTMLButtonElement;
   const [flag, setFlag] = createSignal<boolean | undefined>(
     before?.flag || undefined,
   );
   const flagged = () => flag() ?? props.view.entry.flagged;
+  function toggle(option: Choice) {
+    setChoice(selected() === option ? undefined : option);
+  }
+  // The key that has just chosen an answer.
+  let last: (typeof answers)[number] | undefined;
   function key(e: KeyboardEvent) {
     if (is(e, "post")) {
       e.preventDefault();
       if (!e.repeat) submit.click();
       return;
     }
-    const i = answers.findIndex((id) => is(e, id));
-    const option = props.view.revision.options[i];
+    // The number goes on to the comment, so pressed again at once it still means
+    // the answer and not the text.
+    const again = !!last && keys(last).includes(pressed(e));
+    const id = again ? last : answers.find((id) => is(e, id));
+    const option = id && props.view.revision.options[answers.indexOf(id)];
     if (option) {
       e.preventDefault();
-      setChoice(option);
-      note.focus();
+      if (e.repeat) return;
+      toggle(option);
+      last = choice() && id;
+      (choice() ? note : list).focus();
+      return;
     }
+    if (silent.test(e.key)) return;
+    last = undefined;
+    // Any other text is for the comment, also a letter that closes a window.
+    const { target } = e;
+    if (
+      !types(e) ||
+      e.key === " " ||
+      e.repeat ||
+      e.isComposing ||
+      (target instanceof Element && writable(target))
+    )
+      return;
+    e.stopImmediatePropagation();
+    note.focus();
+    note.setSelectionRange(note.value.length, note.value.length);
   }
   onMount(() => document.addEventListener("keydown", key));
   onCleanup(() => document.removeEventListener("keydown", key));
   async function send(e: SubmitEvent) {
     e.preventDefault();
     const option = selected();
-    if (!option || busy()) return;
+    if (lost() || busy()) return;
     setBusy(true);
     try {
       const submitted = props.view;
@@ -217,8 +201,8 @@ export function Respond(props: {
       await request("respond", {
         review_id: submitted.entry.review.id,
         revision: submitted.revision.revision,
-        option: option.id,
-        displayed: option,
+        option: option?.id ?? null,
+        displayed: option ?? null,
         note: note.value || null,
         flag: flag(),
       });
@@ -234,6 +218,7 @@ export function Respond(props: {
   return (
     <Overlay
       title={`Respond to revision ${props.view.revision.revision}`}
+      writes
       close={props.close}
     >
       <form onSubmit={send}>
@@ -257,40 +242,48 @@ export function Respond(props: {
             {props.view.entry.held?.response.revision}.
           </div>
         </Show>
-        <For each={props.view.revision.options}>
-          {(option, index) => (
-            <button
-              type="button"
-              class="option"
-              // An answer that Undo put back is chosen already.
-              data-first={
-                !props.option &&
-                option === (selected() ?? props.view.revision.options[0])
-                  ? true
-                  : undefined
-              }
-              aria-pressed={selected() === option}
-              onClick={() => setChoice(option)}
-            >
-              <Show when={answers[index()]}>{(id) => <Keys id={id()} />}</Show>
-              <span>
-                <bdi>{option.label}</bdi>
-                <Show when={option.detail}>
-                  <Markdown plain text={option.detail ?? ""} />
+        {/* It has the focus first, so that no key chooses or clears an answer
+            except its number. */}
+        <section
+          class="choosing"
+          aria-label="Answers"
+          tabindex="-1"
+          data-first
+          ref={list}
+        >
+          <For each={props.view.revision.options}>
+            {(option, index) => (
+              <button
+                type="button"
+                class="option"
+                aria-pressed={selected() === option}
+                onClick={() => toggle(option)}
+              >
+                <Show when={answers[index()]}>
+                  {(id) => <Keys id={id()} />}
                 </Show>
-              </span>
-            </button>
-          )}
-        </For>
+                <span>
+                  <bdi>{option.label}</bdi>
+                  <Show when={option.detail}>
+                    <Markdown plain text={option.detail ?? ""} />
+                  </Show>
+                </span>
+              </button>
+            )}
+          </For>
+        </section>
         <label>
-          Note (optional)
+          Comment (optional)
           <textarea
-            data-first={props.option ? true : undefined}
             ref={note}
             value={storage.getItem(noteKey(id)) ?? ""}
-            onInput={() => store(noteKey(id), note.value)}
+            onInput={() => {
+              last = undefined;
+              store(noteKey(id), note.value);
+            }}
           />
         </label>
+        <small role="status">{says()}</small>
         <Show when={props.view.held_comments > 0}>
           <small id="held-hint">
             Agents can read your {props.view.held_comments} held{" "}
@@ -321,7 +314,7 @@ export function Respond(props: {
             aria-describedby={
               props.view.held_comments > 0 ? "held-hint" : undefined
             }
-            disabled={busy() || !selected() || !!required(props.view)}
+            disabled={busy() || lost() || !!required(props.view)}
           >
             <Keys id="post" first />
             Record response
@@ -380,7 +373,8 @@ function Given(props: { answer: Answer; title: string }) {
   return (
     <>
       <h3>
-        {props.title} · <bdi>{props.answer.option.label}</bdi>
+        {props.title} ·{" "}
+        <bdi>{props.answer.option?.label ?? "No answer chosen"}</bdi>
       </h3>
       <Show when={props.answer.agent_session}>
         <small>

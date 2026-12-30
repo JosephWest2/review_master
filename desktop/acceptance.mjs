@@ -313,7 +313,8 @@ test("Install, review and explore in one paired desktop window", async (t) => {
     assert.equal(JSON.parse(result.stdout).allowed, allowed);
   };
   const respond = async (label, note, flag = false) => {
-    await find(".top .answer").filter({ hasText: label }).click();
+    await find(".top .respond").click();
+    await find("dialog .option").filter({ hasText: label }).click();
     await find("dialog textarea").fill(note);
     if (flag) await button("Flag this review").click();
     await button(/Record response/).click();
@@ -341,7 +342,7 @@ test("Install, review and explore in one paired desktop window", async (t) => {
   await item("offset").locator(".itemLink").click();
   await respond("Request changes", "Withdraw this request.");
   await find(".top .hold button").click();
-  await find(".top .answer").first().waitFor();
+  await find(".top .respond").waitFor();
   assert.equal(agent("status", { review_id }).review.status, "pending");
   // Keep both real deliveries short on CI. The first undo used the full default.
   cli("config", "set", "review.undo_ms=1500");

@@ -8,7 +8,7 @@ import {
   onMount,
   Show,
 } from "solid-js";
-import { Flag, Hold } from "./Answers";
+import { answerName, Flag, Hold } from "./Answers";
 import { basename, by, type Entry, type Inbox } from "./api";
 import { answered, starting } from "./behaviour";
 import { Count } from "./Count";
@@ -74,7 +74,7 @@ export function Launcher(props: {
             r.session,
             r.scope,
             r.id,
-            r.response?.option.label,
+            answerName(r.response),
           ].join(" "),
         ),
     );
@@ -207,9 +207,11 @@ export function Launcher(props: {
                       </Show>
                     )
                   ) : (
+                    // Without an answer, its name says the same.
+                    (r()?.status !== "responded" || r()?.response?.option) &&
                     r()?.status
                   )}{" "}
-                  {r()?.response?.option.label}
+                  {answerName(r()?.response)}
                 </small>
                 <small>{when(r()?.updated ?? 0)}</small>
               </button>

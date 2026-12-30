@@ -42,8 +42,9 @@ setting does stands beside it in Settings. What is decided but not built is in [
 - A changed file that the agent did not list is in the explorer only. `+` adds a file or lines to the
   list. In any comparison `x` marks a changed file as read that is not on the list. Agents do not see
   those marks.
-- Answer with a button in the header, or with `r` and the answer's number, and add a note if you like. An
-  agent can also record your answer for you. *Undo* takes an answer back for 15 seconds
+- *Respond* (`r`) finishes the review. Choose one of the answers with a click or its number, write a
+  comment, do both or neither: without an answer the agent goes by what you wrote, and nothing is
+  approved. An agent can also record your response for you. *Undo* takes it back for 15 seconds
   (`review.undo_ms`). Then the agent gets it, with the comments you held.
 - The bar says when the agent has sent changes, and you switch when you choose. *Summary* and the command
   list show what changed since an earlier revision and open older ones. `viewer.revisions_in_bar` puts

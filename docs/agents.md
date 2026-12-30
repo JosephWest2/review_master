@@ -17,7 +17,7 @@ contract, and `rvw guidance show [--repo <path>]` exactly what an agent is told.
 | Listen for unanswered pushes in reviews | `wait_for_feedback` with `until: "push"` | `rvw wait <review> --until push` |
 | Listen for unanswered pushes during exploration | `wait_for_feedback` with `repo` and `until: "push"` | `rvw wait --repo <path> --until push` |
 | Take back a review | `withdraw_review` | `rvw withdraw` |
-| Record the reader's choice, close, or both | `record_review_decision` | `rvw decide` |
+| Record the reader's response, close, or both | `record_review_decision` | `rvw decide` |
 | List reviews and open threads, or the inbox across repositories | `list_reviews` | `rvw list` |
 | Start a published discussion | `start_thread` | `rvw thread start` |
 | Reply, claim, release, address, decline, resolve, reopen | `reply_to_thread` | `rvw reply` |
@@ -83,6 +83,9 @@ place as `found`, `corrected` or `unverified`, and one that is unverified cannot
 **Showing.** While the person writes in the window, a `show` waits there in a notice and answers with
 `offered`. `get_context` has `not_shown` when the session's last `show` did not reach the screen.
 
+**A response without an answer.** The reader can finish without choosing. `option` is then `null`, `note`
+and the threads say what they want, and nothing is approved.
+
 **What stays with the reader.** Drafts, held comments and answers in the undo window are private.
 `rvw thread edit` takes the text of the held comment that it changes, so it tells nobody what is held.
 Check-offs are the reader's to set, and agents can read them
@@ -115,7 +118,8 @@ goes by change id, and is refused if the setting changed since.
 **The gate** ([D4](decisions/reviews.md#d4-enforcing-a-blocking-review)). `rvw gate` allows only the
 given answer, on the latest revision of a review in this repository whose tree is that of the commit,
 with no pending blocking review of the tree. A withdrawn review never passes, closing keeps the answer,
-and an answer in its undo window counts as pending. A rebase or squash that keeps the files still
+and an answer in its undo window counts as pending. It denies a response without an answer, and `reason`
+says so. A rebase or squash that keeps the files still
 matches. Use `pre-push`: `pre-merge-commit` skips fast-forward merges and conflicts resolved by hand. The
 gate does not work in hosted CI.
 

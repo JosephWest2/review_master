@@ -587,7 +587,7 @@ impl Store {
             id,
             n,
             ReaderAnswer {
-                option,
+                option: Some(option),
                 displayed: None,
                 note,
                 flag: None,
@@ -717,16 +717,8 @@ impl Store {
         key: Option<String>,
         input: ReviewDecision,
     ) -> Result<Summary> {
-        if input.option.is_none() {
-            if input.note.is_some() {
-                return Err(Error::Invalid("A response note needs an option".into()));
-            }
-            if !input.close {
-                return Err(Error::Invalid(
-                    "Choose an option or close the review".into(),
-                ));
-            }
-        }
+        // Closing alone records no response.
+        let responds = !input.close || input.option.is_some() || input.note.is_some();
         let call = Call::new(session, "record_review_decision", key, &input)?;
         self.run(move |db| {
             if let Some(result) = call.replay(db)? {
@@ -739,11 +731,11 @@ impl Store {
             }
             db.ensure_no_hold(id)?;
             let actor = call.actor();
-            if let Some(option) = input.option {
+            if responds {
                 let mut answer = db.prepare_response(
                     &review,
                     input.revision,
-                    option,
+                    input.option,
                     None,
                     input.note,
                     Value::Null,
@@ -1526,19 +1518,21 @@ impl Db {
         &self,
         review: &Summary,
         n: u32,
-        option: String,
+        option: Option<String>,
         displayed: Option<Choice>,
         note: Option<String>,
         data: Value,
     ) -> Result<Response> {
         let id = review.id;
         let revision = self.revision(id, n)?;
-        let choice = revision
-            .options
-            .iter()
-            .find(|o| o.id == option)
-            .ok_or(Error::Missing(Missing::Option))?;
-        if displayed.as_ref().is_some_and(|seen| seen != choice) {
+        let choice = match &option {
+            Some(id) => {
+                let offered = revision.options.iter().find(|o| o.id == *id);
+                Some(offered.ok_or(Error::Missing(Missing::Option))?)
+            }
+            None => None,
+        };
+        if displayed.is_some() && displayed.as_ref() != choice {
             return Err(Error::Invalid(
                 "The answer changed. Check the current choices.".into(),
             ));
@@ -1547,7 +1541,7 @@ impl Db {
             return Err(Conflict::Answered.into());
         }
         self.kind(&review.kind)?
-            .validate_response(&revision, &option, &data)?;
+            .validate_response(&revision, option.as_deref(), &data)?;
         let require_read: bool = self.sql.query_row(
             "SELECT require_read FROM revisions WHERE review=? AND number=?",
             params![id, n],
@@ -1560,8 +1554,8 @@ impl Db {
             browser_session: None,
             agent_session: None,
             revision: n,
-            option: choice.clone(),
-            repository_options: revision.repository_options,
+            option: choice.cloned(),
+            repository_options: choice.is_some() && revision.repository_options,
             note,
             data,
             at: self.now,

@@ -672,30 +672,69 @@ export async function readReview(page, root, env, rvw) {
   await whole.waitFor({ state: "detached" });
   await page.setViewportSize({ width: 1280, height: 720 });
 
-  // The key that posts a comment records the answer once there is one.
-  await page.keyboard.press("r");
+  // No answer is chosen as the window opens, and the focus is on none. A button's
+  // name does not hold its key.
   const dialog = page.getByRole("dialog");
-  // It opens on the first answer. A button's name does not hold its key.
-  await focused("dialog .option");
+  const comment = dialog.getByLabel("Comment (optional)");
+  const chosen = dialog.locator(".option[aria-pressed=true]");
+  const respond = page.locator(".top").getByRole("button", { name: "Respond", exact: true });
+  assert.match(await respond.getAttribute("title"), /^Respond \(r\)$/);
+  await respond.click();
+  await focused("dialog .choosing");
+  assert.equal(await chosen.count(), 0);
   const approve = dialog.getByRole("button", { name: "Approve", exact: true });
   assert.equal(await approve.getAttribute("aria-keyshortcuts"), "1");
-  await dialog.locator("textarea").fill("Keep the old total.");
-  await dialog.locator("textarea").press("Control+Enter");
-  await frames(page);
-  assert.equal(await dialog.count(), 1);
-  await dialog.locator(".option").nth(1).click();
-  await page.keyboard.press("Control+Enter");
-  // After Undo it opens on the answer that is chosen, and Enter leaves that so.
-  // It is a command too, because the button goes after some seconds.
-  await page.locator(".top .hold").waitFor();
-  await page.keyboard.press("?");
-  await page.keyboard.type("undo answer");
-  await page.keyboard.press("Enter");
-  await page.locator(".answers button").first().waitFor();
-  await page.keyboard.press("r");
-  const chosen = dialog.locator(".option[aria-pressed=true]");
+  // An answer can be cleared again with its number and with a click.
+  await dialog.getByText("This approves nothing").waitFor();
+  await page.keyboard.press("1");
+  await dialog.getByText("The agent gets “Approve”").waitFor();
+  assert.equal(await approve.getAttribute("aria-pressed"), "true");
+  await page.keyboard.press("1");
+  await dialog.getByText("This approves nothing").waitFor();
+  assert.equal(await chosen.count(), 0);
+  await approve.click();
+  assert.equal(await chosen.count(), 1);
+  await approve.click();
+  assert.equal(await chosen.count(), 0);
+  // After its number the rest is text, digits too.
+  await page.keyboard.press("2");
+  await page.keyboard.type("1 total");
+  await page.keyboard.press("2");
+  assert.equal(await comment.inputValue(), "1 total2");
   assert.match(await chosen.textContent(), /Request changes/);
-  await focused("dialog .option");
+  await comment.fill("");
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "detached" });
+  // Text goes to the comment from the first letter, also one that closes a window
+  // elsewhere, and the review is done without an answer.
+  await page.keyboard.press("r");
+  await page.keyboard.type("quite good, 2 totals");
+  assert.equal(await comment.inputValue(), "quite good, 2 totals");
+  assert.equal(await chosen.count(), 0);
+  await page.keyboard.press("Control+Enter");
+  const held = page.locator(".top .heldLabel");
+  await held.waitFor();
+  assert.equal(await held.textContent(), "Responded");
+  // It is a command too, because the button goes after some seconds.
+  const undo = async () => {
+    await page.keyboard.press("?");
+    await page.keyboard.type("undo answer");
+    await page.keyboard.press("Enter");
+    await respond.waitFor();
+    await page.keyboard.press("r");
+    await focused("dialog .choosing");
+  };
+  await undo();
+  assert.equal(await comment.inputValue(), "quite good, 2 totals");
+  assert.equal(await chosen.count(), 0);
+  // After Undo the answer is chosen again, and Enter leaves that so.
+  await page.keyboard.press("2");
+  await comment.fill("Keep the old total.");
+  await page.keyboard.press("Control+Enter");
+  await held.filter({ hasText: "Request changes" }).waitFor();
+  await undo();
+  assert.equal(await comment.inputValue(), "Keep the old total.");
+  assert.match(await chosen.textContent(), /Request changes/);
   await page.keyboard.press("Enter");
   assert.match(await chosen.textContent(), /Request changes/);
   assert.equal(await dialog.count(), 1);
