@@ -60,4 +60,11 @@ test("a page that goes away sends the choice under way and the newest that fit",
   const [, ...rest] = full.items;
   assert.ok(full.bytes > 64_500);
   assert.deepEqual(rest, names("n", 400 - rest.length, 400));
+
+  // An answer that has only begun still takes its room.
+  choose("under way", 1500);
+  many("m", 400);
+  await new Promise(setImmediate);
+  sent[0].answer(new Response(new ReadableStream()));
+  await leaves();
 });

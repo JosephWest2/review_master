@@ -48,7 +48,7 @@ export async function owner(action, input, signal) {
   const size = outlives ? bytes(body) : 0;
   const keepalive = !!outlives && underWay + size <= most;
   if (keepalive) underWay += size;
-  const response = await fetch(`/owner/${path}`, {
+  const sent = fetch(`/owner/${path}`, {
     signal,
     keepalive,
     method: inbox ? "GET" : "POST",
@@ -57,9 +57,16 @@ export async function owner(action, input, signal) {
     redirect: "error",
     headers: { "X-Rvw-Browser": session, "Content-Type": "application/json" },
     body,
-  }).finally(() => {
-    if (keepalive) underWay -= size;
   });
+  // The browser counts it until all of the answer is there.
+  if (keepalive)
+    sent
+      .then((response) => response.clone().arrayBuffer())
+      .catch(() => {})
+      .finally(() => {
+        underWay -= size;
+      });
+  const response = await sent;
   if (response.status === 401 && localStorage.getItem(storageKey) === session)
     localStorage.removeItem(storageKey);
   return response;

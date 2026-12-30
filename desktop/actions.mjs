@@ -2618,7 +2618,8 @@ async function lastChoice(page, env, rvw, repo, path) {
   };
   await page.route("**/owner/check_item", hold, { times: 1 });
   await page.evaluate(() => {
-    for (const box of document.querySelectorAll("[data-item] input")) box.click();
+    // The person's own entry of an earlier phase can be there too.
+    for (const box of document.querySelectorAll('[data-item^="n"] input')) box.click();
     // As if it went into the browser's cache, from which it comes back.
     dispatchEvent(new Event("pagehide"));
   });
@@ -2626,7 +2627,10 @@ async function lastChoice(page, env, rvw, repo, path) {
   const lost = page.locator(".messages").getByText("not saved, as the page closed");
   await lost.first().waitFor();
   const kept = 30 - Number((await lost.first().textContent()).split(": ")[1]);
-  await page.waitForFunction((n) => document.querySelectorAll(".item.read").length === n, kept);
+  await page.waitForFunction(
+    (n) => document.querySelectorAll('.item.read[data-item^="n"]').length === n,
+    kept,
+  );
   assert.equal(await lost.count(), 1);
   list("set", { repo, title: "Last", items: [], quiet: true });
 }
