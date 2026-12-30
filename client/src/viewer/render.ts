@@ -2128,6 +2128,11 @@ export function renderCode(
   // keeps its height, or comes up as far as it needs to stay in view. A pane that
   // moves takes its line along, as far down as it was for the height of the pane.
   function beside() {
+    // A scroll that is not drawn yet counts, unless the browser moved the code up
+    // for a taller pane.
+    const drawn = host.scrollTop;
+    const end = host.scrollHeight - host.clientHeight;
+    if (drawn > drawnTop || drawn < end - 1) drawnTop = drawn;
     const inView = (row: number) =>
       heights.top(row + 1) > drawnTop && heights.top(row) < drawnTop + height;
     const chosen = selection?.clicked && selection.anchor.row;
