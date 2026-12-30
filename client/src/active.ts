@@ -181,6 +181,14 @@ export function reopens(el?: HTMLElement) {
   turnTo(thing, !thing.unasked);
 }
 
+// Runs the command of a key. One that opens nothing is for the code, and so are the
+// keys that move after it.
+export function forCode(e: KeyboardEvent, run: () => void) {
+  const before = opened;
+  run();
+  if (e.defaultPrevented && opened === before) reading = true;
+}
+
 // Whether the active thing takes a key that steps or scrolls.
 export function moves(e: KeyboardEvent) {
   const thing = reading ? undefined : last(used);

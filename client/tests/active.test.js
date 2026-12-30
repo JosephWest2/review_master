@@ -151,6 +151,42 @@ test("what is pressed, scrolled or reached with Tab is active at once", () => {
   assert.equal(name(), "summary");
 });
 
+test("the keys that move go to the active one until the code is used", () => {
+  const steps = [];
+  const list = open("list", { step: (delta) => steps.push(delta) });
+  const press = () =>
+    active.moves(
+      Object.defineProperty(
+        Object.assign(new Event("keydown"), {
+          key: "ArrowDown",
+          altKey: false,
+          ctrlKey: false,
+          shiftKey: false,
+        }),
+        "target",
+        { value: page },
+      ),
+    );
+  assert.ok(press());
+  const command = Object.assign(new Event("keydown", { cancelable: true }), {
+    key: "Alt",
+  });
+  // A key without a command changes nothing.
+  active.forCode(command, () => {});
+  assert.ok(press());
+  active.forCode(command, () => command.preventDefault());
+  assert.ok(!press());
+  assert.equal(name(), "list");
+  move(list);
+  assert.ok(press());
+  move(code);
+  assert.ok(!press());
+  // What opens without being asked for leaves them there.
+  open("shown", { step: (delta) => steps.push(delta), unasked: true });
+  assert.ok(!press());
+  assert.deepEqual(steps, [1, 1, 1]);
+});
+
 test("a list inside the second pane is a thing of its own", () => {
   const pane = open("pane", { code: true });
   const list = open("list", { parent: pane });

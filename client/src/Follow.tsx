@@ -419,11 +419,7 @@ export function followCode(
           .join(" · "),
       };
     };
-    const controller = begin(
-      pane ?? "main",
-      action === "second_pane",
-      !!prior,
-    );
+    const controller = begin(pane ?? "main", action === "second_pane", !!prior);
     const signal = stop
       ? AbortSignal.any([controller.signal, stop])
       : controller.signal;
