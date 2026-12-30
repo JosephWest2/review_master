@@ -544,46 +544,10 @@ header {
   padding: 0.19rem 0.5rem;
   border-radius: 0.3rem;
 }
-/* What is on screen instead of the newest version, and the way back. It has the room
-   that is left, and says less where that is little. */
-.standing {
-  align-self: stretch;
-  display: flex;
-  min-width: 7rem;
-  container-type: inline-size;
-}
-.standing button {
-  min-width: 0;
-  flex: 0 1 auto;
-}
-.standing :is(.link, svg) {
-  flex: none;
-}
-.standing .short,
-.standing svg {
-  display: none;
-}
-@container (max-width: 29rem) {
-  .standing svg {
-    display: block;
-    color: var(--blue);
-  }
-  .standing .link {
-    display: none;
-  }
-}
-@container (max-width: 17rem) {
-  .standing .short {
-    display: block;
-  }
-  .standing .cut:not(.short) {
-    display: none;
-  }
-}
 :is(.summaryToggle, .feedbackButton) {
   font-weight: 500;
 }
-.feedbackButton .cut {
+.feedbackButton .says {
   max-width: 16rem;
 }
 .summaryToggle svg {
@@ -628,6 +592,42 @@ header {
 }
 .top .hold > :last-child {
   flex: none;
+}
+/* What is on screen instead of the newest version, and the way back. It has the room
+   that is left, and says less where that is little. */
+.standing {
+  align-self: stretch;
+  display: flex;
+  min-width: 7rem;
+  container-type: inline-size;
+}
+.standing button {
+  min-width: 0;
+  flex: 0 1 auto;
+}
+.standing :is(.link, svg) {
+  flex: none;
+}
+.standing .short,
+.standing svg {
+  display: none;
+}
+@container (max-width: 29rem) {
+  .standing svg {
+    display: block;
+    color: var(--blue);
+  }
+  .standing .link {
+    display: none;
+  }
+}
+@container (max-width: 17rem) {
+  .standing .short {
+    display: block;
+  }
+  .standing .long {
+    display: none;
+  }
 }
 .answers {
   overflow: hidden;
@@ -1994,13 +1994,16 @@ dialog.leaving {
   margin-bottom: 1rem;
 }
 .revisions {
+  display: grid;
+  justify-items: start;
+  gap: 0.5rem;
   margin-bottom: 1rem;
   font-size: 1rem;
+  > :last-child {
+    width: 100%;
+  }
   summary {
     color: var(--blue);
-  }
-  .btn + details {
-    margin-top: 0.5rem;
   }
   ul {
     margin: 0.35rem 0 0;
@@ -2476,7 +2479,7 @@ textarea {
 }
 @container window (max-width: 59.08rem) {
   .top:has(> .link, > .hold) .summaryToggle span,
-  .feedbackButton:has(.cut) .word {
+  .feedbackButton:has(.says) .word {
     display: none;
   }
 }

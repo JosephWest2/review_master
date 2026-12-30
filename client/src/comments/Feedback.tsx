@@ -20,9 +20,9 @@ import { openRows } from "../Code";
 import { type Command, control, desktop, pressed } from "../commands";
 import { listening } from "../events";
 import type { Workspace } from "../explore";
+import { Icon } from "../Icon";
 import { listRow, rowsInView } from "../look";
 import { fades } from "../motion";
-import { Icon } from "../Icon";
 import { Keys } from "../Overlay";
 import type { Second } from "../Second";
 import type { Marker } from "../viewer/markers";
@@ -980,7 +980,7 @@ export function feedback(
       <Icon name="feedback" />
       <span class="word">Feedback{says() ? " ·" : ""}</span>
       <Show when={says()}>
-        <span class="cut">{says()}</span>
+        <span class="says cut">{says()}</span>
       </Show>
     </button>
   );

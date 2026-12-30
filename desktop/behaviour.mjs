@@ -4,6 +4,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { saved } from "./installation.mjs";
 import { point } from "./navigation.mjs";
+import { news } from "./responses.mjs";
 
 // How a window opens by default, and with every one of these settings changed.
 const usual = {
@@ -673,7 +674,7 @@ export async function behaviourSettings(page, root, env, rvw) {
     await title("Choice A");
     // Another revision of the same review keeps the way its files open.
     agent("revise", { review_id: waiting.review_id, base, head, notes: "Again" });
-    const newer = find(".top .link").filter({ hasText: "newer revision 2" });
+    const newer = news(page);
     await newer.click();
     await newer.waitFor({ state: "hidden" });
     await press("k");

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { changeAndRead } from "./installation.mjs";
 import { frames } from "./navigation.mjs";
+import { since, whole as wholeReview } from "./responses.mjs";
 
 const paragraph =
   "The scale is read before the total is written, so that the evening count includes the last basket. ".repeat(
@@ -326,7 +327,7 @@ export async function readReview(page, root, env, rvw) {
       { path: ".cargo/audit.txt", lines: [[20, 20]] },
     ],
   });
-  await notices.filter({ hasText: "Blocking review · Revision 2 · Another harvest" }).waitFor();
+  await notices.filter({ hasText: "Blocking review · New changes · Another harvest" }).waitFor();
   // The revision before leads to what changed since, and the list marks it. An
   // entry without lines opens at the first change of its file.
   await page.goto(revised.items[0].url);
@@ -345,14 +346,14 @@ export async function readReview(page, root, env, rvw) {
     assert.ok(cut <= 0, `${cut} px of the title are cut at ${width} px`);
   }
   await page.setViewportSize({ width: 1280, height: 720 });
-  await button("Previous revision").click();
+  await since(page, 1);
   await at(".cargo/audit.txt", "fresh 20");
   const marked = page.locator(".item").filter({ hasText: "Changed" });
   await marked.first().waitFor();
   assert.equal(await marked.filter({ hasText: "audit.txt" }).count(), 2);
   assert.equal(await marked.count(), 2);
   // A jump to a new block starts at the lines that it replaced.
-  await button("Submitted").click();
+  await wholeReview(page).click();
   await page.keyboard.press("k");
   await at("basket/count.txt", "measured");
   await page.keyboard.press("j");

@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } 
 import { join } from "node:path";
 import { reviewComparison } from "./comparison.mjs";
 import { changeAndRead } from "./installation.mjs";
-import { comparison, routesApply } from "./responses.mjs";
+import { comparison, news, routesApply, whole } from "./responses.mjs";
 import { exampleIndex } from "./scip.mjs";
 
 async function confirmSelection(page, side, expected) {
@@ -931,7 +931,7 @@ export async function exploration(page, root, env, rvw, pair, { agent, path, lis
   await source("new value").waitFor();
   await confirmSelection(page, "At", "refs/heads/shared");
   await confirmSelection(page, "Compare with", base);
-  assert.equal(await button("Submitted").count(), 0);
+  assert.equal(await whole(page).count(), 0);
   agent("withdraw", { review_id: original.review_id });
 
   // A new submission now resolves the same shorthand to the tag.
@@ -1060,7 +1060,7 @@ export async function exploration(page, root, env, rvw, pair, { agent, path, lis
   const back = button("Back to repository");
   await back.waitFor();
   agent("revise", { review_id: pending.review_id, head: "HEAD", notes: "Second pass" });
-  const newer = page.locator(".top .link").filter({ hasText: "newer revision 2" });
+  const newer = news(page);
   await newer.waitFor();
   // Keep the held answer itself legible alongside both navigation links.
   await page.setViewportSize({ width: 620, height: 740 });
@@ -1088,18 +1088,13 @@ export async function exploration(page, root, env, rvw, pair, { agent, path, lis
   }
   await page.locator(".top .hold button").click();
   await seen.waitFor({ state: "detached" });
-  const number = await newer.evaluate((link) => {
-    const range = document.createRange();
-    range.selectNodeContents(link.lastChild);
-    const rect = range.getBoundingClientRect();
-    return { x: rect.right - 2, y: rect.top + rect.height / 2 };
-  });
+  const end = await newer.boundingBox();
   assert.ok(
     await back.evaluate(
       (el) => getComputedStyle(el).overflowX !== "visible" || el.scrollWidth <= el.clientWidth,
     ),
   );
-  await page.mouse.click(number.x, number.y);
+  await page.mouse.click(end.x + end.width - 4, end.y + end.height / 2);
   await newer.waitFor({ state: "hidden" });
   await button("Respond").click();
   await page.locator("dialog .option").filter({ hasText: label }).click();
@@ -1130,7 +1125,7 @@ export async function exploration(page, root, env, rvw, pair, { agent, path, lis
   // The hold still belongs to revision 2 after the reader moves on to 3.
   await page.setViewportSize({ width: 768, height: 740 });
   agent("revise", { review_id: pending.review_id, head: "HEAD", notes: "Third pass" });
-  const latest = header.locator(".link").filter({ hasText: "newer revision 3" });
+  const latest = news(page);
   await latest.click();
   await latest.waitFor({ state: "hidden" });
   const held = header.locator(".hold .cut");

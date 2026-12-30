@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { change } from "./installation.mjs";
 import { point as pointAtName } from "./navigation.mjs";
-import { routesApply } from "./responses.mjs";
+import { news, openRevision, routesApply, since, whole } from "./responses.mjs";
 import { selectionFiles } from "./selections.mjs";
 
 // Runs in the packaged application's disposable installation, in CI on
@@ -1085,7 +1085,7 @@ export async function awayDrafts(page, root, { agent }) {
     await press("Escape");
     await field.waitFor({ state: "detached" });
   };
-  const revision = (n) => page.getByLabel("Revision", { exact: true }).selectOption(String(n));
+  const revision = (n) => openRevision(page, n);
   await page.goto(url);
   await button("Split").click();
   await write("row9 =", "Posted");
@@ -1133,16 +1133,15 @@ export async function awayDrafts(page, root, { agent }) {
     await press("Escape");
   }
   // Beside the comment that stands on both sides, the first click opens the draft.
-  await button("Compare with").click();
-  await page.locator(".picker button").filter({ hasText: "Revision 1" }).first().click();
-  await button("Submitted").waitFor();
+  await since(page, 1);
+  await whole(page).waitFor();
   await button("Unified").click();
   await page.locator(".code:not(.split) .source").first().waitFor();
   await page.locator(".code .row").filter({ hasText: "row9 =" }).locator(".marker.draft").click();
   assert.equal(await field.inputValue(), "Beside a comment");
   await press("Escape");
-  await button("Submitted").click();
-  await button("Submitted").waitFor({ state: "detached" });
+  await whole(page).click();
+  await whole(page).waitFor({ state: "detached" });
   // With two drafts from elsewhere on a line, the key takes them in turn.
   lines.push("added(2);\n");
   revise(lines.join(""));
@@ -1487,7 +1486,7 @@ export async function feedbackList(page, root, { agent }) {
     await press("Escape");
     writeFileSync(file, `// Retry policy\n${code}`);
     agent("revise", { review_id, head: "WORKTREE", notes: "Label the policy" });
-    await page.locator(".top .link").filter({ hasText: "newer revision 2" }).click();
+    await news(page).click();
     await source("Retry policy").waitFor();
     await press("Control+p");
     await page
@@ -1536,11 +1535,8 @@ export async function feedbackList(page, root, { agent }) {
     await press("Escape");
     // Compared with the revision they were written on, they open on the new
     // side too, once it is placed. On the old side the draft is at its own line.
-    await button("Compare with").click();
-    await placed(() =>
-      page.locator(".picker button").filter({ hasText: "Revision 1" }).first().click(),
-    );
-    await button("Submitted").waitFor();
+    await placed(() => since(page, 1));
+    await whole(page).waitFor();
     await button("Split").click();
     const pane = (side) =>
       page.locator(`.code.split [data-side=${side}] .source`).filter({ hasText: "function delay" });
@@ -1565,8 +1561,8 @@ export async function feedbackList(page, root, { agent }) {
     await field.fill("");
     await press("Escape");
     await button("Unified").click();
-    await button("Submitted").click();
-    await button("Submitted").waitFor({ state: "detached" });
+    await whole(page).click();
+    await whole(page).waitFor({ state: "detached" });
     await press("t");
     await rows.filter({ hasText: "How long" }).click();
     await button("Open original").click();
@@ -1581,7 +1577,7 @@ export async function feedbackList(page, root, { agent }) {
     });
     writeFileSync(file, "// Replaced\n");
     agent("revise", { review_id, head: "WORKTREE", notes: "Remove old implementation" });
-    await page.locator(".top .link").filter({ hasText: "newer revision 3" }).click();
+    await news(page).click();
     await source("Replaced").waitFor();
     await press("t");
     // Its lines are gone, and the file has only one left.

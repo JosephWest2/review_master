@@ -4031,7 +4031,10 @@ export function App() {
                       title={`${now().text} · ${now().action}`}
                       onClick={() => now().run()}
                     >
-                      <span class="cut" classList={{ warning: now().news }}>
+                      <span
+                        class="cut long"
+                        classList={{ warning: now().news }}
+                      >
                         {now().text}
                       </span>
                       <span
