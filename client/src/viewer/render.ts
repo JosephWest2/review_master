@@ -88,6 +88,17 @@ function roomAbove(pane: number, target: number) {
   if (place === "top") return 0;
   return Math.max(0, pane / (place === "center" ? 2 : 3) - target / 2);
 }
+// How far down a pane the card of a note can reach, if notes open by themselves. It is
+// the same for each note, and so is the place of the code that it is about. A low pane
+// keeps its lower half.
+export function underNote(pane: Element) {
+  const slot = document.querySelector(".noteSlot.opens");
+  if (!slot) return 0;
+  const { top } = slot.getBoundingClientRect();
+  const end = top + parseFloat(getComputedStyle(slot).maxHeight) + 12;
+  const reach = end - pane.getBoundingClientRect().top;
+  return Math.max(0, Math.min(reach, pane.clientHeight / 2));
+}
 interface Options {
   pane: Pane;
   openingScale: number;
@@ -1391,16 +1402,20 @@ export function renderCode(
   function standing(first: number, last = first) {
     const [start, end] = [heights.top(first), heights.top(last + 1)];
     const pane = host.clientHeight;
-    const top = start - roomAbove(pane, end - start);
+    const above = Math.max(
+      roomAbove(pane, end - start),
+      second ? 0 : underNote(host),
+    );
+    const top = start - above;
     let old = first;
     const removed = (row: number) => {
       const { base, head } = rows.data.get(row) ?? {};
       return base && !head;
     };
     if (!removed(first)) while (removed(old - 1)) old--;
-    const above = heights.top(old);
-    const fits = start - above <= pane / 2 && end - above <= pane;
-    return above < top && fits ? above : top;
+    const from = heights.top(old);
+    const fits = start - from <= pane / 2 && end - from <= pane;
+    return from < top && fits ? from : top;
   }
   // Bring the name, or the start of the line, into its pane.
   function revealAcross() {

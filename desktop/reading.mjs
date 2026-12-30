@@ -548,6 +548,33 @@ export async function readReview(page, root, env, rvw) {
   await page.unrouteAll({ behavior: "wait" });
   agent("withdraw", { review_id: moved.review_id });
 
+  // The lines of an entry are at one height, whatever the length of its note, and
+  // below the card, also at the right in Split.
+  const points = "- A point of the note.\n".repeat(40);
+  const placed = submit("Where the lines are", [
+    { path: "store/count.txt", lines: [[60, 62]], note: "Short." },
+    { path: "basket/count.txt", lines: [[60, 62]], note: points },
+  ]);
+  await page.goto(placed.items[0].url);
+  await at("store/count.txt", "line 60");
+  await button("Split").click();
+  await page.locator(".code.split .row.active").waitFor();
+  const stands = () =>
+    page.evaluate(() => [
+      document.querySelector(".code .row.active").getBoundingClientRect().top,
+      document.querySelector(".note").getBoundingClientRect().bottom,
+    ]);
+  await page.keyboard.press("j");
+  await at("basket/count.txt", "line 60");
+  await button("Collapse").waitFor();
+  const [stood, card] = await stands();
+  assert.ok(stood >= card, `the line at ${stood} px, and the card down to ${card} px`);
+  await page.keyboard.press("k");
+  await at("store/count.txt", "line 60");
+  assert.equal((await stands())[0], stood);
+  await button("Unified").click();
+  agent("withdraw", { review_id: placed.review_id });
+
   // A diagram that is drawn after the code is shown does not move it.
   const drawn = Promise.withResolvers();
   const later = (route) => drawn.promise.then(() => route.continue());
@@ -620,55 +647,58 @@ export async function readReview(page, root, env, rvw) {
           return [x, y];
         });
       const note = head.querySelector(".note");
+      const slot = note.parentElement;
       const before = parts();
       note.remove();
       const after = parts();
-      head.append(note);
+      slot.append(note);
       return [before, after];
     });
     assert.deepEqual(places[0], places[1], `at ${width} px`);
   }
   await page.setViewportSize({ width: 1280, height: 720 });
-  // A short note takes its line, and a long one a good part of the window. The
-  // code below keeps more than that.
+  // A long note is a card over the code, which stays where it was for a short one.
   const heights = () =>
     page.evaluate(() => [
       document.querySelector(".note").offsetHeight,
-      document.querySelector(".code").offsetHeight,
+      document.querySelector(".code").getBoundingClientRect().top,
     ]);
-  assert.ok((await heights())[0] < 50);
+  const [closed, top] = await heights();
   assert.equal(await button("Show all").count(), 0);
   await page.keyboard.press("j");
   await button("Show all").waitFor();
-  const [note, below] = await heights();
-  assert.ok(note > 0.35 * 720 && below > note, `${note} px of note over ${below} px of code`);
-  // One action shows it whole over the code, which stays where it is. The keys
-  // scroll it, and the next entry closes it.
+  const [open, same] = await heights();
+  assert.ok(open > 0.35 * 720 && open > closed, `${open} px of note`);
+  assert.equal(same, top);
+  // One action shows all of it. The keys scroll it, and the next entry closes it.
   await button("Show all").click();
-  const whole = page.locator(".summary .contents");
-  await whole.locator("canvas").waitFor();
-  assert.deepEqual(await heights(), [note, below]);
-  // Closing it leaves the focus where it was.
+  const full = page.locator(".note.whole");
+  await full.locator("canvas").waitFor();
   const focused = (selector) =>
     page.waitForFunction((s) => document.activeElement.matches(s), selector);
+  await focused(".note");
+  assert.equal((await heights())[1], top);
   await page.keyboard.press("Escape");
-  await focused(".note button:not([aria-expanded])");
-  await page.locator(".code").focus();
-  await page.keyboard.press("Shift+n");
-  await focused(".summary .contents");
-  await page.keyboard.press("Escape");
+  await button("Expand").waitFor();
+  assert.deepEqual(await heights(), [closed, top]);
   await focused(".code");
-  // So does closing the start page.
+  for (const shown of [1, 0]) {
+    await page.keyboard.press("Shift+n");
+    await page.waitForFunction((n) => document.querySelectorAll(".note.whole").length === n, shown);
+    await focused(shown ? ".note" : ".code");
+  }
+  // Closing the start page leaves the focus where it was too.
   await page.keyboard.press("Shift+l");
   await focused(".launcher input");
   await page.keyboard.press("Escape");
   await focused(".code");
-  await button("Show all").click();
+  await page.keyboard.press("Shift+n");
+  await focused(".note");
   await page.setViewportSize({ width: 1280, height: 420 });
   await page.keyboard.press("End");
-  await page.waitForFunction(() => document.querySelector(".summary .contents").scrollTop > 0);
+  await page.waitForFunction(() => document.querySelector(".note").scrollTop > 0);
   await page.keyboard.press("k");
-  await whole.waitFor({ state: "detached" });
+  await full.waitFor({ state: "detached" });
   await page.setViewportSize({ width: 1280, height: 720 });
 
   // The key that posts a comment records the answer once there is one.
@@ -719,6 +749,7 @@ export async function readReview(page, root, env, rvw) {
   await page.locator(".note").waitFor();
   await button("Summary").click();
   const plain = (text) => text.replace(/\s/g, "");
+  const whole = page.locator(".summary .contents");
   const text = plain(await whole.textContent());
   const parts = [
     "Your answer to revision 1 · Request changes Keep the old total.",

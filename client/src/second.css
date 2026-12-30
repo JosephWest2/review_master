@@ -34,8 +34,9 @@
   min-height: min(12.8rem, 67%);
   border-top: 1px solid var(--edge);
 }
-/* There a note gives way too. In a higher window it keeps its height. */
-main:has(.panes[data-place="bottom"]) .note {
+/* There the card of a note gives way too. In a higher window it keeps its height. */
+main:has(.panes[data-place="bottom"])
+  :is(.noteSlot, .note.expanded:not(.whole)) {
   max-height: min(var(--note-height, 40vh), max(5rem, 100vh - 28rem));
 }
 /* A list at one of its names makes room for itself in a low window. */

@@ -49,7 +49,9 @@ export async function fileNotes(page, review, window) {
       .evaluate((p) => {
         const ink = document.createRange();
         ink.selectNodeContents(p.firstChild);
-        return [ink.getBoundingClientRect().top, document.querySelector(".code").scrollTop];
+        const code = document.querySelector(".code");
+        const { top } = code.getBoundingClientRect();
+        return [ink.getBoundingClientRect().top, code.scrollTop, top];
       });
 
   try {
@@ -150,15 +152,11 @@ export async function fileNotes(page, review, window) {
     await text.click();
     await expanded();
     assert.deepEqual(await position(), before);
-    // The first click of a double-click must leave the second on the same word.
+    // A click in the open card is for its text. Only the button and the keys close it.
     const word = bar.locator("li").nth(2);
-    // Chromium still recognizes a second press at the same position
-    // after 400 ms. A premature collapse would send it to the code below.
-    await word.click({ position: { x: 12, y: 8 } });
-    await page.waitForTimeout(400);
-    await page.mouse.down({ clickCount: 2 });
-    await page.mouse.up({ clickCount: 2 });
-    assert.equal(await page.evaluate(() => getSelection().toString().trim()), "Compare");
+    const marked = () => page.evaluate(() => getSelection().toString().trim());
+    await word.dblclick({ position: { x: 12, y: 8 } });
+    assert.equal(await marked(), "Compare");
     if (process.env.RVW_TEST_XVFB === "1") {
       await page.keyboard.press("Control+c");
       await page.evaluate(() =>
@@ -169,19 +167,24 @@ export async function fileNotes(page, review, window) {
       await page.evaluate(() => document.activeElement.remove());
     }
     await expanded();
-    // The clipboard probe clears the selection on X11. Start the next
-    // single-click test with the same selection state on every platform.
     await page.evaluate(() => getSelection().removeAllRanges());
-    await word.click({ position: { x: 12, y: 8 } });
-    await folded();
-    await text.click();
-    await expanded();
     const padding = { position: { x: 3, y: 3 } };
     await bar.click(padding);
+    await expanded();
+    await page.keyboard.press("Escape");
     await folded();
     assert.deepEqual(await position(), before);
-    await bar.click(padding);
+    // A double click on the closed one opens it, and still marks the word.
+    await text.dblclick();
     await expanded();
+    assert.equal(await marked(), "counts");
+    await page.evaluate(() => getSelection().removeAllRanges());
+    await page.keyboard.press("Escape");
+    await folded();
+    // It opens in the next frame.
+    await bar.click(padding);
+    await page.evaluate(() => new Promise(requestAnimationFrame));
+    assert.ok(await bar.evaluate((el) => el.classList.contains("expanded")));
     // From the button, the keys scroll the note instead of the code. Press only
     // one: Chrome drops a key that comes just as another's smooth scroll ends.
     await toggle.press("End");
@@ -288,16 +291,9 @@ export async function fileNotes(page, review, window) {
           const body = el.closest(".markdown").getBoundingClientRect();
           return [line.top, line.bottom, body.bottom];
         });
-      const [top, bottom, clip] = await bounds();
+      const [, bottom, clip] = await bounds();
       assert.ok(bottom <= clip + 0.1, `${id} heading ends at ${bottom}, clipped at ${clip}`);
-      if (id === "multi") {
-        await expanded();
-        await toggle.click();
-        await folded();
-        assert.equal((await bounds())[0], top);
-      } else {
-        await fits();
-      }
+      await fits();
     }
     // At 80% native zoom the outer table borders alone can trigger
     // Expand. Exercise the same rounding even on high-density displays.
@@ -310,13 +306,6 @@ export async function fileNotes(page, review, window) {
     });
     await resize(1200);
     await page.waitForFunction(() => innerWidth === 1200);
-    await page.waitForFunction(() => {
-      const note = document.querySelector(".note");
-      return (
-        parseFloat(note.style.getPropertyValue("--note-line")) + 0.1 >=
-        note.querySelector("table").getBoundingClientRect().height
-      );
-    });
     await fits();
     await resize(1240);
     await open("rows");
