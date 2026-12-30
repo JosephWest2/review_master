@@ -447,7 +447,7 @@ export function App() {
   // Whether the reviews have been read at all.
   const [initialized, setInitialized] = createSignal(false);
   const [ready, setReady] = createSignal(false);
-  const [previousBase, setPreviousBase] = createSignal<string>();
+  const [comparedBase, setComparedBase] = createSignal<string>();
   const [touched, setTouched] = createSignal<{
     at: Comparison;
     ids: string[];
@@ -2072,7 +2072,6 @@ export function App() {
       } else if (replace && !startup) update(next);
       else remember(next, startup);
       if (openSince.side <= asked) dismissSidebar();
-      setPreviousBase(undefined);
       focusNext = !place() || !replace || restore || focusInCode();
       drawn = !hasRows(next);
       batch(() => {
@@ -2131,17 +2130,6 @@ export function App() {
           // Then nobody chose it.
           agent: startup && !!session.requested,
         }).catch(fail);
-      if (revision.revision > 1) {
-        request<View>("get_review", {
-          ...snapshot,
-          revision: revision.revision - 1,
-        })
-          .then((v) => {
-            if (navigation === id)
-              setPreviousBase(v.revision.payload.base?.commit ?? "");
-          })
-          .catch(fail);
-      }
     } catch (error) {
       if (navigation === id) {
         // Leave the show unacknowledged. The event stream backs off and
@@ -3939,6 +3927,26 @@ export function App() {
       go(...to);
       focusReader();
     };
+  // The base of the revision that this one is compared with. A jump to a change or
+  // another file keeps it.
+  const against = createMemo(() => {
+    const { review_id, base_revision } = snapshot();
+    return base_revision ? `${review_id}/${base_revision}` : undefined;
+  });
+  createEffect(
+    on(against, (asked) => {
+      setComparedBase(undefined);
+      if (!asked) return;
+      const { review_id, base_revision: revision } = snapshot();
+      request<View>("get_review", { review_id, revision })
+        .then((v) => {
+          if (against() === asked)
+            setComparedBase(v.revision.payload.base?.commit ?? "");
+        })
+        .catch(fail);
+    }),
+  );
+  };
   // What is on screen instead of the newest revision as the agent sent it, and
   // the way there.
   const standing = createMemo(() => {
@@ -4447,9 +4455,8 @@ export function App() {
                 </div>
                 <Show
                   when={
-                    previousBase() !== undefined &&
-                    place()?.base_revision === num() - 1 &&
-                    previousBase() !== (rev()?.payload.base?.commit ?? "")
+                    comparedBase() !== undefined &&
+                    comparedBase() !== (rev()?.payload.base?.commit ?? "")
                   }
                 >
                   <div class="banner">The submitted base also changed.</div>
