@@ -36,6 +36,12 @@
     border-top-color: var(--note);
   }
 }
+/* Most of them only say that they are there. */
+.sign-of.comment {
+  background: color-mix(in srgb, var(--note) 75%, var(--code-paper));
+  border-color: transparent;
+  background-clip: border-box;
+}
 .sign-of:is(.draft, .held, .push) {
   color: var(--note);
   background: var(--panel);
@@ -369,6 +375,9 @@
   gap: 0 0.7rem;
   border-bottom: 1px solid var(--edge);
   border-radius: 0;
+}
+.feedbackRows button small .cut {
+  padding: 0;
 }
 .feedbackRows button div {
   grid-column: 2 / -1;
