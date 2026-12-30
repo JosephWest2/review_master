@@ -213,7 +213,7 @@ operations! {
         &["repo"], &["key"], &["removed"];
     Context, "get_context", "context", "Describe the last window for repo or review_id, including navigation precision, its snapshot, filters, visible lines, selection and pointer target. not_shown is the last show of your session, if it did not reach the screen, for example because the reader stopped it.",
         &[], &["repo","review_id","view"], &["view","repo","snapshot","at","compare","files"];
-    Show, "show", "show", "Open a repo by path and report navigation precision. Show quoted locations or a tour, set a comparison or filter files for a repo or review_id, optionally in a specific view.",
+    Show, "show", "show", "Open a repo by path and report navigation precision. Show quoted locations or a tour, set a comparison or filter files for a repo or review_id, optionally in a specific view. This starts the desktop app if it does not run. After an error the person does not see the page, so tell them what it says.",
         &[], &["repo","review_id","view","agent","title","tour","locations","at","compare","files"], &["view","locations"];
     Annotate, "annotate", "annotate", "Replace a named set of quoted notes or clear it. Give repo or review_id and optionally a view.",
         &["set"], &["repo","review_id","view","agent","notes","clear"], &["view","set","notes"];

@@ -328,6 +328,7 @@ fn notes_survive_restart_and_recheck_against_the_displayed_side() {
     assert_eq!(h.owner("viewer_notes", json!({"snapshot":shot})), json!([]));
 }
 
+/// A person who reads in a browser, which the script stands for.
 pub(super) fn launch_fixture(script: &str) -> Home {
     let h = Home::repo();
     let opener = if cfg!(target_os = "macos") {
@@ -338,7 +339,7 @@ pub(super) fn launch_fixture(script: &str) -> Home {
     let path = h.root.path().join(opener);
     fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
     fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
-    success(h.agent().output().unwrap());
+    h.rvw(&["config", "set", "browser.open=true"]);
     h
 }
 

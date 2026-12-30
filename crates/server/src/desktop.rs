@@ -58,7 +58,6 @@ pub fn desktop_environment(command: &mut std::process::Command) {
         "XAUTHORITY",
         "XDG_CURRENT_DESKTOP",
         "XDG_SESSION_TYPE",
-        "XDG_CACHE_HOME",
         "XDG_DATA_DIRS",
         "XDG_CONFIG_DIRS",
         "XMODIFIERS",

@@ -364,6 +364,7 @@ fn a_command_that_opens_or_installs_says_that_its_output_was_lost() {
         fs::set_permissions(&opener, fs::Permissions::from_mode(0o755)).unwrap();
     }
     fs::create_dir(h.root.path().join(".codex")).unwrap();
+    h.rvw(&["config", "set", "browser.open=true"]);
     let paths = std::env::var_os("PATH").unwrap();
     let paths = [h.root.path().to_owned()]
         .into_iter()

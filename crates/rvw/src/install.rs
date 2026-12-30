@@ -510,6 +510,7 @@ pub enum Page {
 }
 pub fn in_window(shown: Shown) -> &'static str {
     match shown {
+        // One that is silent is an error before this.
         Shown::Opened | Shown::Silent => "Opened in the Review Master window.",
         Shown::Offered => {
             "Someone is typing in the Review Master window, so the page is not open yet. A notice there offers it."
