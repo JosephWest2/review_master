@@ -81,13 +81,7 @@ import {
 } from "./commands";
 import { feedback } from "./comments/Feedback";
 import { within } from "./comments/model";
-import {
-  Divider,
-  listHeight,
-  loadSizes,
-  panelWidth,
-  sizes,
-} from "./Divider";
+import { Divider, listHeight, loadSizes, panelWidth, sizes } from "./Divider";
 import { Explorer, type ExplorerActions, type Page as Tree } from "./Explorer";
 import { type BuildState, type Notice, stream } from "./events";
 import {

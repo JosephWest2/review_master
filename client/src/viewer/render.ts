@@ -2120,8 +2120,10 @@ export function renderCode(
     wasAt = now;
     if (height !== pane) hint.clear();
     height = pane;
-    let rewrap = wrap && width !== host.clientWidth;
-    if (width !== host.clientWidth) {
+    const resized =
+      width !== host.clientWidth || leftWidth !== track.clientWidth;
+    let rewrap = wrap && resized;
+    if (resized) {
       width = host.clientWidth;
       leftWidth = track.clientWidth;
       for (const [i, node] of lines) {
