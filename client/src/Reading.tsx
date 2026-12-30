@@ -69,7 +69,7 @@ export function Note(props: {
   };
   createEffect(() => {
     if (!props.view || !more()) return;
-    opens(card, props.close, { scrolls: ".note", unasked: props.unasked });
+    opens(card, props.close, { scrolls: ".note", behind: props.unasked });
   });
   onMount(() => {
     props.bind({

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { changeAndRead } from "./installation.mjs";
 import { point } from "./navigation.mjs";
 import { since } from "./responses.mjs";
 
@@ -237,10 +238,30 @@ export async function fileNotes(page, review, window) {
     await expanded();
     await point(page, "function countCalls", "countCalls");
     await page.keyboard.press("v");
-    await page.locator(".secondPane .code .row").first().waitFor();
+    const pane = page.locator(".secondPane");
+    await pane.locator(".code .row").first().waitFor();
     await folded();
     await page.keyboard.press("q");
-    await page.locator(".secondPane").waitFor({ state: "detached" });
+    await pane.waitFor({ state: "detached" });
+    // A card that opens by itself comes behind the pane that a person opened before.
+    await changeAndRead(page, { "viewer.second_pane": "bottom" });
+    for (const first of ["newest", "pointed"]) {
+      await changeAndRead(page, { "viewer.close_first": first });
+      await point(page, "function countCalls", "countCalls");
+      await page.keyboard.press("v");
+      await pane.locator(".code .row").first().waitFor();
+      await pane.locator(".code").hover();
+      await page.keyboard.press("j");
+      await fits();
+      await page.keyboard.press("k");
+      await expanded();
+      await page.keyboard.press("q");
+      await pane.waitFor({ state: "detached" });
+      await expanded();
+      await page.keyboard.press("q");
+      await folded();
+    }
+    await changeAndRead(page, { "viewer.second_pane": "auto" });
     await bar.click(padding);
     await expanded();
     await code.evaluate((el, top) => {

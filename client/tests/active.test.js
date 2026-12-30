@@ -188,6 +188,34 @@ test("the keys that move go to the active one until the code is used", () => {
   assert.deepEqual(steps, [1, 1, 1]);
 });
 
+test("what opens by itself as the reader goes on comes behind the rest", () => {
+  const card = () => open("card", { behind: true, step: () => {} });
+  const summary = open("summary", { step: () => {} });
+  move(summary);
+  card();
+  // The browser repeats the last move over what opened there.
+  move(summary, 200, 0);
+  assert.equal(name(), "summary");
+  assert.ok(active.moves(arrow(page)));
+  close();
+  assert.equal(name(), "card");
+  assert.ok(!active.moves(arrow(page)));
+  close();
+  // Under a pointer that is still, it stays there.
+  const pane = open("pane");
+  const second = card();
+  move(second, 200, 1);
+  assert.equal(name(), "pane");
+  move(second);
+  assert.equal(name(), "card");
+  assert.ok(active.moves(arrow(page)));
+  move(pane);
+  assert.equal(name(), "pane");
+  // A list that an agent opens goes first.
+  open("list", { unasked: true });
+  assert.equal(name(), "list");
+});
+
 test("a key that moves stays with a text field", () => {
   open("list", { step: () => assert.fail("the list took it") });
   const field = new Element("field", page, { field: true });
