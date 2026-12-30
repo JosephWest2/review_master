@@ -4619,14 +4619,9 @@ async fn a_new_list_does_not_drop_the_entries_of_another_agent_unasked() {
     assert_eq!((title.as_str(), count), ("Time", 1));
     assert_eq!(ids().await, ("Time".into(), "a mine".into()));
     // Its id alone, at another place, does not keep an entry.
-    let elsewhere = ReadingList {
-        items: vec![Item {
-            id: "a".into(),
-            ..at("b")
-        }],
-        ..with(&[])
-    };
-    let refused = db.set_reading_list("other".into(), None, elsewhere).await;
+    let refused = db
+        .set_reading_list("other".into(), None, with(&["b", "a"]))
+        .await;
     assert!(
         matches!(
             refused,
@@ -4635,11 +4630,27 @@ async fn a_new_list_does_not_drop_the_entries_of_another_agent_unasked() {
         "{refused:?}"
     );
     assert_eq!(ids().await, ("Time".into(), "a mine".into()));
-    // One that has them is no loss, and nor is one's own list.
-    db.set_reading_list("other".into(), key(), with(&["b", "a"]))
+    // One that has them is no loss, and nor is one's own list. Here the person has an
+    // entry at the same place, which takes the other one in.
+    let mut both = with(&["b"]);
+    both.items.push(extra("a"));
+    db.set_reading_list("other".into(), key(), both.clone())
         .await
         .unwrap();
-    assert_eq!(ids().await, ("New".into(), "b a mine".into()));
+    assert_eq!(ids().await, ("New".into(), "b mine".into()));
+    db.remove_own_reading_list(None, "example".into())
+        .await
+        .unwrap();
+    db.set_reading_list("s".into(), None, reading_list())
+        .await
+        .unwrap();
+    db.set_reading_list("other".into(), None, both)
+        .await
+        .unwrap();
+    assert_eq!(ids().await, ("New".into(), "b a".into()));
+    db.add_own_items(None, repo_target(), vec![extra("mine")])
+        .await
+        .unwrap();
     db.replace_reading_list("other".into(), None, with(&["c"]))
         .await
         .unwrap();

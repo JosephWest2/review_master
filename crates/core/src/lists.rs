@@ -304,6 +304,7 @@ impl Store {
         let author = call.author();
         let (list, retained, moved) = blocking(move || {
             let origin = origin(kind.as_ref(), &list.scope, None, &list.items)?;
+            let sent: BTreeSet<_> = list.items.iter().map(|i| i.id.clone()).collect();
             // Agents read the lines as they are now, and send those back.
             let stored = previous.clone();
             kind.follow(&list.scope, None, &mut previous)?;
@@ -337,9 +338,16 @@ impl Store {
             let (retained, dropped): (Vec<_>, Vec<_>) = previous
                 .into_iter()
                 .partition(|i| targets.get(&i.id).copied() == Some(&i.target));
+            // One that was sent can have become part of the reader's entry for its place.
+            let joined = |i: &Item| {
+                sent.contains(&i.id)
+                    && !targets.contains_key(&i.id)
+                    && keep.iter().any(|own| own.target == i.target)
+            };
             let others = dropped.iter().filter(|i| {
                 !matches!(i.added_by, Some(Author::Human { .. }))
                     && i.added_by.as_ref() != Some(&author)
+                    && !joined(i)
             });
             let count = others.count();
             if !replace && count > 0 {
