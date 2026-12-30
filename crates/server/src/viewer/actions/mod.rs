@@ -249,8 +249,11 @@ impl Api {
         let windows = &self.viewer.actions;
         // Serialize producers so successive picker/filter patches compose
         // even before a renderer has acknowledged the first one.
+        // What an agent shows goes to the app. Context can also be about a browser that the
+        // person reads in.
+        let browsers = action == Action::Context || self.settings().in_browser();
         let (_write, existing) = windows
-            .reserve(&repo, review_id, v["view"].as_str())
+            .reserve(&repo, review_id, v["view"].as_str(), browsers)
             .await?;
         let opening = existing.is_none();
         let mut window = if let Some(w) = existing {

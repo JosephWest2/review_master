@@ -2,6 +2,8 @@
 mod actions;
 #[path = "amend.rs"]
 mod amend;
+#[path = "app.rs"]
+mod app;
 #[path = "inbox.rs"]
 mod inbox;
 #[path = "mode.rs"]
@@ -114,10 +116,14 @@ impl Home {
         self.owner_status(action, args, 200)
     }
     fn owner_status(&self, action: &str, args: Value, status: u16) -> Value {
+        self.page(action, args, status, "X-Rvw-Window: 1\r\n")
+    }
+    /// What a page sends. The window adds a header to it, and a browser does not.
+    fn page(&self, action: &str, args: Value, status: u16, header: &str) -> Value {
         let result = self.post(
             &format!("owner/{action}"),
             &format!(
-                "Origin: http://{}\r\nX-Rvw-Browser: {}\r\n",
+                "Origin: http://{}\r\n{header}X-Rvw-Browser: {}\r\n",
                 self.connect().1,
                 self.pair()
             ),
@@ -2135,6 +2141,25 @@ fn installation_preserves_existing_config_and_pairs_once_per_ticket() {
         data.replace(&format!("\"review_master\":{inserted},"), ""),
         json_text
     );
+    // Codex passes nothing else on, and the app that the server starts needs a display.
+    let codex_entry = &doc["mcp_servers"]["review_master"];
+    if cfg!(target_os = "macos") {
+        assert!(codex_entry.get("env_vars").is_none());
+    } else {
+        let names = codex_entry["env_vars"].as_array().unwrap();
+        let names = names.iter().map(|name| name.as_str().unwrap());
+        let names = names.collect::<Vec<_>>();
+        for name in [
+            "DISPLAY",
+            "WAYLAND_DISPLAY",
+            "XAUTHORITY",
+            "XDG_RUNTIME_DIR",
+        ] {
+            assert!(names.contains(&name), "{names:?}");
+        }
+        assert!(!after.contains(":1"), "{after}");
+    }
+    assert!(inserted.get("env_vars").is_none());
     let before = [&toml, &settings].map(|p| p.metadata().unwrap().ino());
     assert_eq!(run(&["install"]).matches("Unchanged").count(), 2);
     assert_eq!(
@@ -2147,7 +2172,8 @@ fn installation_preserves_existing_config_and_pairs_once_per_ticket() {
     );
     assert_eq!(codex.read_dir().unwrap().count(), 2);
     assert_eq!(gemini.read_dir().unwrap().count(), 1);
-    let message = run(&["open", "rv_a"]);
+    assert!(!root.join("url").exists());
+    let message = run(&["open", "--browser", "rv_a"]);
     run(&["uninstall"]);
     assert_eq!(fs::read_to_string(&toml).unwrap(), original);
     assert_eq!(fs::read_to_string(&settings).unwrap(), json_text);
@@ -2881,18 +2907,16 @@ fn installation_plans_all_clients_and_repairs_and_removes_its_own_entries() {
 fn missing_and_failing_openers_leave_manual_instructions() {
     let home = Home::new();
     let root = home.root.path();
-    fs::create_dir(root.join(".codex")).unwrap();
-    fs::create_dir(root.join(".gemini")).unwrap();
     let opener = if cfg!(target_os = "macos") {
         "open"
     } else {
         "xdg-open"
     };
-    for (command, reason) in [("install", "No such file"), ("open", "status")] {
+    for reason in ["No such file", "status"] {
         let output = home
             .command()
             .env("PATH", root)
-            .arg(command)
+            .args(["open", "--browser"])
             .output()
             .unwrap();
         assert_eq!(output.status.code(), Some(2));
@@ -2900,11 +2924,6 @@ fn missing_and_failing_openers_leave_manual_instructions() {
         let out = String::from_utf8_lossy(&output.stdout);
         assert!(err.contains(opener) && err.contains(reason), "{err}");
         assert!(out.contains("pair-") && out.contains(".html") && !out.contains("rvwt_"));
-        if command == "install" {
-            assert!(err.contains("rvw open") && out.contains("Added"));
-            assert!(root.join(".codex/config.toml").exists());
-            assert!(!root.join(".gemini/settings.json").exists());
-        }
         fs::write(root.join(opener), "#!/bin/sh\nexit 17\n").unwrap();
         fs::set_permissions(root.join(opener), fs::Permissions::from_mode(0o700)).unwrap();
     }

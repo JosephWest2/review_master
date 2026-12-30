@@ -60,7 +60,8 @@ A feature that cannot work without setup is justified on this page, and its setu
 - Every action is reachable from the command palette, whatever happens to its key. In a browser
   tab some keys belong to the browser, and not every browser lets a page take them.
 - The client depends on nothing from the desktop shell, so everything also works in a paired
-  browser. The browser is the fallback when the shell is missing or broken
+  browser. A browser opens only when a person asks for one. Without the shell nothing opens, and
+  whoever asked is told so
   ([D1](decisions/platform.md#d1-application-shell)).
 - Whatever a person can set about what the window shows, an agent can set too, because agents
   drive the window as a first-class interface

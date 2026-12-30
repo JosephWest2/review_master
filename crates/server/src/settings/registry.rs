@@ -616,6 +616,14 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
     );
     for (key, default, description, scope, repo, placement) in [
         (
+            "browser.open",
+            false,
+            "Open pages in your browser instead of the desktop app, also those that agents show.",
+            "global",
+            false,
+            Named("Use a browser instead of the app"),
+        ),
+        (
             "review.hold_comments",
             s.hold_comments,
             "Hold comments until the reader responds.",
