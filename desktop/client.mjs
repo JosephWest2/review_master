@@ -3610,32 +3610,42 @@ export async function filesPanel(page, repo, agent) {
     });
   const inside = () => picture(left, Math.floor(box.width) - 1);
   const name = page.locator(".itemLink > .cut").first();
-  const drawn = await inside();
-  await name.evaluate((el) => {
-    el.style.visibility = "hidden";
-  });
-  assert.ok(drawn.equals(await inside()), "the name shows through the count");
-  // The rounding of each layer can add up to a step or two.
-  const [beside, under] = await page.evaluate(
-    async (pictures) => {
-      const canvas = new OffscreenCanvas(1, 1).getContext("2d");
-      const colours = [];
-      for (const picture of pictures) {
-        const bytes = Uint8Array.from(atob(picture), (c) => c.charCodeAt(0));
-        canvas.drawImage(await createImageBitmap(new Blob([bytes])), 0, 0);
-        colours.push([...canvas.getImageData(0, 0, 1, 1).data]);
-      }
-      return colours;
-    },
-    [await picture(left - 3, 1), await picture(left + 1, 1)].map((p) => p.toString("base64")),
-  );
+  const visibility = (value) =>
+    name.evaluate((el, value) => {
+      el.style.visibility = value;
+    }, value);
+  // The whole row lights up with the pointer on its box, and the count with it.
+  const grounds = [];
+  for (const at of [tree, page.locator(".item input").first()]) {
+    await at.hover();
+    const drawn = await inside();
+    await visibility("hidden");
+    assert.ok(drawn.equals(await inside()), "the name shows through the count");
+    // The rounding of each layer can add up to a step or two.
+    const [beside, under] = await page.evaluate(
+      async (pictures) => {
+        const canvas = new OffscreenCanvas(1, 1).getContext("2d");
+        const colours = [];
+        for (const picture of pictures) {
+          const bytes = Uint8Array.from(atob(picture), (c) => c.charCodeAt(0));
+          canvas.drawImage(await createImageBitmap(new Blob([bytes])), 0, 0);
+          colours.push([...canvas.getImageData(0, 0, 1, 1).data]);
+        }
+        return colours;
+      },
+      [await picture(left - 3, 1), await picture(left + 1, 1)].map((p) => p.toString("base64")),
+    );
+    assert.ok(
+      beside.every((v, i) => Math.abs(v - under[i]) <= 3),
+      `the count on ${under} in a row of ${beside}`,
+    );
+    grounds.push(beside);
+    await visibility("");
+  }
   assert.ok(
-    beside.every((v, i) => Math.abs(v - under[i]) <= 3),
-    `the count on ${under} in a row of ${beside}`,
+    grounds[0].some((v, i) => Math.abs(v - grounds[1][i]) > 8),
+    `the row is ${grounds[1]} with the pointer on its box, and ${grounds[0]} without`,
   );
-  await name.evaluate((el) => {
-    el.style.visibility = "";
-  });
   await over.evaluate((style) => {
     style.cssText = "";
   });

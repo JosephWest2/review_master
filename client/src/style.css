@@ -239,8 +239,7 @@ button {
    row is for. The others show on top of that, and leave the row as it is while
    they are pressed. */
 :where(.item, .rangeRow, .entry, .repository) {
-  & > button,
-  & summary {
+  & :is(button, summary) {
     --over: color-mix(in srgb, var(--ink) 12%, transparent);
     --down: color-mix(in srgb, var(--ink) 24%, transparent);
   }
@@ -249,7 +248,7 @@ button {
     --down: transparent;
     color: inherit;
   }
-  &:has(> :is(label, details, button:not(:first-of-type)):active) {
+  &:has(> :not(button:first-of-type):active) {
     --down: var(--over);
   }
 }
