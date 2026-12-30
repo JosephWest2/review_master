@@ -219,7 +219,7 @@ operations! {
         &["repo"], &["key"], &["removed"];
     Context, "get_context", "context", "Describe the last window for repo or review_id, including navigation precision, its snapshot, filters, visible lines, selection and pointer target. not_shown is the last show of your session, if it did not reach the screen, for example because the reader stopped it.",
         &[], &["repo","review_id","view"], &["view","repo","snapshot","at","compare","files"];
-    Show, "show", "show", "Open a repo by path and report navigation precision. Point at something now: one place, or the few that answer a question. Set a comparison or filter files. Give repo or review_id, optionally a specific view. To explain several places in order, use set_reading_list (rvw reading-list set).",
+    Show, "show", "show", "Open a repo by path and report navigation precision. Point at something now: one place, or the few that answer a question. Set a comparison or filter files. Give repo or review_id, optionally a specific view. To show the key files or explain how code works, use set_reading_list (rvw reading-list set).",
         &[], &["repo","review_id","view","agent","title","locations","at","compare","files"], &["view","locations"];
     Annotate, "annotate", "annotate", "Replace a named set of quoted notes or clear it. Give repo or review_id and optionally a view.",
         &["set"], &["repo","review_id","view","agent","notes","clear"], &["view","set","notes"];
