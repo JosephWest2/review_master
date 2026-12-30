@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdirSync, readdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { moveToName, point } from "./navigation.mjs";
+import { frames, moveToName, point } from "./navigation.mjs";
 import { comparison, layout, routesApply, setLayout } from "./responses.mjs";
 
 // What is open or marked stays while other files change, and the page goes on
@@ -1476,9 +1476,17 @@ export async function removedLines(page, { dir, git, agent, config, copied }, ph
   const beside = async () =>
     (await list.boundingBox()).x - (await row("keep30").locator(".source").boundingBox()).x;
   const gap = await beside();
-  for (const layout of ["Unified", "New only"]) {
+  for (const [layout, numbers] of [
+    ["Unified", 2],
+    ["New only", 1],
+  ]) {
     await setLayout(page, layout);
-    await page.waitForTimeout(100);
+    // The new rows are there when they have as many columns of numbers.
+    await page.waitForFunction((numbers) => {
+      const row = document.querySelector(".code:not(.split) .row");
+      return row?.querySelectorAll(".number").length === numbers;
+    }, numbers);
+    await frames(page);
     assert.ok(Math.abs((await beside()) - gap) < 1, `${layout}: not beside its name`);
   }
   await press("Escape");
