@@ -33,8 +33,7 @@
 .annotationBox b {
   color: var(--annotation);
 }
-.agentBanner,
-.narration {
+.agentBanner {
   display: flex;
   align-items: baseline;
   gap: 1rem;
@@ -45,23 +44,18 @@
   overflow: auto;
   overflow-wrap: anywhere;
 }
-.narration {
-  flex: none;
-}
 .agentBanner.bar {
   --bar-row: 2.4rem;
   gap: 1rem;
   padding: 0 0 0 1rem;
 }
-.agentBanner span,
-.narration b {
+.agentBanner span {
   color: var(--blue);
 }
 .agentBanner button {
   margin-left: auto;
 }
 .agentBanner .markdown,
-.narration .markdown,
 .locations .markdown {
   margin: 0;
   padding: 0;

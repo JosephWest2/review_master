@@ -3304,6 +3304,7 @@ Count all three.`,
   run(rvw, [
     "reading-list",
     "set",
+    "--quiet",
     "--repo",
     repo,
     "--title",

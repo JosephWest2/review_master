@@ -2017,7 +2017,9 @@ export function App() {
         (lost && { path: route.target?.path ?? "" }) ||
         (route.item && !route.target?.checked && moved) ||
         route.target ||
-        (!route.review_id ? exploration?.target : undefined);
+        (!route.review_id && !(route.item && target)
+          ? exploration?.target
+          : undefined);
       const next: Place =
         keepFile ??
         (initial
@@ -2718,7 +2720,7 @@ export function App() {
     explorer,
     locations,
     search.stop,
-    async ({ snapshot: shot, seq, compare, opening }, target) => {
+    async ({ snapshot: shot, seq, compare, opening, item }, target) => {
       const running = loading?.key;
       // Keys come after the comparison that the window opened with, and after
       // a show that is sent again.
@@ -2728,6 +2730,10 @@ export function App() {
         interrupted?.seq !== seq
       )
         drop();
+      if (item) {
+        await load({ ...shot, item, itemJump: true }, { show: seq });
+        return selectedId() === item;
+      }
       if (target) {
         setChanges(false);
         await load({ ...shot, target }, { show: seq });
@@ -2735,6 +2741,7 @@ export function App() {
         keepComparison(compared() ? snapshot() : undefined);
         await changeSnapshot(shot, { show: seq });
       }
+      return true;
     },
     fail,
     focusReader,

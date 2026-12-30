@@ -103,6 +103,12 @@ pub const SESSION: &str = "Wait for the reader's answer while the review is bloc
 /// Opening a repository is when an agent can make its navigation exact.
 pub const INDEXING: &str = "Opening a project says what state its index is in and what to do about it. rvw index build (build_index) fetches the indexer and runs the project's build scripts in the background.";
 
+/// Goes with GUIDANCE and SESSION, so that whichever text an agent reads says it.
+pub const EXPLAINING: &str = "To show key files or explain how code works, write a reading list: set_reading_list (rvw reading-list set).";
+
+/// The answer to a call that still asks for a tour.
+pub const TOUR: &str = "A tour is a reading list now. Write one with set_reading_list (rvw reading-list set), with a note for each place.";
+
 pub fn rubric() -> Value {
     json!({"guidance":"Choose the places and reading order that help the reader understand the work. The reader has not seen the task or your discussion, and decides from what you write. Why the change is needed goes in `why`, from the request, the full commit messages or an issue. A reason that none of them states is a guess, so call it one wherever you write it. A note says what happened before, what happens now and what could go wrong, as in: \"An interrupted upload used to start again from zero, so a large file never finished on a weak connection. The client now asks how much the server has and continues there. If the file was edited in between, the two halves would not belong together, so it compares checksums first. A server without checksums still starts over.\" A hard place can take several paragraphs. Give each item the line ranges its note explains. Without a comparison, explain what the place does and why it matters. A folded note shows only its first line, so begin with the point. suggested_note_words is a typical length for a place that needs explaining, not a limit."})
 }
@@ -203,18 +209,18 @@ operations! {
         &["review_id","revision"], &["option","note","close","repo","key"], &["review"];
     List, "list_reviews", "list", "Find reviews and available discussions in repo. Use all_repositories instead for summaries across projects.",
         &[], &["repo","all_repositories","open_threads","status"], &["reviews","threads"];
-    Add, "add_items", "add-items", "Append reading suggestions. Give either review_id and revision together, or repo alone.",
-        &["items"], &["review_id","revision","repo","key"], &["items"];
-    SetList, "set_reading_list", "reading-list set", "Write the repository's reading list while preserving the reader's additions.",
-        &["repo","title","items"], &["key"], &["repo","title","items"];
+    Add, "add_items", "add-items", "Add entries to a review's reading list, or to the repository's. Give either review_id and revision together, or repo alone. A repository's list then opens in the person's window at the first new entry.",
+        &["items"], &["review_id","revision","repo","quiet","key"], &["items"];
+    SetList, "set_reading_list", "reading-list set", "Show and explain code in reading order: the key files of a project, a module, how something works. Each entry is a place with a note that explains it. The list opens in the person's window at its first entry and stays, with what they have read. It replaces your earlier list there, and keeps what the person added. For a change to be read or reviewed use submit_review (rvw submit), which has its own list.",
+        &["repo","title","items"], &["replace","quiet","key"], &["repo","title","items"];
     GetList, "get_reading_list", "reading-list get", "Read the repository's current reading list and authors. An item with several ranges has progress: what the reader has ticked.",
         &["repo"], &[], &["repo","title","items"];
     RemoveList, "remove_reading_list", "reading-list remove", "Remove a repository list containing only agent additions.",
         &["repo"], &["key"], &["removed"];
     Context, "get_context", "context", "Describe the last window for repo or review_id, including navigation precision, its snapshot, filters, visible lines, selection and pointer target. not_shown is the last show of your session, if it did not reach the screen, for example because the reader stopped it.",
         &[], &["repo","review_id","view"], &["view","repo","snapshot","at","compare","files"];
-    Show, "show", "show", "Open a repo by path and report navigation precision. Show quoted locations or a tour, set a comparison or filter files for a repo or review_id, optionally in a specific view.",
-        &[], &["repo","review_id","view","agent","title","tour","locations","at","compare","files"], &["view","locations"];
+    Show, "show", "show", "Open a repo by path and report navigation precision. Point at something now: one place, or the few that answer a question. Set a comparison or filter files. Give repo or review_id, optionally a specific view. To explain several places in order, use set_reading_list (rvw reading-list set).",
+        &[], &["repo","review_id","view","agent","title","locations","at","compare","files"], &["view","locations"];
     Annotate, "annotate", "annotate", "Replace a named set of quoted notes or clear it. Give repo or review_id and optionally a view.",
         &["set"], &["repo","review_id","view","agent","notes","clear"], &["view","set","notes"];
     Gate, "gate", "gate", "Check that this exact tree has the requested answer on the specified latest review revision and no pending blocking review.",
@@ -241,6 +247,12 @@ fn field(name: &str) -> Value {
         }
         "wait" => {
             json!({"type":["boolean","integer"],"minimum":0,"description":"Hold until no build is running, for this many seconds, or 60 when true. 60 is the most."})
+        }
+        "replace" => {
+            json!({"type":"boolean","description":"Drop the entries of other agents that are not in items. Without it the call is refused when there are any."})
+        }
+        "quiet" => {
+            json!({"type":"boolean","description":"Save the repository's list without putting it on screen."})
         }
         "environment" => {
             json!({"type":"object","additionalProperties":{"type":"string"},"description":"Variables from your shell for the indexer, such as PATH, RUSTUP_HOME, CARGO_HOME and JAVA_HOME. The rvw command and MCP server send these themselves."})
@@ -468,7 +480,6 @@ impl Operation {
                 schema["properties"]["at"] =
                     json!({"type":"string","description":"Branch, tag, commit or working-tree."});
                 schema["properties"]["compare"] = json!({"type":["string","integer"],"description":"As at, or none, review base or earlier revision number."});
-                schema["properties"]["tour"] = json!({"type":"boolean"});
                 let paths = json!({"type":["string","array","null"],"items":{"type":"string"},"description":"A regular expression, or a list of file patterns such as [\"*.yaml\", \"docs/\"]."});
                 schema["properties"]["files"] = json!({"type":["object","null"],"description":"Omit to keep, null to clear, including individual filters.","additionalProperties":false,"properties":{
                     "include":paths,"exclude":paths,"contains":{"type":["string","null"]},"lacks":{"type":["string","null"]},"changed":{"type":["boolean","null"]}
@@ -484,9 +495,7 @@ impl Operation {
                     "quote":{"type":"string","description":"Unique text starting on the first line. It finds a place whose lines moved, and a note needs it. Without it a location opens by its lines."}
                 }});
                 let name = if self.action == Action::Show {
-                    for key in ["reason", "narration"] {
-                        item["properties"][key] = field(key);
-                    }
+                    item["properties"]["reason"] = field("reason");
                     "locations"
                 } else {
                     item["required"].as_array_mut().unwrap().push(json!("body"));
@@ -519,6 +528,13 @@ impl Operation {
             Action::Amend => &["repository", "why", "notes_why"],
             Action::Revise => &["repository"],
             Action::Wait => &["retry_after_ms"],
+            Action::SetList | Action::Add => &[
+                "view",
+                "opening",
+                "offered",
+                "not_shown",
+                "standing_instructions",
+            ],
             Action::Context | Action::Show | Action::Annotate => &[
                 "repo",
                 "opening",
@@ -583,9 +599,15 @@ impl Operation {
         }
         if self.viewer() {
             schema["properties"]["navigation"] = json!({"type":"array","items":{"type":"object"}});
+        }
+        if self.sometimes().contains(&"offered") {
             schema["properties"]["offered"]["description"] = json!(
-                "The person is typing in the window, so this is not on screen yet. A notice there offers it. With opening, the view ends if the notice goes and nobody opened it. Otherwise get_context says in not_shown whether it still waits."
+                "The person is typing in the window, or has a review open and this is a repository's reading list, so this is not on screen yet. A notice there offers it. With opening, the view ends if the notice goes and nobody opened it. Otherwise get_context says in not_shown whether it still waits."
             );
+        }
+        if matches!(self.action, Action::SetList | Action::Add) {
+            schema["properties"]["not_shown"]["description"] =
+                json!("The list is saved, and this is why it is not on screen.");
         }
         if self.action == Action::AttachIndex {
             schema["properties"]["skipped_files"] =

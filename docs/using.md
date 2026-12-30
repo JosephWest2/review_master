@@ -115,11 +115,13 @@ setting does stands beside it in Settings. What is decided but not built is in [
 
 ## Agents in your window
 
-- An agent you talk to elsewhere can show you files, lists of places and tours, set the pickers and
-  filters, and leave notes on code (`n` hides them).
+- An agent you talk to elsewhere can show you files and lists of places, set the pickers and filters, and
+  leave notes on code (`n` hides them).
 - It sees what you look at, so "explain this" means the code under your pointer.
-- Ask one for a reading list to explore a code base, such as "show me how sessions expire".
-- While you write or type, what an agent shows waits in a notice with **Show**.
+- Ask "show me the key files" or "how do sessions expire", and it writes a reading list for the repository
+  with a note for each place. The list opens at its first entry, and what you added to it stays.
+- While you write or type, what an agent shows waits in a notice with **Show**. So does a repository's
+  list while a review is open.
 
 ## Settings
 

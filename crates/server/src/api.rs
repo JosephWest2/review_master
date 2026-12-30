@@ -405,7 +405,7 @@ async fn agent(
     } else {
         None
     };
-    let project = op.viewer() && input.get("repo").is_some() && input.get("review_id").is_none();
+    let project = input.get("repo").is_some() && input.get("review_id").is_none();
     let caller = next::Caller {
         session: session.as_ref().map_or("", |s| s.name()).to_owned(),
         command_line: cli.is_some(),
