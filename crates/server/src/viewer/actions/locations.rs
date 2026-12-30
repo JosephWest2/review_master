@@ -22,11 +22,13 @@ pub(super) struct Place {
     body: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     reason: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    narration: Option<String>,
 }
 
-pub(super) fn places(input: &Value, notes: bool, tour: bool) -> Result<Vec<Place>> {
+pub(super) fn places(input: &Value, notes: bool) -> Result<Vec<Place>> {
+    let narrated = |p: &Value| p.get("narration").is_some();
+    if !notes && input.as_array().is_some_and(|all| all.iter().any(narrated)) {
+        return Err(invalid(crate::operations::TOUR));
+    }
     let places: Vec<Place> = decode(input.clone())?;
     if !(1..=256).contains(&places.len()) {
         return Err(invalid("Give 1 to 256 locations"));
@@ -35,18 +37,11 @@ pub(super) fn places(input: &Value, notes: bool, tour: bool) -> Result<Vec<Place
         if p.path.is_empty() {
             return Err(invalid("Give a file path"));
         }
-        if notes
-            && (p.body.as_ref().is_none_or(|s| s.trim().is_empty())
-                || p.narration.is_some()
-                || p.reason.is_some())
-        {
+        if notes && (p.body.as_ref().is_none_or(|s| s.trim().is_empty()) || p.reason.is_some()) {
             return Err(invalid("Give each note a body"));
         }
         if !notes && p.body.is_some() {
-            return Err(invalid("Use reason or narration for a location"));
-        }
-        if tour && p.narration.as_ref().is_none_or(|s| s.trim().is_empty()) {
-            return Err(invalid("Give each tour stop narration"));
+            return Err(invalid("Use reason for a location"));
         }
     }
     Ok(places)

@@ -15,7 +15,7 @@ way [D10](decisions/assistant.md#d10-assistant-runtime) decides. Only its settin
   picks what matters and says why. So answers are fast, cheap and as current as the viewer.
 - It works on a repository nobody prepared, and can read while the index fills. Each message
   carries the view: review, open file, visible range, selection and target.
-- Answers act on the view (open, highlight, location list, tour) as each call arrives, before the
+- Answers act on the view (open, highlight, location list, reading list) as each call arrives, before the
   text ends. Every reference to code is a checked location link.
 - **Read tools:** list files, list changes, read lines, outline, diff, search, definition,
   references, related files and threads. They change nothing. They are on for the assistant and
@@ -76,7 +76,7 @@ existing does not show isolation.
 - Test questions with known answers on a real review measure, per model, correct locations and
   time to the first visible action. Tool call to list on screen is a [budget](budgets.md).
 - The owner can ask where something is handled, typed or spoken, and click through checked
-  locations faster than searching by hand; on an unseen repository, a tour and a few questions
+  locations faster than searching by hand; on an unseen repository, a reading list and a few questions
   give a working picture faster than reading it in an editor.
 
 ## Voice
