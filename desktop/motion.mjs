@@ -228,16 +228,6 @@ async function controls(page, settled) {
   await page.getByLabel("Include", { exact: true }).waitFor();
   await check("The reader", 30, ".item", ".rangeRow");
   await readable();
-  // In a dark scheme with a light panel, small text gets darker under the pointer.
-  const light = ["viewer.colors.panel", "viewer.colors.text_muted"];
-  await changeAndRead(page, { [light[0]]: "#f0f0f0", [light[1]]: "#5a5a5a" });
-  await page.locator(".item input").first().check();
-  const numbers = (await faint(page, cdp, settled, [[], ["hover"]])).filter((text) =>
-    /^hover [12] \d/.test(text),
-  );
-  assert.deepEqual(numbers, []);
-  await page.locator(".item input").first().uncheck();
-  await changeAndRead(page, { [light[0]]: "Scheme", [light[1]]: "Scheme" });
   // Its notice would go by itself while the controls are looked at.
   const notice = page.locator(".messages > div").filter({ hasText: "Color scheme" });
   await notice.getByLabel("Dismiss").click();

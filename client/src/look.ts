@@ -54,7 +54,7 @@ const [styled, setStyled] = createSignal(0);
 const restyle = () => setStyled((n) => n + 1);
 const dark = matchMedia("(prefers-color-scheme: dark)");
 dark.addEventListener("change", () => {
-  if (!look || (!look.light && !ownRules())) return restyle();
+  if (!look?.light) return restyle();
   holdMotion();
   applyLook(look, true);
   document.dispatchEvent(new Event("rvw-theme"));
@@ -99,60 +99,6 @@ const written = /^(#[0-9a-f]{8}|transparent|var\(--(green|red|blue|amber)\))$/;
 let shownLook = "";
 let look: Look | undefined;
 
-const litNames = ["ink", "muted", "blue", "green", "red", "amber"];
-// Moves each colour of a text away from the ground of a row that is current and under
-// the pointer, by as little as a contrast of 4.5 takes, and so keeps what it means.
-// A row that is only under the pointer has a ground nearer to the panel. Where that
-// is dark and the other light, or the other way round, no one colour suits both.
-function litText(page: CSSStyleDeclaration) {
-  const clear = litNames.map((name) => [`--lit-${name}`, ""]);
-  const pen = new OffscreenCanvas(1, 1).getContext("2d", {
-    willReadFrequently: true,
-  });
-  if (!pen) return clear;
-  // The luminance of these colours, over each other and with this much of the last.
-  function luminance(colors: string[], share = 1) {
-    if (!pen) return 0;
-    for (const [i, color] of ["Canvas", "--paper", ...colors].entries()) {
-      pen.globalAlpha = i > colors.length ? share : 1;
-      pen.fillStyle = color.startsWith("--")
-        ? page.getPropertyValue(color)
-        : color;
-      pen.fillRect(0, 0, 1, 1);
-    }
-    const [r, g, b] = [...pen.getImageData(0, 0, 1, 1).data].map((v) =>
-      v <= 10 ? v / 3294.6 : ((v / 255 + 0.055) / 1.055) ** 2.4,
-    );
-    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
-  }
-  // Black reads better than white on anything lighter than this.
-  const isLight = (ground: number) => ground > 0.18;
-  const row = (ink: string, share: number) =>
-    luminance(["--panel", "--highlight", ink], share);
-  const light = isLight(row("--ink", 0.12));
-  if (light !== isLight(luminance(["--panel", "--ink"], 0.1))) return clear;
-  function away(name: string, ground: number) {
-    let color = page.getPropertyValue(`--${name}`);
-    const own = color;
-    for (let share = 2; share <= 100; share += 2) {
-      const text = luminance([color]);
-      const [low, high] = [ground, text].sort((a, b) => a - b);
-      if (high + 0.05 >= 4.6 * (low + 0.05)) break;
-      color = `color-mix(in srgb, ${light ? "black" : "white"} ${share}%, ${own})`;
-    }
-    return color;
-  }
-  // The ground is mixed with the text's own colour. In a dark scheme a pressed row is
-  // so light that it would leave no colour.
-  const ground = (ink: string) => row(ink, light ? 0.24 : 0.12);
-  let ink = "--ink";
-  for (let i = 0; i < 3; i++) ink = away("ink", ground(ink));
-  return litNames.map((name) => [
-    `--lit-${name}`,
-    name === "ink" ? ink : away(name, ground(ink)),
-  ]);
-}
-
 export function applyLook(chosen: Look, restyled = false) {
   const root = document.documentElement;
   const next = JSON.stringify(chosen);
@@ -184,9 +130,6 @@ export function applyLook(chosen: Look, restyled = false) {
   );
   settingsStyle.colorScheme =
     r === undefined ? "" : r * 2 + g * 5 + b > 1020 ? "light" : "dark";
-  const page = getComputedStyle(root);
-  for (const [name, color] of litText(page))
-    settingsStyle.setProperty(name, color);
   // The desktop window fills with this colour while it is being resized.
   let meta = document.querySelector<HTMLMetaElement>("meta[name=theme-color]");
   if (!meta) {
@@ -194,7 +137,7 @@ export function applyLook(chosen: Look, restyled = false) {
     meta.name = "theme-color";
     document.head.append(meta);
   }
-  meta.content = page.backgroundColor;
+  meta.content = getComputedStyle(root).backgroundColor;
   restyle();
   document.dispatchEvent(new Event("rvw-look"));
   try {

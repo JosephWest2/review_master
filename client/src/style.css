@@ -172,14 +172,32 @@ select {
   --mark-amber: var(--amber);
 
   /* The text of a control under the pointer or pressed, and the second line of a
-     current or chosen row. look.ts moves these as far from the ground there as it
-     takes to read them. */
-  --lit-ink: var(--ink);
-  --lit-muted: var(--muted);
-  --lit-blue: var(--blue);
-  --lit-green: var(--green);
-  --lit-red: var(--red);
-  --lit-amber: var(--amber);
+     current or chosen row. It keeps its colour and gets only as light or as dark as
+     it takes to read it there, by the numbers of the scheme in themes.css. */
+  --lit-ink: oklch(
+    from var(--ink) clamp(var(--lit-least), l, var(--lit-most)) c h /
+    alpha
+  );
+  --lit-muted: oklch(
+    from var(--muted) clamp(var(--lit-least), l, var(--lit-most)) c h /
+    alpha
+  );
+  --lit-blue: oklch(
+    from var(--blue) clamp(var(--lit-least), l, var(--lit-most)) c h /
+    alpha
+  );
+  --lit-green: oklch(
+    from var(--green) clamp(var(--lit-least), l, var(--lit-most)) c h /
+    alpha
+  );
+  --lit-red: oklch(
+    from var(--red) clamp(var(--lit-least), l, var(--lit-most)) c h /
+    alpha
+  );
+  --lit-amber: oklch(
+    from var(--amber) clamp(var(--lit-least), l, var(--lit-most)) c h /
+    alpha
+  );
 }
 :where(
   dialog,

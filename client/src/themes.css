@@ -22,7 +22,9 @@
 /* One Dark is also the first paint before the saved settings arrive.
    --stock-added, -deleted and -current fill those lines. Every syntax colour of
    the scheme is readable on them. style.css uses them only while the other
-   --stock-* colours are not replaced with a person's own. */
+   --stock-* colours are not replaced with a person's own.
+   --lit-least and --lit-most are how light and how dark a text is that reads at 4.5:1
+   on a row that is current and under the pointer, in a light scheme also pressed. */
 :root {
   color-scheme: dark;
   --stock-paper: #282c34;
@@ -47,6 +49,8 @@
   --stock-added: #172c22;
   --stock-deleted: #3b1e28;
   --stock-current: #08265299;
+  --lit-least: 0.882;
+  --lit-most: 1;
 }
 
 :root[data-theme="GitHub Dark"] {
@@ -73,6 +77,7 @@
   --stock-added: #0f2a1c;
   --stock-deleted: #34171c;
   --stock-current: #0b2f5e99;
+  --lit-least: 0.72;
 }
 
 :root[data-theme="Dracula"] {
@@ -99,6 +104,7 @@
   --stock-added: #1a3a2b;
   --stock-deleted: #452231;
   --stock-current: #0d3358a0;
+  --lit-least: 0.965;
 }
 
 :root[data-theme="Nord"] {
@@ -125,6 +131,7 @@
   --stock-added: #1b3729;
   --stock-deleted: #46262f;
   --stock-current: #0c2f58a0;
+  --lit-least: 0.895;
 }
 
 :root[data-theme="GitHub Light"] {
@@ -152,6 +159,8 @@
   --stock-added: #dafbe1;
   --stock-deleted: #ffebe9;
   --stock-current: #ddf0ffa0;
+  --lit-least: 0;
+  --lit-most: 0.385;
 }
 
 :root[data-theme="Solarized Light"] {
@@ -179,6 +188,8 @@
   --stock-added: #e9f9d0;
   --stock-deleted: #fff0e6;
   --stock-current: #e3f6ffb0;
+  --lit-least: 0;
+  --lit-most: 0.38;
 }
 
 :root {
