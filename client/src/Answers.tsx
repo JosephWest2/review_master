@@ -19,7 +19,7 @@ import {
   request,
   type View,
 } from "./api";
-import { is, silent, types, writable } from "./commands";
+import { is, pressed, silent, types, writable } from "./commands";
 import { storage } from "./comments/Feedback";
 import { Icon } from "./Icon";
 import { Markdown } from "./Markdown";
@@ -173,12 +173,17 @@ export function Respond(props: {
     note.setRangeText(text, note.value.length, note.value.length, "end");
   }
   function key(e: KeyboardEvent) {
-    if (is(e, "post")) {
+    const { target } = e;
+    // On the answers these press one, whatever else they are for.
+    const presses =
+      target instanceof Element &&
+      list.contains(target) &&
+      ["Enter", "Space"].includes(pressed(e));
+    if (is(e, "post") && !presses) {
       e.preventDefault();
       if (!e.repeat) submit.click();
       return;
     }
-    const { target } = e;
     if (e.repeat) {
       if (!writing && (types(e) || e.key === "Enter")) {
         e.preventDefault();
@@ -192,12 +197,9 @@ export function Respond(props: {
     const typed = !text && types(e);
     writing = text;
     const { text: begun = "", number } = start ?? {};
-    // A number, and at once a digit, is the start of a text such as "11 files".
-    // Later it is about the answers again. A space or a mark is never about them.
-    const digit = /^\d$/.test(e.key);
-    const goesOn =
-      number && !/^\p{L}$/u.test(e.key) && (!digit || now - number.at < 1000);
-    if (typed && goesOn) {
+    // Within a second, a number and anything but a letter are the start of a text,
+    // such as "11 files" or "1. Rename". Later the answer stays.
+    if (typed && number && now - number.at < 1000 && !/^\p{L}$/u.test(e.key)) {
       choose(number.before);
       e.stopImmediatePropagation();
       return write(begun);
@@ -240,13 +242,21 @@ export function Respond(props: {
     }
     write(number ? "" : begun);
   }
+  // Outside the comment nothing else takes it.
+  function paste(e: ClipboardEvent) {
+    const text = e.clipboardData?.getData("text/plain");
+    if (!text || (e.target instanceof Element && writable(e.target))) return;
+    e.preventDefault();
+    write(text);
+    store(noteKey(id), note.value);
+  }
   onMount(() => {
     document.addEventListener("keydown", key);
-    document.addEventListener("pointerdown", forget);
+    document.addEventListener("paste", paste);
   });
   onCleanup(() => {
     document.removeEventListener("keydown", key);
-    document.removeEventListener("pointerdown", forget);
+    document.removeEventListener("paste", paste);
   });
   async function send(e: SubmitEvent) {
     e.preventDefault();
@@ -317,9 +327,11 @@ export function Respond(props: {
                 class="option"
                 aria-pressed={choice() === option.id}
                 // A double click chooses.
-                onClick={(e) =>
-                  e.detail > 1 ? choose(option.id) : toggle(option)
-                }
+                onClick={(e) => {
+                  forget();
+                  if (e.detail > 1) choose(option.id);
+                  else toggle(option);
+                }}
               >
                 <Show when={answers[index()]}>
                   {(id) => <Keys id={id()} />}

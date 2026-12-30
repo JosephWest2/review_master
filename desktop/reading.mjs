@@ -936,7 +936,7 @@ export async function readReview(page, root, env, rvw) {
   await page.keyboard.press("Home");
   await page.keyboard.type("1 nit");
   await state("Request changes", "1 nit");
-  // After a while the number is about the answers again, and a space never is.
+  // After a while the number is about the answers again.
   await again();
   await page.evaluate(() => {
     const now = performance.now.bind(performance);
@@ -951,8 +951,67 @@ export async function readReview(page, root, env, rvw) {
     await page.evaluate(() => window.wait());
     await state(label, "");
   }
-  await page.keyboard.type(" nit");
-  await state(undefined, "1 nit");
+  // The answer stays then, whatever the comment begins with.
+  for (const text of ["- rename this", "`total` is wrong", " (see below)", "7 are wrong"]) {
+    await again();
+    await page.keyboard.press("2");
+    await page.evaluate(() => window.wait());
+    await page.keyboard.type(text);
+    await state("Request changes", text);
+  }
+  // A click on an answer is no part of a text either.
+  await again();
+  await page.keyboard.press("1");
+  await dialog.locator(".option").nth(1).click();
+  await page.keyboard.type("- rename this");
+  await state("Request changes", "- rename this");
+  // What is pasted after a number goes into the comment.
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.press("ControlOrMeta+x");
+  await again();
+  await page.keyboard.press("1");
+  await page.keyboard.press("ControlOrMeta+v");
+  await state("Approve", "- rename this");
+  await page.keyboard.type("!");
+  await state("Approve", "- rename this!");
+  await again();
+  await page.keyboard.press("ControlOrMeta+v");
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "detached" });
+  await page.keyboard.press("r");
+  await state(undefined, "- rename this");
+  // One that was cleared under the pointer does not look like a chosen one.
+  await again();
+  const looks = (name) =>
+    dialog.getByRole("button", { name }).evaluate((el) => {
+      const { backgroundColor, boxShadow } = getComputedStyle(el);
+      return [backgroundColor, boxShadow];
+    });
+  await approve.click();
+  await approve.click();
+  await state(undefined, "");
+  const cleared = await looks("Approve");
+  await page.keyboard.press("2");
+  const taken = await looks("Request changes");
+  assert.ok(
+    cleared.every((value, i) => value !== taken[i]),
+    `${cleared} and ${taken}`,
+  );
+  // On the answers Enter chooses and goes on, also where it is the key that sends.
+  execFileSync(rvw, ["config", "set", 'shortcuts.post=["Enter"]'], options);
+  await again();
+  const sends = dialog.getByRole("button", { name: "Record response" });
+  await sends.locator("kbd").getByText("Enter", { exact: true }).waitFor();
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Enter");
+  await state("Request changes", "");
+  await page.keyboard.press("Enter");
+  await focused("dialog textarea");
+  await state("Request changes", "");
+  execFileSync(rvw, ["config", "unset", "shortcuts.post"], options);
+  await sends.locator("kbd").getByText("Ctrl-Enter").waitFor();
   // The key that opens the window writes nothing when it is pressed twice,
   // and a held key chooses or goes on once.
   await again();

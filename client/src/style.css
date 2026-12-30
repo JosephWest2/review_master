@@ -2322,12 +2322,19 @@ textarea {
 .option > span {
   min-width: 0;
 }
-.option[aria-pressed="true"] {
-  box-shadow: inset 2px 0 var(--blue);
-}
 .choosing {
   min-width: 0;
   outline: none;
+}
+/* The ground of a chosen answer is never that of one under the pointer. */
+.choosing .option[aria-pressed="false"] {
+  --over: color-mix(in srgb, var(--ink) 7%, transparent);
+  --down: color-mix(in srgb, var(--ink) 14%, transparent);
+}
+.choosing .option[aria-pressed="true"] {
+  box-shadow:
+    inset 0 0 0 1px var(--blue),
+    inset 4px 0 var(--blue);
 }
 /* Choosing an answer changes the text, and moves nothing. */
 .choosing ~ [role="status"] {
