@@ -55,7 +55,8 @@ fn next_page(window: &mut BufReader<UnixStream>) -> String {
 #[test]
 fn commands_at_once_start_one_app_that_gets_every_page() {
     let h = Home::repo();
-    let script = r#"echo "$@" >> "$HOME/started"; /usr/bin/env > "$HOME/env"
+    let script = r#"echo "$@" >> "$HOME/started"
+/usr/bin/env > "$HOME/env.new"; /bin/mv "$HOME/env.new" "$HOME/env"
 while [ -e "$HOME/started" ]; do /bin/sleep 0.05; done"#;
     let rvw = package(&h, script);
     let targets = ["rv_a", "rv_b", "rv_c"];

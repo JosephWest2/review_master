@@ -2780,6 +2780,9 @@ Count all three.`,
   const historyAnswer = reviewed.locator("small").filter({ hasText: "responded" });
   assert.equal(await historyAnswer.textContent(), "responded Request changes");
   await reviewed.getByRole("button").first().click();
+  // It opens at the newest revision, so it has to be there before the next one is sent.
+  // The page behind the launcher shows the same answer.
+  await find(".launcher").waitFor({ state: "detached" });
   await find(".top .response").waitFor();
   unlinkSync(join(repo, "extra"));
   const revision = commit();

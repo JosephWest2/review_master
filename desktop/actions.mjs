@@ -480,12 +480,13 @@ async function report(page, action, ready = () => true) {
   await sent;
 }
 
-function reported(page, text, side) {
+function reported(page, text, side, timeout) {
+  const options = timeout && { timeout };
   return page.waitForResponse((r) => {
     if (!r.url().endsWith("/owner/viewer_state") || !r.ok()) return false;
     const { target } = r.request().postDataJSON().context;
     return target?.text === text && (!side || target.side === side);
-  });
+  }, options);
 }
 
 async function settledTarget(page, code) {
@@ -1007,6 +1008,8 @@ async function viewerVisits(page, root, agent, url, review_id, path) {
   const revision = page.getByLabel("Revision", { exact: true });
   const source = (text) => page.locator(".code .source").filter({ hasText: text }).first();
   await source("submitted version").waitFor();
+  // A setting that comes after the show would be held back with it.
+  await revision.waitFor();
   for (const via of ["revision", "history"]) {
     const result = agent("show", {
       review_id,
@@ -1259,6 +1262,7 @@ export async function viewerComparison(page, root, env, rvw, { agent, path }) {
   await layout(page, "New only").waitFor();
   await end();
   await change(page, "viewer.revisions_in_bar");
+  await page.getByLabel("Revision", { exact: true }).waitFor({ state: "detached" });
   await setLayout(page, "Split");
   // A show loses to a step of the reader that the daemon hears of later.
   await report(
@@ -1827,13 +1831,15 @@ async function inFlightShows(page, agent, mcp, review, path, scenario) {
   // A reload would keep the comparison of the last scenario, and leave nothing to load.
   await page.goto("about:blank");
   await page.goto(review.items[0].url);
-  const initial = reported(page, "label 2");
-  await page
-    .locator(".source")
-    .filter({ hasText: /^label 2$/ })
-    .first()
-    .hover();
-  const { view, context: start } = (await initial).request().postDataJSON();
+  // Opening the review is nearly all of the time to the report, growing with every
+  // slower request. So the line has longer to come, and the report the page timeout after
+  // that. It can come before the hover, when the pointer rests there from the last time.
+  const line = page.locator(".source").filter({ hasText: /^label 2$/ });
+  const [initial] = await Promise.all([
+    reported(page, "label 2", undefined, 15000),
+    line.first().hover({ timeout: 10000 }),
+  ]);
+  const { view, context: start } = initial.request().postDataJSON();
   const handle = { review_id: review.review_id, view };
   const cancel = scenario.startsWith("cancel");
   const unavailable = scenario === "unavailable";
@@ -3586,11 +3592,16 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
   const extra = { repo, items: [{ id: "more", path, lines: [[300, 300]], section: "More" }] };
   assert.equal(agent("add-items", extra).not_shown, undefined);
   await page.locator('[data-item="more"].current').waitFor();
-  // Whoever writes stays there.
+  // Whoever writes stays there. The daemon goes by what the page has told it.
+  const writes = page.waitForResponse((r) => {
+    const told = r.url().endsWith("/owner/viewer_state") && r.ok();
+    return told && r.request().postDataJSON().writing;
+  });
   await page.locator(".source").filter({ hasText: "stable 300" }).hover();
   await page.keyboard.press("c");
   const field = page.locator(".blurb textarea");
   await field.fill("Half");
+  await writes;
   assert.equal(list("set", input).offered, true);
   await wants.waitFor();
   assert.equal(await field.inputValue(), "Half");
