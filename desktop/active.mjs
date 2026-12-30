@@ -112,8 +112,9 @@ export async function closesWhatIsPointedAt(page, review, window) {
     await moveToName(page, "lineTotal(12)", "lineTotal", "head");
     await press("v");
     await pane.locator(".currentRange").first().waitFor();
-    // Waits until the code beside the new pane follows the pointer.
-    const text = await point(page, "salesTax(net);", "salesTax");
+    // Waits until the code beside the new pane follows the pointer. In a low window the
+    // pane is below and hides the lines further down.
+    const text = await point(page, "function salesTax", "salesTax");
     await page.mouse.down();
     await page.mouse.move(text[0] + 60, text[1], { steps: 4 });
     await page.mouse.up();
