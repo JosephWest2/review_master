@@ -38,13 +38,12 @@ export function Menu(props: {
     const at = all.indexOf(document.activeElement as HTMLElement);
     const step = choice(e, "choose_previous", "choose_next");
     if (closes(e)) menu.hidePopover();
-    else if (step)
-      all.at((at + (step === "choose_next" ? 1 : -1)) % all.length)?.focus();
+    else if (step === "choose_next") all[(at + 1) % all.length]?.focus();
+    else if (step) all.at(Math.max(at, 0) - 1)?.focus();
     else if (e.key === "Home") all[0]?.focus();
     else if (e.key === "End") all.at(-1)?.focus();
     else return;
     e.preventDefault();
-    e.stopPropagation();
   }
   return (
     <>
@@ -68,6 +67,8 @@ export function Menu(props: {
         ref={menu}
         popover="auto"
         role="menu"
+        // It keeps the focus, and with it the keys, after a click between the choices.
+        tabindex="-1"
         aria-label={props.label}
         onBeforeToggle={(e) => {
           setOpen(e.newState === "open");

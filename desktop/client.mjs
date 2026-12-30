@@ -51,9 +51,40 @@ async function viewMenu(page) {
   }
   await page.keyboard.press("ArrowDown");
   assert.ok(await focused(choice("Unified")));
+  // A click on a line between the groups leaves the keys to the menu.
+  await menu
+    .locator("> div")
+    .nth(1)
+    .click({ position: { x: 60, y: 0 } });
   await page.keyboard.press("Escape");
   await menu.waitFor({ state: "hidden" });
   assert.ok(await focused(button), "the focus is lost with the menu");
+  // It does not stay open without the focus.
+  for (const leaves of ["Shift+Tab", "Control+f"]) {
+    await button.click();
+    await page.keyboard.press(leaves);
+    await menu.waitFor({ state: "hidden" });
+    assert.equal(await focused(button), false, leaves);
+  }
+  await page.keyboard.press("Escape");
+  await page.locator(".findBar").waitFor({ state: "detached" });
+  // It stays under the button in a window that changes its size.
+  const size = page.viewportSize();
+  const under = () =>
+    page.waitForFunction(() => {
+      const [at, menu] = [".viewButton", ".menu"].map((part) =>
+        document.querySelector(part).getBoundingClientRect(),
+      );
+      return Math.abs(menu.right - at.right) < 1 && Math.abs(menu.top - at.bottom - 4) < 1;
+    });
+  await button.click();
+  await under();
+  const { x } = await button.boundingBox();
+  await page.setViewportSize({ width: size.width - 300, height: size.height });
+  await under();
+  assert.notEqual((await button.boundingBox()).x, x);
+  await page.keyboard.press("Escape");
+  await page.setViewportSize(size);
   for (const closes of [button, page.locator("h1").first()]) {
     await button.click();
     await menu.waitFor();
