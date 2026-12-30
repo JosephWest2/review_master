@@ -4489,11 +4489,8 @@ export function App() {
                         <Note
                           text={current()?.note ?? ""}
                           events={current()?.note_events}
-                          // Under these a card that nobody asked for would show only at the edges.
-                          view={
-                            noteView() ??
-                            (noteRoom() && !summary() && !indexes())
-                          }
+                          // Under Summary a card that nobody asked for would show only at its edges.
+                          view={noteView() ?? (noteRoom() && !summary())}
                           unasked={noteView() === undefined}
                           show={setNoteView}
                           close={closeNote}
