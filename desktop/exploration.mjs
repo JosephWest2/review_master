@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } 
 import { join } from "node:path";
 import { reviewComparison } from "./comparison.mjs";
 import { changeAndRead } from "./installation.mjs";
-import { comparison, routesApply } from "./responses.mjs";
+import { comparison, routesApply, setLayout } from "./responses.mjs";
 import { exampleIndex } from "./scip.mjs";
 
 async function confirmSelection(page, side, expected) {
@@ -690,17 +690,17 @@ export async function exploration(page, root, env, rvw, pair, { agent, path, lis
   assert.ok(top > 0);
   for (const state of ["hidden", "visible"]) {
     await press("d");
-    await button("Unified").waitFor({ state });
+    await page.locator(".viewButton").waitFor({ state });
     await comparison(page).waitFor();
     assert.ok(Math.abs((await position(target)) - top) <= 1);
   }
   // Even an entire viewport of deletions has a place in the head.
   await jump("base", 600);
   await press("d");
-  await button("Unified").waitFor({ state: "hidden" });
+  await page.locator(".viewButton").waitFor({ state: "hidden" });
   await page.locator(".code .row.active").filter({ hasText: "head 101" }).waitFor();
   await press("d");
-  await button("Unified").waitFor();
+  await page.locator(".viewButton").waitFor();
   await comparison(page).waitFor();
   // Both comparisons are enabled, but the old base has 350 extra lines.
   // Its first visible deletion has no corresponding row in the new base.
@@ -719,7 +719,7 @@ export async function exploration(page, root, env, rvw, pair, { agent, path, lis
     await page.locator(".code .source").first().waitFor();
   };
   for (const layout of ["Unified", "Split"]) {
-    await button(layout).click();
+    await setLayout(page, layout);
     const pane = page.locator(layout === "Split" ? ".code.split" : ".code:not(.split)");
     await pane.locator(".source").first().waitFor();
     await page.locator(".code").focus();
@@ -763,7 +763,7 @@ export async function exploration(page, root, env, rvw, pair, { agent, path, lis
       assert.ok(Math.abs((await position(active)) - top) <= 1);
     }
   }
-  await button("Unified").click();
+  await setLayout(page, "Unified");
   await row(path).click();
   await source("new value").waitFor();
   phase("exploration working tree");

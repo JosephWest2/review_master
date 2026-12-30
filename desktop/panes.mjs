@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
+import { setLayout } from "./responses.mjs";
 
 export async function resizePanes(page, review) {
   async function open() {
     await page.goto(review.items[0].url);
     await page.locator(".code .row").first().waitFor();
-    await page.getByRole("button", { name: "Split", exact: true }).click();
+    await setLayout(page, "Split");
     await page.locator(".code.split .row").first().waitFor();
   }
   await open();

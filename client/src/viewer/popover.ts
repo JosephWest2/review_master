@@ -226,7 +226,10 @@ export function placeCard(
   style.width = `${w}px`;
   const left = clamp(name.left - 32, pane.left, pane.right - w);
   style.left = `${left}px`;
-  const top0 = float && shown ? margin : pane.top;
+  // The buttons of the window lie over everything.
+  const bar = document.querySelector(".window-controls .top");
+  const free = bar?.getBoundingClientRect().bottom ?? 0;
+  const top0 = float && shown ? free + margin : pane.top;
   const bottom0 = float && shown ? innerHeight - margin : pane.bottom;
   const lid = Math.min(name.top, roof ?? name.top);
   const above = lid - 8 - top0;

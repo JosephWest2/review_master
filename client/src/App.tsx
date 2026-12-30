@@ -133,6 +133,7 @@ import { Keys, Overlay } from "./Overlay";
 import { outdated } from "./outdated";
 import { Palette } from "./Palette";
 import { AddItem, Note, Reading } from "./Reading";
+import { ViewMenu } from "./ViewMenu";
 import { records } from "./viewer/links";
 import { howMany } from "./viewer/markers";
 import {
@@ -4267,49 +4268,27 @@ export function App() {
                             (compared() || ahead().on || awaits("layout")) &&
                             !documentMode()
                           }
+                          fallback={
+                            <button
+                              type="button"
+                              aria-label="Wrap lines"
+                              title={tip("Wrap lines", "wrap")}
+                              aria-pressed={wrap()}
+                              onClick={toggleWrap}
+                            >
+                              <Icon name="wrap" />
+                            </button>
+                          }
                         >
-                          <div class="segment" aria-busy={awaits("layout")}>
-                            <button
-                              type="button"
-                              aria-pressed={!ahead().newOnly && !ahead().split}
-                              onClick={() => showSplit(false)}
-                            >
-                              Unified
-                            </button>
-                            <button
-                              type="button"
-                              aria-pressed={!!splits(ahead())}
-                              onClick={() => showSplit(true)}
-                            >
-                              Split
-                            </button>
-                            <button
-                              type="button"
-                              aria-pressed={
-                                ahead().newOnly && !ahead().baseVisit
-                              }
-                              title={tip("New only", "new_side")}
-                              onClick={() => showNew(true)}
-                            >
-                              New only
-                            </button>
-                          </div>
-                          <div class="segment" aria-busy={awaits("layout")}>
-                            <button
-                              type="button"
-                              aria-pressed={!ahead().changes}
-                              onClick={() => showChanges(false)}
-                            >
-                              Whole file
-                            </button>
-                            <button
-                              type="button"
-                              aria-pressed={ahead().changes}
-                              onClick={() => showChanges(true)}
-                            >
-                              Changes only
-                            </button>
-                          </div>
+                          <ViewMenu
+                            now={ahead()}
+                            wrap={wrap()}
+                            busy={awaits("layout")}
+                            split={showSplit}
+                            newOnly={() => showNew(true)}
+                            changes={showChanges}
+                            toggleWrap={toggleWrap}
+                          />
                         </Show>
                         <button
                           type="button"
@@ -4329,15 +4308,6 @@ export function App() {
                           onClick={() => void openEditor(true)}
                         >
                           <Icon name="editor" />
-                        </button>
-                        <button
-                          type="button"
-                          aria-label="Wrap lines"
-                          title="Wrap lines"
-                          aria-pressed={wrap()}
-                          onClick={toggleWrap}
-                        >
-                          <Icon name="wrap" />
                         </button>
                       </div>
                     </div>

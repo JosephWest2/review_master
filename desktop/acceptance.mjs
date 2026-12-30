@@ -16,7 +16,7 @@ import { promisify } from "node:util";
 import { gzipSync } from "node:zlib";
 import { flags, installation, motion, saved } from "./installation.mjs";
 import { point } from "./navigation.mjs";
-import { liveBody } from "./responses.mjs";
+import { liveBody, setLayout } from "./responses.mjs";
 
 const computeDoc = "Adds the configured offset to the value.";
 
@@ -249,7 +249,7 @@ test("Install, review and explore in one paired desktop window", async (t) => {
   await button("Collapse").click();
   const line = "  return value + 2;";
   for (const layout of ["Unified", "Split", "Unified"]) {
-    await button(layout).click();
+    await setLayout(page, layout);
     const code = find(layout === "Split" ? ".code.split" : ".code:not(.split)");
     await code.locator(".base .source").filter({ hasText: "return value + 1;" }).waitFor();
     await code

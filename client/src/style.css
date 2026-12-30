@@ -1039,13 +1039,31 @@ main {
 .fileBar {
   display: flex;
   flex-wrap: wrap;
-  flex: 1 1 55rem;
+  flex: 1 1 35rem;
   min-width: 0;
+  container: file-bar / inline-size;
 }
 /* They wrap together. A bar too narrow for all of them breaks between them. */
 .tools {
   display: flex;
   flex-wrap: wrap;
+}
+/* Lines are left out. The words come only where they take no row from the code. */
+.viewButton:has(.partial) {
+  --rest: var(--caution);
+  --over: color-mix(in srgb, var(--ink) 12%, var(--caution));
+  color: var(--amber);
+}
+.partial {
+  display: none;
+}
+@container file-bar (width >= 35rem) {
+  .partial {
+    display: inline;
+  }
+  .partial + [data-icon="changes"] {
+    margin-left: 0.4rem;
+  }
 }
 /* "vs" wraps with the picker after it. */
 .against {
@@ -1054,7 +1072,7 @@ main {
   gap: 0.5rem;
   padding-left: 0.5rem;
 }
-.bar :is(.segment, .answers, .hold, .fileBar, .pathSlot, .tools, .against) {
+.bar :is(.answers, .hold, .fileBar, .pathSlot, .tools, .against) {
   align-self: stretch;
 }
 .bar .answers {
@@ -1120,10 +1138,6 @@ main {
 }
 .segment button {
   padding: 0.22rem 0.7rem;
-  border-radius: 0;
-}
-.bar .segment {
-  border-width: 0 0 0 1px;
   border-radius: 0;
 }
 .banner {
@@ -2516,12 +2530,6 @@ textarea {
   }
   footer > button:nth-child(n + 4):not(.indexSource) {
     display: none;
-  }
-}
-/* Here a little less padding keeps the buttons of a Markdown file on one row. */
-@container window (38.5rem <= width <= 41.85rem) {
-  .toolbar .segment button {
-    padding-inline: 0.5rem;
   }
 }
 @container window (max-width: 33.24rem) {
