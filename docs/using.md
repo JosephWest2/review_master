@@ -7,14 +7,16 @@ setting does stands beside it in Settings. What is decided but not built is in [
 ## Getting started
 
 - [Install from source](../README.md#install-from-source). The window works before any agent is set up.
-- `rvw install` registers Review Master in the agent clients it finds and pairs a browser. `--dry-run`
+- `rvw install` registers Review Master in the agent clients it finds. `--dry-run`
   shows what it would do, and `rvw uninstall` takes it back.
 - `rvw .` or `rvw <path>[:line]` opens a repository, a directory or a file. `--at <rev>` and
   `--compare <rev>` choose the version and what it is compared with. Linked worktrees and submodules
   count as repositories of their own.
-- `rvw open [review]` opens the queue or a review in the window, or in a browser if no window runs.
-- If the browser does not open, open the printed pairing file by hand. A Snap or Flatpak browser may not
-  be able to read it. `rvw sessions` lists paired browsers and revokes them.
+- `rvw open [review]` opens the queue or a review. All of these, and an agent that shows something, start
+  the app if it does not run.
+- `--browser` pairs a browser and opens the page there. To always use it, turn on **Use a browser instead
+  of the app**. If the browser does not open, open the printed pairing file by hand. A Snap or Flatpak
+  browser may not be able to read it. `rvw sessions` lists paired browsers and revokes them.
 - Closing the window leaves the daemon running. `rvw stop` stops it.
 - Your data is in a private `review-master` directory under the XDG data home (Linux) or Application
   Support (macOS). To back it up or move it, stop the daemon and copy the whole directory, with any
