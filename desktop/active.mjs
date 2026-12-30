@@ -112,6 +112,9 @@ export async function closesWhatIsPointedAt(page, review, window) {
     await gone(pane);
 
     // Another file, and a jump, give the keys that move back to the code.
+    // In a low window Summary scrolls. The name is chosen before, where there is room.
+    await page.mouse.click(...(await point(page, "lineTotal(12)", "lineTotal")));
+    await page.mouse.move(8, 8);
     await resize(1440, 280);
     const read = summary.locator(".contents");
     const top = (el) => el.scrollTop;
@@ -128,7 +131,6 @@ export async function closesWhatIsPointedAt(page, review, window) {
         await shows("counts.ts");
       },
     ]) {
-      await point(page, "lineTotal(12)", "lineTotal");
       await press("i");
       await press("PageDown");
       await page.waitForFunction(() => document.querySelector(".summary .contents").scrollTop > 0);
