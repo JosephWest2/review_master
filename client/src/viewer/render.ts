@@ -994,9 +994,10 @@ export function renderCode(
   let edge = host.getBoundingClientRect().top;
   // Where the line that is read was before the second pane opened, moved or changed
   // size. Each later change starts from there and not from the one before, until the
-  // reader scrolls, or goes to another line when the code is back `there`. `read` is
-  // the line that is read by now, `to` where the code was put, and `under` the line
-  // that came to be under a pointer at rest.
+  // reader scrolls, goes to another line when the code is back `there`, or something
+  // else gives the pane another place. `read` is the line that is read by now, `to`
+  // where the code was put, and `under` the line that came to be under a pointer at
+  // rest.
   const noted = (row: number) => ({
     row,
     read: row,
@@ -2227,8 +2228,9 @@ export function renderCode(
       line === heights.line &&
       document.querySelector(".divider[data-dragging]");
     if (dragging) width = host.clientWidth;
-    // The lines get other heights, also where the code does not scroll.
-    if (resized || fontChanged || movedSplit) kept = undefined;
+    // The lines get other heights, or the pane another place on the screen, as below
+    // a note that was folded. The code does not have to scroll for that.
+    if (resized || fontChanged || movedSplit || edge !== was) kept = undefined;
     if (resized && !dragging) {
       width = host.clientWidth;
       laidOut = devicePixelRatio;

@@ -727,6 +727,50 @@ async function place(page, url, noted) {
   await page.setViewportSize(size);
 }
 
+// The note above is folded while the pane is open. The code goes up with its pane then,
+// and stays there when the second one moves or closes.
+async function folded(page, noted) {
+  const size = page.viewportSize();
+  await page.setViewportSize({ width: 1920, height: 900 });
+  await change(page, "viewer.second_pane", "right");
+  await page.goto(noted);
+  await page.locator("#source .source").first().waitFor();
+  await page.keyboard.press("Control+g");
+  await page.getByLabel("Line number").fill(String(line(250) + 1));
+  await page.keyboard.press("Enter");
+  const text = "return add249(count) + 250";
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  for (const moves of [[], ["bottom", "right"]]) {
+    await button("Collapse").waitFor();
+    await point(page, text, "add249");
+    await page.keyboard.press("v");
+    await second(page).locator(".currentRange").first().waitFor();
+    await frames(page);
+    const open = await y(main(page), text);
+    await button("Collapse").click();
+    await button("Expand").waitFor();
+    await frames(page);
+    const now = await y(main(page), text);
+    assert.ok(now < open - 50, `the note gave no room: ${open} and ${now}`);
+    const stays = async (what) => {
+      await frames(page);
+      const at = await y(main(page), text);
+      assert.ok(Math.abs(at - now) <= 1.5, `${what} moved the line from ${now} to ${at}`);
+    };
+    for (const place of moves) {
+      await page.keyboard.press("Shift+V");
+      await page.locator(`.panes[data-place=${place}]`).waitFor();
+    }
+    if (moves.length) await stays("Moving there and back");
+    await page.keyboard.press("q");
+    await gone(second(page));
+    await stays("Closing");
+    await button("Expand").click();
+  }
+  await change(page, "viewer.second_pane", "auto");
+  await page.setViewportSize(size);
+}
+
 // Past where the pane or a short reading list stops, the edge stays under the pointer
 // until there, and what is saved is the size that shows.
 async function limits(page, url) {
@@ -810,6 +854,7 @@ export async function secondPane(page, root, env, rvw, browser) {
     await place(page, url, noted.url);
     await moves(page, url);
     await thereAndBack(page, url);
+    await folded(page, noted.url);
     await limits(page, url);
   }
   await versions(
