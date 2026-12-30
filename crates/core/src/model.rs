@@ -637,8 +637,8 @@ pub struct Thread {
     pub person_last: bool,
     pub addressed_in: Option<u32>,
     pub claimed_by: Option<String>,
-    /// Set in what a person sees of a push: the agent whose wait returned it last. A claim
-    /// takes its place, and after one is released or runs out nobody has the push.
+    /// Set in what a person sees of a push: the last agent whose wait returned it. An agent
+    /// that claims it and gives it back, or lets the claim run out, does not have it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub received_by: Option<String>,
     pub original: Anchor,

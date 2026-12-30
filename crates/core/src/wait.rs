@@ -158,7 +158,10 @@ impl Store {
             .map(|e| thread_id::deserialize(&e.data["thread"]["id"]))
             .collect::<std::result::Result<_, _>>()?;
         if !pushes.is_empty() {
-            self.run(move |db| db.received(&pushes, &caller)).await?;
+            // The push matters more than the note of who has it.
+            if let Err(error) = self.run(move |db| db.received(&pushes, &caller)).await {
+                eprintln!("Failed to note who received a push: {error}");
+            }
         }
         Ok(result)
     }

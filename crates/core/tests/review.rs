@@ -5910,18 +5910,43 @@ async fn a_push_says_which_agent_received_it() {
     // The last one counts, whichever way it waits.
     wait(&db, "second", None, Until::Actionable).await;
     assert_eq!(seen(&db).await, (who("second"), None));
-    // A claim says who has it. Nobody has it once that is given back or runs out.
-    db.reply("first".into(), None, claim(true)).await.unwrap();
-    assert_eq!(seen(&db).await, (None, who("first")));
-    wait(&db, "second", None, Until::Actionable).await;
-    assert_eq!(seen(&db).await, (None, who("first")));
-    db.reply("first".into(), None, claim(false)).await.unwrap();
-    assert_eq!(seen(&db).await, (None, None));
+    // An agent that gives its claim back, or lets it run out, does not have it.
+    db.reply("second".into(), None, claim(true)).await.unwrap();
+    wait(&db, "second", None, Until::Any).await;
+    assert_eq!(seen(&db).await, (who("first"), who("second")));
+    db.reply("second".into(), None, claim(false)).await.unwrap();
+    assert_eq!(seen(&db).await, (who("first"), None));
     db.reply("first".into(), None, claim(true)).await.unwrap();
     clock.advance(i64::from(Settings::default().claim_ms));
     assert_eq!(seen(&db).await, (None, None));
-    wait(&db, "second", None, Until::Push).await;
-    assert_eq!(seen(&db).await, (who("second"), None));
+    // One that got it while another had claimed it still has it afterwards.
+    db.reply("first".into(), None, claim(true)).await.unwrap();
+    wait(&db, "third", None, Until::Any).await;
+    db.reply("first".into(), None, claim(false)).await.unwrap();
+    assert_eq!(seen(&db).await, (who("third"), None));
+}
+
+#[tokio::test]
+async fn a_push_reaches_its_agent_when_the_note_of_that_fails() {
+    let file = DbFile::new().unwrap();
+    let db = Clock::default().open(file.path()).await;
+    let id = submit(&db, "first").await;
+    db.comment(on_review(id), json!("line"), "Why?".into(), false, true)
+        .await
+        .unwrap();
+    rusqlite::Connection::open(file.path())
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER fail_note BEFORE INSERT ON receivers
+             BEGIN SELECT RAISE(ABORT,'injected fault'); END;",
+        )
+        .unwrap();
+    let result = poll(&db, id, Until::Push).await;
+    assert_eq!(names(&result), ["thread.created"]);
+    assert_eq!(
+        db.view(id, None).await.unwrap().threads[0].received_by,
+        None
+    );
 }
 
 #[tokio::test]
