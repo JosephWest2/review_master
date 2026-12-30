@@ -547,16 +547,16 @@ export async function readReview(page, root, env, rvw) {
   // More presses and clicks while its lines are on the way do not load them again.
   const loads = [];
   const own = Promise.withResolvers();
-  const asked = Promise.withResolvers();
+  const first = Promise.withResolvers();
   await page.route("**/owner/get_review", async (route) => {
     loads.push(route.request().postDataJSON());
-    asked.resolve();
+    first.resolve();
     await own.promise;
     await route.continue();
   });
   for (let i = 0; i < 2; i++) await page.keyboard.press("x");
   for (let i = 0; i < 2; i++) await page.locator(".itemLink").nth(2).click();
-  await asked.promise;
+  await first.promise;
   await frames(page);
   assert.equal(loads.length, 1, JSON.stringify(loads));
   step = heard("fresh 20");
