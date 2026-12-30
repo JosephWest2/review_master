@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { mkdirSync, readdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { moveToName, point } from "./navigation.mjs";
-import { comparison, layout, routesApply, since } from "./responses.mjs";
+import { frames, moveToName, point } from "./navigation.mjs";
+import { comparison, layout, routesApply, setLayout, since } from "./responses.mjs";
 
 // What is open or marked stays while other files change, and the page goes on
 // after it. The code is on screen in every frame of that.
@@ -641,7 +641,7 @@ async function liveTree(page, { dir, git, put, some, config }, phase) {
   await keepsOpened(page, { put, some, row, y });
   await followsOnlyItsLines(page, { dir, put, some });
   await page.locator('.file[data-path="runs.js"]').click();
-  await page.getByRole("button", { name: "New only", exact: true }).click();
+  await setLayout(page, "New only");
   await code
     .locator(".removed")
     .filter({ hasText: /^−15$/ })
@@ -853,7 +853,7 @@ async function liveTree(page, { dir, git, put, some, config }, phase) {
   put("runs.js", kept);
   await reload("22const keep20");
   // The cursor stays on the side it was put on.
-  await page.getByRole("button", { name: "Split", exact: true }).click();
+  await setLayout(page, "Split");
   await page.locator(".code.split").waitFor();
   await scroll(40);
   await row("keep40").locator("[data-side=base] .source").click(name);
@@ -1083,11 +1083,10 @@ async function keepsPanels(page, { put, some }) {
 // Lines that were opened in Changes only stay so when a change splits them, and come
 // back with the place. The reader's line does not move.
 async function keepsOpened(page, { put, some, row, y }) {
-  const button = (name) => page.getByRole("button", { name, exact: true });
   const open = (name) => page.locator(`.file[data-path="${name}"]`).click();
   await open("long.js");
   await row("keep1").waitFor();
-  await button("Changes only").click();
+  await setLayout(page, "Changes only");
   await page
     .locator(".leftOut")
     .first()
@@ -1108,7 +1107,7 @@ async function keepsOpened(page, { put, some, row, y }) {
   await arrives(page, page.locator(".row").filter({ hasText: "changed();" }));
   await holds("a change in the opened lines");
   // Lines that are deleted there were not opened as removed ones.
-  await button("New only").click();
+  await setLayout(page, "New only");
   put("long.js", [
     ...lines.slice(0, 187),
     "changed();",
@@ -1118,7 +1117,7 @@ async function keepsOpened(page, { put, some, row, y }) {
   await arrives(page, page.locator(".removed").filter({ hasText: /^−10$/ }));
   await row("keep210").waitFor();
   assert.equal(await row("keep215").count(), 0, "deleted lines are shown");
-  await button("Unified").click();
+  await setLayout(page, "Unified");
   await holds("New only and back");
   await open("tail.js");
   await page.locator('.code[aria-label="tail.js"] .source').first().waitFor();
@@ -1126,13 +1125,13 @@ async function keepsOpened(page, { put, some, row, y }) {
   // The other file has a line of that name too.
   await page.locator('.code[aria-label="long.js"] .source').first().waitFor();
   await holds("Back");
-  await button("Whole file").click();
+  await setLayout(page, "Whole file");
   put("long.js", lines);
 }
 
 // The row for the lines that Changes only leaves out: a click and the key show them
 // below it and fold them, and it says what is hidden there.
-async function linesLeftOut(page, { code, row, y, near, shown, gone, press, button }) {
+async function linesLeftOut(page, { code, row, y, near, shown, gone, press }) {
   await press("z");
   await gone("keep30");
   const left = code.locator(".leftOut").filter({ hasText: /^35 unchanged lines$/ });
@@ -1197,7 +1196,7 @@ async function linesLeftOut(page, { code, row, y, near, shown, gone, press, butt
   await page.unroute("**/owner/search");
   await find.fill("keep25 =");
   await page.locator(".findBar").getByText("0 / 1", { exact: true }).waitFor();
-  await held("**/owner/file_rows", () => button("Changes only").click());
+  await held("**/owner/file_rows", () => setLayout(page, "Changes only"));
   await goes("keep25");
   await page.unroute("**/owner/file_rows");
   assert.ok((await y("keep25")) - (await code.boundingBox()).y > 3 * height, "lines above it");
@@ -1205,7 +1204,7 @@ async function linesLeftOut(page, { code, row, y, near, shown, gone, press, butt
   await press("Escape");
   await page.locator(".findBar").waitFor({ state: "detached" });
   await code.locator(".leftOut.open").click({ position: { x: 60, y: 8 } });
-  await button("Whole file").click();
+  await setLayout(page, "Whole file");
   await shown("keep30");
   await press("Home");
 }
@@ -1270,7 +1269,7 @@ export async function removedLines(page, { dir, git, agent, config, copied }, ph
   const gone = (name) => row(name).waitFor({ state: "detached" });
   await page.goto(review.url);
   await shown("keep1");
-  await button("New only").click();
+  await setLayout(page, "New only");
   await gone("old1");
   const wrapped = await code.evaluate((el) => el.classList.contains("wrap"));
 
@@ -1392,13 +1391,13 @@ export async function removedLines(page, { dir, git, agent, config, copied }, ph
   await page.evaluate(() => {
     document.documentElement.dataset.hide = "added_sign deleted_sign";
   });
-  await button("Changes only").click();
+  await setLayout(page, "Changes only");
   await gone("keep10");
   await toggle("changes only, signs off");
   await page.evaluate(() => {
     document.documentElement.dataset.hide = "";
   });
-  await button("Whole file").click();
+  await setLayout(page, "Whole file");
   await shown("keep10");
 
   // A name just under the rule keeps its own click.
@@ -1477,10 +1476,17 @@ export async function removedLines(page, { dir, git, agent, config, copied }, ph
   const beside = async () =>
     (await list.boundingBox()).x - (await row("keep30").locator(".source").boundingBox()).x;
   const gap = await beside();
-  for (const layout of ["Unified", "New only"]) {
-    await page.getByRole("button", { name: layout, exact: true }).click();
-    await page.getByRole("button", { name: layout, exact: true, pressed: true }).waitFor();
-    await page.waitForTimeout(100);
+  for (const [layout, numbers] of [
+    ["Unified", 2],
+    ["New only", 1],
+  ]) {
+    await setLayout(page, layout);
+    // The new rows are there when they have as many columns of numbers.
+    await page.waitForFunction((numbers) => {
+      const row = document.querySelector(".code:not(.split) .row");
+      return row?.querySelectorAll(".number").length === numbers;
+    }, numbers);
+    await frames(page);
     assert.ok(Math.abs((await beside()) - gap) < 1, `${layout}: not beside its name`);
   }
   await press("Escape");
@@ -1495,13 +1501,13 @@ export async function removedLines(page, { dir, git, agent, config, copied }, ph
   await shown("old1");
   await press("End");
   await shown("keep60");
-  await button("Split").click();
+  await setLayout(page, "Split");
   await code.locator(".base .source").first().waitFor();
   await page.evaluate(
     () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
   );
   assert.equal(await list.isVisible(), false);
-  await button("New only").click();
+  await setLayout(page, "New only");
   await shown("keep60");
   await press("Home");
   await press("Escape");
@@ -1538,9 +1544,9 @@ export async function removedLines(page, { dir, git, agent, config, copied }, ph
   assert.equal(previews, 0);
 
   // What is open stays open in other layouts and while scrolling.
-  await button("Split").click();
+  await setLayout(page, "Split");
   await code.locator(".base .source").first().waitFor();
-  await button("New only").click();
+  await setLayout(page, "New only");
   await shown("old1");
   await press("End");
   await shown("keep60");
@@ -1559,7 +1565,7 @@ export async function removedLines(page, { dir, git, agent, config, copied }, ph
   await press("Escape");
   await page.locator(".findBar").waitFor({ state: "detached" });
   near(await y(first), still, "Find closed");
-  await linesLeftOut(page, { code, row, y, near, shown, gone, press, button });
+  await linesLeftOut(page, { code, row, y, near, shown, gone, press });
 
   // Open lines are code: copy, find and comment.
   await row("old2")
@@ -1661,9 +1667,9 @@ export async function removedLines(page, { dir, git, agent, config, copied }, ph
     return failing-- > 0 ? route.abort() : route.continue();
   });
   const reopen = async () => {
-    await button("Unified").click();
+    await setLayout(page, "Unified");
     await shown("old15");
-    await button("New only").click();
+    await setLayout(page, "New only");
     await gone("old15");
   };
   await reopen();
@@ -1783,7 +1789,7 @@ export async function removedLines(page, { dir, git, agent, config, copied }, ph
   // first new one, which an old line without a new version has above it.
   const pairs = page.locator('.file[data-path="pairs.js"]');
   await pairs.click();
-  await button("Split").click();
+  await setLayout(page, "Split");
   await shown("was4");
   await press("Control+f");
   const query = page.getByLabel("Search in the file");
@@ -1884,7 +1890,7 @@ export async function removedLines(page, { dir, git, agent, config, copied }, ph
   await match("8 / 610");
   await code.focus();
   await press("Escape");
-  await button("New only").click();
+  await setLayout(page, "New only");
 
   // The code stays on screen in every frame while more of it loads.
   await page.locator('.file[data-path="long.js"]').click();
@@ -2019,7 +2025,7 @@ export async function removedLines(page, { dir, git, agent, config, copied }, ph
     await since(page, revision);
     if (count === 60) {
       await page.locator('.file[data-path="gone.js"]').click();
-      await button("New only").click();
+      await setLayout(page, "New only");
     }
     await button(`Show ${count} removed lines`).click();
     await shown("cut1");

@@ -58,8 +58,8 @@ setting does stands beside it in Settings. What is decided but not built is in [
   working tree, a branch, a tag, a commit such as `HEAD~1`, or *None*. `d` turns the comparison off and
   on.
 - `s` puts the sides next to each other, `u` shows only the new side, `z` only the changes, and `y` wraps
-  lines. `viewer.default_layout` chooses how files open. Click a count of left-out lines, or press
-  `Shift-u` there, to show them in place.
+  lines. The menu beside the path has the same choices. `viewer.default_layout` chooses how files open.
+  Click a count of left-out lines, or press `Shift-u` there, to show them in place.
 - `Alt-↓` and `Alt-↑` go to the next and previous change. Without a reading list `j` and `k` go through
   the changed files.
 - The scroll bar shows changes, reading-list ranges and comments. Click to jump, or drag.

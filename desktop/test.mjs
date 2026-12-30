@@ -80,7 +80,7 @@ import { parts } from "./parts.mjs";
 import { keepsThePlace } from "./place.mjs";
 import { placementProbe } from "./probe-placement.mjs";
 import { readReview } from "./reading.mjs";
-import { news } from "./responses.mjs";
+import { news, setLayout } from "./responses.mjs";
 import { attachedNavigation } from "./scip.mjs";
 import { readingContext } from "./scroll.mjs";
 import { secondPane } from "./second.mjs";
@@ -1793,7 +1793,7 @@ async function installed(t, part, pages, phase) {
   await window.evaluate((w) => w.setContentSize(1280, 800));
   for (const heading of [true, false]) {
     await page.goto(code.review.items[0].url);
-    await page.getByRole("button", { name: "Split", exact: true }).click();
+    await setLayout(page, "Split");
     await page.locator(".code.split .row").first().waitFor();
     if (await page.locator(".code.wrap").count()) {
       await page.locator(".code").focus();

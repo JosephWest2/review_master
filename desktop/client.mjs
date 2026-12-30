@@ -6,16 +6,96 @@ import { listsAndFind } from "./find.mjs";
 import { change, motion, saved } from "./installation.mjs";
 import { frames, point } from "./navigation.mjs";
 import { removedLines } from "./removed.mjs";
-import { editorReady, news, routesApply, since } from "./responses.mjs";
+import { editorReady, layout, news, routesApply, setLayout, showing, since } from "./responses.mjs";
 import { repositoryIndexes } from "./scip.mjs";
 import { latePage, stableWrap } from "./scroll.mjs";
 import { textAndParts } from "./text.mjs";
 
+// One button for how the code is shown. Its menu lies over the code, which stays as it
+// is, and stays open for a second choice.
+async function viewMenu(page) {
+  const button = page.locator(".viewButton");
+  const menu = page.getByRole("menu");
+  const choice = (name) => menu.getByRole("menuitemradio", { name, exact: true });
+  const wrap = menu.getByRole("menuitemcheckbox", { name: "Wrap lines", exact: true });
+  const place = () =>
+    page.evaluate(() =>
+      [".code", ".code .row", ".code .source"].map((part) => {
+        const { x, y, width, height } = document.querySelector(part).getBoundingClientRect();
+        return [x, y, width, height];
+      }),
+    );
+  const focused = (at) => at.evaluate((el) => el === document.activeElement);
+  const before = await place();
+  await button.click();
+  assert.deepEqual(await place(), before, "the menu moves the code");
+  assert.ok(await focused(choice("Split")), "the menu opens at what is chosen");
+  const words = () => button.locator(".partial:visible").allTextContents();
+  assert.deepEqual(await words(), []);
+  await choice("Changes only").click();
+  await choice("New only").click();
+  await layout(page, "New only, Changes only").waitFor();
+  assert.deepEqual(await words(), ["New only", "Changes only"]);
+  // The keys beside the choices work here too, and the arrows go round.
+  for (const key of ["z", "s"]) await page.keyboard.press(key);
+  await layout(page, "Split, Whole file").waitFor();
+  await page.keyboard.press("End");
+  assert.ok(await focused(wrap));
+  const wrapped = await wrap.getAttribute("aria-checked");
+  const code = (on) => page.locator(on === "true" ? ".code.wrap" : ".code:not(.wrap)").waitFor();
+  await code(wrapped);
+  for (const on of [String(wrapped !== "true"), wrapped]) {
+    await page.keyboard.press("Space");
+    await code(on);
+    assert.equal(await wrap.getAttribute("aria-checked"), on);
+  }
+  await page.keyboard.press("ArrowDown");
+  assert.ok(await focused(choice("Unified")));
+  // A click on a line between the groups leaves the keys to the menu.
+  await menu
+    .locator("> div")
+    .nth(1)
+    .click({ position: { x: 60, y: 0 } });
+  await page.keyboard.press("Escape");
+  await menu.waitFor({ state: "hidden" });
+  assert.ok(await focused(button), "the focus is lost with the menu");
+  // It does not stay open without the focus.
+  for (const leaves of ["Shift+Tab", "Control+f"]) {
+    await button.click();
+    await page.keyboard.press(leaves);
+    await menu.waitFor({ state: "hidden" });
+    assert.equal(await focused(button), false, leaves);
+  }
+  await page.keyboard.press("Escape");
+  await page.locator(".findBar").waitFor({ state: "detached" });
+  // It stays under the button in a window that changes its size.
+  const size = page.viewportSize();
+  const under = () =>
+    page.waitForFunction(() => {
+      const [at, menu] = [".viewButton", ".menu"].map((part) =>
+        document.querySelector(part).getBoundingClientRect(),
+      );
+      return Math.abs(menu.right - at.right) < 1 && Math.abs(menu.top - at.bottom - 4) < 1;
+    });
+  await button.click();
+  await under();
+  const { x } = await button.boundingBox();
+  await page.setViewportSize({ width: size.width - 300, height: size.height });
+  await under();
+  assert.notEqual((await button.boundingBox()).x, x);
+  await page.keyboard.press("Escape");
+  await page.setViewportSize(size);
+  for (const closes of [button, page.locator("h1").first()]) {
+    await button.click();
+    await menu.waitFor();
+    await closes.click();
+    await menu.waitFor({ state: "hidden" });
+  }
+}
+
 async function diffViews(page) {
   const code = page.locator(".code");
-  const button = (name) => page.getByRole("button", { name, exact: true });
-  const pressed = async (name) =>
-    assert.equal(await button(name).getAttribute("aria-pressed"), "true");
+  const pressed = (name) => showing(page, name).waitFor();
   const file = async (path) => {
     await page.locator(`.file[data-path="${path}"]`).click();
     await page.locator(`.code[aria-label="${path}"] .source`).first().waitFor();
@@ -23,7 +103,8 @@ async function diffViews(page) {
   const old = code.locator(".active .base.range .source").filter({ hasText: "Original line 400" });
   await old.waitFor();
   await pressed("Split");
-  await button("New only").click();
+  await viewMenu(page);
+  await setLayout(page, "New only");
   await code.locator(".base").first().waitFor({ state: "detached" });
   await code.focus();
   await page.keyboard.press("x");
@@ -42,14 +123,14 @@ async function diffViews(page) {
   const removal = code.locator(".active .removed.before");
   await removal.waitFor();
   assert.equal(await removal.textContent(), "−2");
-  await button("Changes only").click();
+  await setLayout(page, "Changes only");
   await pressed("Changes only");
   await page.waitForFunction(() => document.querySelectorAll(".code .source").length === 14);
   await code.locator(".removed.before").waitFor();
-  await button("Whole file").click();
-  await button("Split").click();
+  await setLayout(page, "Whole file");
+  await setLayout(page, "Split");
   await code.locator(".base .word").first().waitFor();
-  await button("New only").click();
+  await setLayout(page, "New only");
   await code.locator(".head .word").first().waitFor();
   assert.equal(await code.locator(".base").count(), 0);
   await page.keyboard.press("u");
@@ -65,7 +146,7 @@ async function diffViews(page) {
     assert.ok(await cell.evaluate((el) => el.clientWidth >= el.closest(".code").clientWidth));
     assert.equal(await code.locator(".row").first().locator(".number").count(), 1);
   }
-  await button("New only").click();
+  await setLayout(page, "New only");
   await page.locator('[data-item="jump"] .itemLink').click();
   await old.waitFor();
   await pressed("Split");
@@ -990,7 +1071,6 @@ async function diffAppearance(page) {
   );
   assert.deepEqual(await read(), original);
   await close();
-  const layout = (name) => page.getByRole("button", { name, exact: true }).click();
   const word = ".code .head .word";
   const readWord = (selector) =>
     page
@@ -1001,7 +1081,7 @@ async function diffAppearance(page) {
         return { color, backgroundColor, boxShadow };
       });
   for (const mode of ["Unified", "Split", "New only"]) {
-    await layout(mode);
+    await setLayout(page, mode);
     await page.locator(word).first().waitFor();
     const before = await readWord(word);
     await open();
@@ -1064,7 +1144,7 @@ async function diffAppearance(page) {
     assert.deepEqual(await readWord(word), before);
     await close();
   }
-  await layout("Unified");
+  await setLayout(page, "Unified");
 }
 
 // Exercise the same packaged font files and preferences in both readers.
@@ -2057,9 +2137,7 @@ Count all three.`,
             problems.push(`gap after ${name}`);
         });
       }
-      const tools = [
-        ...document.querySelectorAll(".toolbar .segment, .toolbar [aria-label='Wrap lines']"),
-      ];
+      const tools = [...document.querySelectorAll(".tools > button")];
       if (new Set(tools.map((el) => el.getBoundingClientRect().top)).size > 1)
         problems.push("an icon wraps alone");
       const path = document.querySelector(".path");
@@ -2550,12 +2628,12 @@ Count all three.`,
   await find('.file[data-path="extra"]').click();
   await find(".head .source").filter({ hasText: "After" }).first().waitFor();
   await press("z");
-  assert.equal(await button("Changes only").getAttribute("aria-pressed"), "true");
+  await showing(page, "Changes only").waitFor();
   await find(".code:focus .head .source").first().click();
   await press("Control+a");
   await copied(extra);
   await press("z");
-  assert.equal(await button("Whole file").getAttribute("aria-pressed"), "true");
+  await showing(page, "Whole file").waitFor();
   assert.equal(await find(".item").count(), 3);
   await button("Clear").click();
   await find('.file[data-path="keep"]').waitFor();
@@ -2754,7 +2832,7 @@ Count all three.`,
   await button("Compare with").click();
   await page.locator(".picker button.none").click();
   await find('.file[data-path="extra"]').waitFor({ state: "detached" });
-  assert.equal(await find(".segment").count(), 0);
+  assert.equal(await find(".viewButton").count(), 0);
   await page.setViewportSize({ width: 560, height: 550 });
   await find("aside").waitFor({ state: "hidden" });
   await page.reload();
@@ -2886,7 +2964,7 @@ Count all three.`,
   });
   await page.goto(empty.url);
   await find(".empty").filter({ hasText: "Empty file" }).waitFor();
-  assert.equal(await find(".item,.badge,.segment").count(), 0);
+  assert.equal(await find(".item,.badge,.viewButton").count(), 0);
   // The agent posts a new revision between the click and the server handling it.
   await button("Summary").click();
   await page.route(
@@ -2977,10 +3055,10 @@ Count all three.`,
   await press("s");
   await find(".code.split:focus").waitFor();
   await press("z");
-  await button("Whole file").waitFor();
+  await showing(page, "Changes only").waitFor();
   await find(".code.split:focus .active .base.range").waitFor();
   await press("Shift+j");
-  await button("Changes only").waitFor();
+  await showing(page, "Whole file").waitFor();
   await find('.split .active [data-side="base"].currentRange').waitFor();
   await find(".banner").filter({ hasText: "Range 3 of 3 · base lines 900–902" }).waitFor();
   // New only borrows Split for a base range. The last head line carries both
@@ -3007,7 +3085,7 @@ Count all three.`,
   await press("u");
   await find(".code:not(.split):focus").waitFor();
   await press("u");
-  assert.equal(await button("Unified").getAttribute("aria-pressed"), "true");
+  await showing(page, "Unified").waitFor();
   // A has already been opened so reopening it won't generate an opened
   // event to rescue a stale reply. Let the stream update B and the launcher
   // before the original get_review for A reaches the client.

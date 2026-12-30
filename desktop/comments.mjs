@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { change } from "./installation.mjs";
 import { point as pointAtName } from "./navigation.mjs";
-import { news, openRevision, routesApply, since, whole } from "./responses.mjs";
+import { news, openRevision, routesApply, setLayout, showing, since, whole } from "./responses.mjs";
 import { selectionFiles } from "./selections.mjs";
 
 // Runs in the packaged application's disposable installation, in CI on
@@ -1107,7 +1107,7 @@ export async function awayDrafts(page, root, { agent }) {
   };
   const revision = (n) => openRevision(page, n);
   await page.goto(url);
-  await button("Split").click();
+  await setLayout(page, "Split");
   await write("row9 =", "Posted");
   await opens("c", "row9 =");
   await field.press("Control+Enter");
@@ -1155,7 +1155,7 @@ export async function awayDrafts(page, root, { agent }) {
   // Beside the comment that stands on both sides, the first click opens the draft.
   await since(page, 1);
   await whole(page).waitFor();
-  await button("Unified").click();
+  await setLayout(page, "Unified");
   await page.locator(".code:not(.split) .source").first().waitFor();
   await page.locator(".code .row").filter({ hasText: "row9 =" }).locator(".marker.draft").click();
   assert.equal(await field.inputValue(), "Beside a comment");
@@ -1374,7 +1374,7 @@ export async function feedbackList(page, root, { agent }) {
     assert.ok(await list.evaluate(focused));
     await press("Escape");
     for (const layout of ["Split", "New only", "Unified"]) {
-      await button(layout).click();
+      await setLayout(page, layout);
       await source("Math.min").waitFor();
       await press("t");
       // What needs the person comes first.
@@ -1478,20 +1478,17 @@ export async function feedbackList(page, root, { agent }) {
     await source("function twice").waitFor();
     await postOn("file", "Why was this helper removed?");
     for (const layout of ["Unified", "Split", "New only"]) {
-      await button(layout).click();
+      await setLayout(page, layout);
       await choose("Why was this helper removed?", deleted);
       await source("function twice").waitFor();
-      assert.equal(
-        await button(layout === "New only" ? "Split" : layout).getAttribute("aria-pressed"),
-        "true",
-      );
+      await showing(page, layout === "New only" ? "Split" : layout).waitFor();
       await press("Escape");
       await choose("Retry policy file", path);
       await source("function delay").waitFor();
-      assert.equal(await button(layout).getAttribute("aria-pressed"), "true");
+      await showing(page, layout).waitFor();
       await press("Escape");
     }
-    await button("Unified").click();
+    await setLayout(page, "Unified");
     // Unsent text goes along to a newer revision, a reply as well.
     await choose("How long", /head line 4$/);
     await field.fill("Unsent reply");
@@ -1557,7 +1554,7 @@ export async function feedbackList(page, root, { agent }) {
     // side too, once it is placed. On the old side the draft is at its own line.
     await placed(() => since(page, 1));
     await whole(page).waitFor();
-    await button("Split").click();
+    await setLayout(page, "Split");
     const pane = (side) =>
       page.locator(`.code.split [data-side=${side}] .source`).filter({ hasText: "function delay" });
     for (const [side, line] of [
@@ -1580,7 +1577,7 @@ export async function feedbackList(page, root, { agent }) {
     assert.equal(await field.inputValue(), "Unsent on file");
     await field.fill("");
     await press("Escape");
-    await button("Unified").click();
+    await setLayout(page, "Unified");
     await whole(page).click();
     await whole(page).waitFor({ state: "detached" });
     await press("t");
