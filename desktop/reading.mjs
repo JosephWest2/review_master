@@ -512,8 +512,16 @@ export async function readReview(page, root, env, rvw) {
   await at("basket/count.txt", "measured");
   await page.keyboard.press("j");
   await instead.waitFor();
+  // A step that the daemon hears of after a show wins over it.
+  const heard = (text) =>
+    page.waitForResponse((r) => {
+      if (!r.url().endsWith("/owner/viewer_state") || !r.ok()) return false;
+      return r.request().postDataJSON().context.target?.text === text;
+    });
+  let step = heard("measured");
   await button("Show read files").click();
   await stepsOverRemoved(page, { git, commit, repo });
+  await step;
   agent("withdraw", { review_id: other.review_id });
   // A step from a file under its old name goes on from the new one, also when the
   // part of the list that is there has neither.
@@ -529,8 +537,10 @@ export async function readReview(page, root, env, rvw) {
   const near = page.waitForResponse(
     (r) => r.url().endsWith("/owner/file_tree") && r.request().postDataJSON().changed_only,
   );
+  step = heard("fresh 20");
   await page.goto(moved.url);
   await at("basket/count.txt", "measured");
+  await step;
   await (await near).finished();
   await button("Summary").click();
   await page
@@ -546,9 +556,11 @@ export async function readReview(page, root, env, rvw) {
   await page.locator(".code").focus();
   await page.keyboard.press("k");
   await at("store/count.txt", "measured");
+  step = heard("fresh 20");
   await page.unrouteAll({ behavior: "wait" });
   agent("withdraw", { review_id: moved.review_id });
 
+  await step;
   // A diagram that is drawn after the code is shown does not move it.
   const drawn = Promise.withResolvers();
   const later = (route) => drawn.promise.then(() => route.continue());
