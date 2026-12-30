@@ -478,7 +478,7 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }, phase
   }
   // The marks are drawn again whenever a comment arrives.
   await page.waitForFunction(() => {
-    const mark = document.querySelector(".code .marker")?.getBoundingClientRect();
+    const mark = document.querySelector(".code .marker > *")?.getBoundingClientRect();
     const sign = document.querySelector(".code .sign")?.getBoundingClientRect();
     return mark?.width && sign?.width && mark.right <= sign.left;
   });
@@ -519,7 +519,7 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }, phase
         await centre("été new");
         const [marks, plus, digits, fits, gap] = await changed.evaluate((row) => {
           const range = document.createRange();
-          const [mark, note] = row.querySelectorAll(".marker");
+          const [mark, note] = row.querySelectorAll(".marker > *");
           range.selectNodeContents(mark);
           const [box, count] = [mark, range].map((el) => el.getBoundingClientRect());
           // The count is inside its mark, and both marks can be hit.
@@ -529,7 +529,7 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }, phase
             count.right <= box.right &&
             Math.min(box.width, note.getBoundingClientRect().width) > 7.9;
           range.selectNodeContents(row.querySelector(".head .sign").firstChild);
-          const ends = [...row.querySelectorAll(".marker")].map(
+          const ends = [...row.querySelectorAll(".marker > *")].map(
             (mark) => mark.getBoundingClientRect().right,
           );
           const { left } = range.getBoundingClientRect();

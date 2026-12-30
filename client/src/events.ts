@@ -55,10 +55,8 @@ export interface BuildState {
   ended?: { id: number; attached: number; failed: number; unasked?: boolean };
 }
 
-/** What agents wait on now. */
-export const [listening, setListening] = createSignal<
-  NonNullable<Update["listening"]>
->([]);
+/** What agents wait on now, or undefined without an answer of the daemon. */
+export const [listening, setListening] = createSignal<Update["listening"]>();
 
 // A browser has six connections for all tabs of one address, and a request that
 // waits for news holds one. A tab that nobody sees asks without waiting, and
@@ -108,7 +106,7 @@ export async function stream(
           annotations: session.epoch(),
           indexes,
           marks,
-          listening: listening(),
+          listening: listening() ?? null,
           unseen: unseen(),
         },
         signal,
@@ -162,6 +160,7 @@ export async function stream(
         return;
       }
       connection("Connection lost. Reconnecting…");
+      setListening();
       await new Promise((r) => setTimeout(r, retry));
       retry = Math.min(5000, retry * 2);
     }

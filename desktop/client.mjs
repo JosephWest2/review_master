@@ -2658,7 +2658,8 @@ Count all three.`,
   const setting = find(".messages > div").filter({ hasText: /reader-test.*Undo window/ });
   await setting.waitFor();
   assert.equal(typeof interrupted.after, "number");
-  assert.deepEqual(resumed, interrupted);
+  // Who waits is asked again.
+  assert.deepEqual({ ...resumed, listening: interrupted.listening }, interrupted);
   await press("r");
   await press("1");
   await note.fill("Ready.");
