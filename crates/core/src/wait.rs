@@ -143,12 +143,24 @@ impl Store {
             db.sql.execute("INSERT INTO waiting VALUES(?,1) ON CONFLICT(session) DO UPDATE SET count=count+1", [&session])?;
             Ok(Waiting { jobs, session })
         }).await?;
-        let mut listener = self.listen(&caller, &watch, until);
-        let result = self.next(caller, watch, cursor, until, timeout).await;
-        if let Some(listener) = &mut listener {
-            listener.finished = result.is_ok();
+        let listener = self.listen(&watch, until);
+        let result = self
+            .next(caller.clone(), watch, cursor, until, timeout)
+            .await?;
+        drop(listener);
+        // Not in the query. An agent that is gone by now does not get the answer.
+        let pushes: Vec<Id> = result
+            .events
+            .iter()
+            .filter(|e| {
+                e.name == "thread.created" && e.data["thread"]["comments"][0]["push"] == true
+            })
+            .map(|e| thread_id::deserialize(&e.data["thread"]["id"]))
+            .collect::<std::result::Result<_, _>>()?;
+        if !pushes.is_empty() {
+            self.run(move |db| db.received(&pushes, &caller)).await?;
         }
-        result
+        Ok(result)
     }
 
     async fn next(

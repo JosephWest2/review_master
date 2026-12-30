@@ -61,7 +61,7 @@
     8% 95%
   );
 }
-.sign-of:is([data-kind="push"], [data-kind="heard"])::before {
+.sign-of:is([data-kind="push"], [data-kind="received"])::before {
   clip-path: polygon(
     50% 0,
     100% 52%,
@@ -368,7 +368,8 @@
   display: grid;
   width: 100%;
   text-align: left;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  /* An agent can have a long name. The place keeps more than half. */
+  grid-template-columns: auto minmax(0, 1fr) fit-content(45%);
   /* A higher row leaves its two lines of text as close as they are. */
   grid-template-rows: repeat(2, minmax(0, 2.35rem));
   align-content: center;

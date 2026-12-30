@@ -426,6 +426,8 @@ impl Store {
                     "UPDATE threads SET claimed_by=?,expires=? WHERE id=?",
                     params![owner, expires, id],
                 )?;
+                db.sql
+                    .execute("DELETE FROM received WHERE thread=?", [id])?;
                 db.thread_event(
                     id,
                     &call.actor(),
@@ -512,6 +514,22 @@ impl Thread {
 }
 
 impl Db {
+    /// An agent's wait returns these pushes. One that is claimed has somebody already.
+    pub(super) fn received(&self, pushes: &[Id], session: &str) -> Result<()> {
+        for id in pushes {
+            let new = self.sql.execute(
+                "INSERT OR REPLACE INTO received
+                 SELECT id,?2 FROM threads WHERE id=?1 AND claimed_by IS NULL
+                 AND NOT EXISTS(SELECT 1 FROM received WHERE thread=?1 AND session=?2)",
+                params![id, session],
+            )?;
+            if new > 0 {
+                self.changed.set(true);
+            }
+        }
+        Ok(())
+    }
+
     fn mark_activity(&self, review: Id) -> Result<()> {
         self.sql.execute(
             "UPDATE reviews SET new_activity=1 WHERE id=? AND EXISTS(
@@ -592,14 +610,15 @@ impl Reader {
     }
 
     pub(super) fn thread(&self, id: Id, n: Option<u32>, human: bool) -> Result<Thread> {
-        let (scope, review, revision, legacy_intent, state, addressed_in, claimed_by, original, mapped, kind, state_session) = self
+        let (scope, review, revision, legacy_intent, state, addressed_in, claimed_by, original, mapped, kind, state_session, received_by) = self
             .sql
             .query_row(
-                "SELECT t.scope,t.review,t.revision,t.legacy_intent,t.state,t.addressed_in,t.claimed_by,t.original,a.mapped,t.kind,t.state_session
+                "SELECT t.scope,t.review,t.revision,t.legacy_intent,t.state,t.addressed_in,t.claimed_by,t.original,a.mapped,t.kind,t.state_session,g.session
              FROM threads t LEFT JOIN reviews r ON r.id=t.review
-             LEFT JOIN anchors a ON a.thread=t.id AND a.revision=coalesce(?,r.latest) WHERE t.id=?",
+             LEFT JOIN anchors a ON a.thread=t.id AND a.revision=coalesce(?,r.latest)
+             LEFT JOIN received g ON g.thread=t.id WHERE t.id=?",
                 params![n, id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, Option<Value>>(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get::<_, Option<Value>>(8)?, r.get(9)?, r.get(10)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, Option<Value>>(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get::<_, Option<Value>>(8)?, r.get(9)?, r.get(10)?, r.get::<_, Option<String>>(11)?)),
             )
             .optional()?
             .ok_or(Error::Missing(Missing::Thread))?;
@@ -636,6 +655,7 @@ impl Reader {
             person_last: false,
             addressed_in,
             claimed_by,
+            received_by: received_by.filter(|_| human),
             original,
             anchor,
             outdated,

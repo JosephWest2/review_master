@@ -13,7 +13,7 @@ async function asks(t, { userAgent = "Chrome", hidden, daemon = { run: 1 } }) {
   };
   for (const [name, value] of Object.entries(globals))
     Object.defineProperty(globalThis, name, { value, configurable: true });
-  const { stream } = await load("events.ts");
+  const { stream, listening } = await load("events.ts");
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const asked = [];
   const closed = new AbortController();
@@ -25,10 +25,11 @@ async function asks(t, { userAgent = "Chrome", hidden, daemon = { run: 1 } }) {
       daemon.ends = false;
       throw new TypeError("Failed to fetch");
     }
-    const { run, shows = [], build } = daemon;
+    const { run, shows = [], build, listening } = daemon;
     const news = { events: [], after: 0, indexes: 0 };
     const show = shows.shift();
-    return Response.json({ ...news, version: run ?? 9, run, show, build });
+    const version = run ?? 9;
+    return Response.json({ ...news, version, run, show, build, listening });
   });
   const session = { view: "vw_1", epoch: () => 0, receive: async () => {} };
   const none = () => {};
@@ -43,7 +44,7 @@ async function asks(t, { userAgent = "Chrome", hidden, daemon = { run: 1 } }) {
     for (let i = 0; i < 100; i++) await new Promise((r) => setImmediate(r));
   };
   await settled();
-  return { asked, said, builds, settled };
+  return { asked, said, builds, settled, listening };
 }
 
 test("a tab that nobody sees asks now and then, and at once when it is seen", async (t) => {
@@ -102,4 +103,18 @@ test("a hidden tab reconnects to a daemon that took the place of its own", async
     ["none", true],
     ["none", false],
   ]);
+});
+
+test("nobody knows who waits while the connection is lost", async (t) => {
+  const waits = [["repo", "/repo"]];
+  const daemon = { run: 1, listening: waits };
+  const { listening, settled } = await asks(t, { hidden: true, daemon });
+  assert.deepEqual(listening(), waits);
+  daemon.ends = true;
+  t.mock.timers.tick(1900);
+  await settled();
+  assert.equal(listening(), undefined);
+  t.mock.timers.tick(250);
+  await settled();
+  assert.deepEqual(listening(), waits);
 });

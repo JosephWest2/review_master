@@ -1625,3 +1625,72 @@ export async function feedbackList(page, root, { agent }) {
     unlinkSync(file);
   }
 }
+
+// What the list, a mark and the box say of who has a push, from the agent that gets it
+// to the end of the review.
+export async function whoHasIt(page, { agent, path }) {
+  const { review_id, url } = agent("submit", {
+    repo: ".",
+    head: "HEAD",
+    base: "HEAD~1",
+    title: "Who has a push",
+    mode: "non_blocking",
+    items: [{ path }],
+  });
+  const comment = (side, line, body, push = false) =>
+    page.evaluate(
+      async (input) => {
+        const { owner } = await import("/session.js");
+        return (await (await owner("comment", input)).json()).thread_id;
+      },
+      { review_id, revision: 1, anchor: { path, side, lines: [line, line] }, body, push },
+    );
+  await page.goto(url);
+  const code = page.locator(".code");
+  await code.locator(".source").filter({ hasText: "label 2" }).first().waitFor();
+  const thread_id = await comment("head", 6, "Who reads this?", true);
+  await page.locator(".feedbackButton").click();
+  const row = page
+    .getByRole("listbox", { name: "Feedback" })
+    .getByRole("option")
+    .filter({ hasText: "Who reads this?" });
+  const stands = (text) => row.locator("strong").getByText(text, { exact: true }).waitFor();
+  const sign = () => row.locator(".sign-of").getAttribute("data-kind");
+  await stands("Push · for the next agent");
+  assert.equal(await sign(), "push");
+  // The agent has it from the moment its wait returns it.
+  const name = "a-session-with-a-name-of-more-than-fifty-characters";
+  agent("wait", { reviews: [review_id], until: "push" }, name);
+  await stands(`Push · received by ${name}`);
+  assert.equal(await sign(), "received");
+  await code.locator(".marker.received").waitFor();
+  // The name leaves the place its room, and can be read in full.
+  const wide = await row.evaluate((el) => {
+    const [place, state] = ["small", "strong"].map((s) => el.querySelector(s));
+    return [place.clientWidth / el.clientWidth, state.title];
+  });
+  assert.ok(wide[0] > 0.4, `the place has ${wide[0]} of the row`);
+  assert.equal(wide[1], `Push · received by ${name}`);
+  agent("reply", { thread_id, claim: true }, name);
+  await stands(`Taken by ${name}`);
+  await page.keyboard.press("Escape");
+
+  // An unchanged line in Unified has the comments of both sides, and the sign of the one
+  // that needs the person.
+  const old = await comment("base", 7, "On the old side");
+  const done = await comment("head", 7, "On the new side");
+  agent("reply", { thread_id: old, body: "Please look" });
+  agent("reply", { thread_id: done, state: "resolved" });
+  const both = code.locator(".marker.answered").filter({ hasText: "2" });
+  await both.waitFor();
+  await both.click();
+  await page.locator(".reply").filter({ hasText: "Please look" }).waitFor();
+  await page.keyboard.press("Escape");
+
+  // Nobody works on it once the review has ended.
+  agent("withdraw", { review_id });
+  await page.locator(".feedbackButton").click();
+  await stands("Push");
+  assert.equal(await sign(), "push");
+  await page.keyboard.press("Escape");
+}
