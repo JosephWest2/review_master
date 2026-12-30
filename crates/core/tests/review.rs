@@ -575,7 +575,7 @@ async fn two_revisions_step_by_step() {
     assert!(!old.checks["it_2"].carried);
     assert_eq!(old.threads[0].anchor.summary, "session.rs 61-64");
     assert!(!old.threads[0].outdated);
-    assert_eq!(old.response.unwrap().option.id, "approve");
+    assert_eq!(old.response.unwrap().option.unwrap().id, "approve");
 }
 
 #[tokio::test]
@@ -587,7 +587,7 @@ async fn flags_follow_delivered_reviews_and_stay_private() {
     assert!(db.inbox().await.unwrap().0[0].flagged);
     db.set_flag(id, false).await.unwrap();
     let answer = || ReaderAnswer {
-        option: "approve".into(),
+        option: Some("approve".into()),
         displayed: None,
         note: None,
         flag: Some(true),
@@ -884,7 +884,14 @@ async fn undo_replacement_and_drafts() {
         ["thread.created", "comment.added", "response.set"]
     );
     assert_eq!(
-        page.reviews[&id].response.as_ref().unwrap().option.id,
+        page.reviews[&id]
+            .response
+            .as_ref()
+            .unwrap()
+            .option
+            .as_ref()
+            .unwrap()
+            .id,
         "reject"
     );
     assert!(matches!(
@@ -930,7 +937,7 @@ async fn agent_decision_checks_the_revision_choice_and_reading_policy_before_clo
     close.option = None;
     assert!(matches!(
         attempt(close.clone()).await,
-        Err(Error::Invalid(_))
+        Err(Error::Precondition(Precondition::ReadAllItems))
     ));
     assert!(matches!(
         attempt(ReviewDecision {
@@ -1390,6 +1397,41 @@ async fn gate_matches_the_named_answer_only_on_that_review_and_latest_revision()
     clock.advance(15000);
     assert!(!matches_answer(&db, "tree", a, 1, "keep").await);
     assert!(matches_answer(&db, "tree", a, 2, "keep").await);
+}
+
+#[tokio::test]
+async fn a_response_without_an_option_reaches_the_agent_and_approves_nothing() {
+    let clock = Clock::default();
+    let db = clock.memory().await;
+    let id = submit(&db, "tree").await;
+    let answer = |note: Option<&str>| ReaderAnswer {
+        option: None,
+        displayed: None,
+        note: note.map(str::to_owned),
+        flag: None,
+    };
+    let respond = |note| db.respond_from(None, id, 1, answer(note), Value::Null);
+    respond(Some("Undone")).await.unwrap();
+    db.undo(id).await.unwrap();
+    respond(None).await.unwrap();
+    assert!(poll(&db, id, Until::Response).await.timed_out);
+    clock.advance(15000);
+    let page = poll(&db, id, Until::Response).await;
+    assert_eq!(names(&page), ["response.set"]);
+    let event = json!(page.events[0]);
+    assert_eq!(event["option"], Value::Null);
+    assert_eq!(event["note"], Value::Null);
+    assert!(event.as_object().unwrap().contains_key("option"));
+    let review = db.get(id).await.unwrap();
+    assert_eq!(review.status, Status::Responded);
+    assert!(review.response.unwrap().option.is_none());
+    for option in ["approve", "reject", "null", ""] {
+        assert!(!matches_answer(&db, "tree", id, 1, option).await);
+    }
+    assert!(matches!(
+        respond(None).await,
+        Err(Error::Conflict(Conflict::Answered))
+    ));
 }
 
 #[tokio::test]
@@ -2687,7 +2729,14 @@ async fn deadline_beats_withdrawal_and_gate_checks_scope_and_answer_separately()
         ["response.set", "review.withdrawn"]
     );
     assert_eq!(
-        db.get(id).await.unwrap().response.unwrap().option.id,
+        db.get(id)
+            .await
+            .unwrap()
+            .response
+            .unwrap()
+            .option
+            .unwrap()
+            .id,
         "approve"
     );
     assert!(
@@ -4173,7 +4222,7 @@ async fn review_additions_are_attributed_keyed_and_independent_of_the_answer() {
     let view = db.view(id, None).await.unwrap();
     assert_eq!(view.entry.review.status, Status::Responded);
     assert_eq!(view.entry.review.items.unread, 4);
-    assert_eq!(view.response.unwrap().option.id, "approve");
+    assert_eq!(view.response.unwrap().option.unwrap().id, "approve");
     assert_eq!(
         json!(view.revision.items[0].added_by),
         json!({"by":"agent","session":"s"})

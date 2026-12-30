@@ -437,7 +437,8 @@ pub struct Response {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_session: Option<String>,
     pub revision: u32,
-    pub option: Choice,
+    /// None when the reader finished without choosing one.
+    pub option: Option<Choice>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub repository_options: bool,
     pub note: Option<String>,
@@ -508,7 +509,7 @@ pub struct AgentReview {
 
 #[derive(Deserialize)]
 pub struct ReaderAnswer {
-    pub option: String,
+    pub option: Option<String>,
     pub displayed: Option<Choice>,
     pub note: Option<String>,
     #[serde(default)]
