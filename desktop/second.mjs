@@ -276,6 +276,33 @@ async function sameHeight(page, url) {
       const last = await y(code, text);
       const seen = JSON.stringify({ first, last, wrap, share });
       assert.ok(Math.abs(last - first) <= 1.5, `Closing moved the line: ${seen}`);
+      if (wrap) continue;
+      // A scroll as the pane goes, before the code is drawn at its new size, stays.
+      for (const by of [130, -130]) {
+        await press("v");
+        await pane.locator(".currentRange").filter({ hasText: "function add249" }).waitFor();
+        await frames(page);
+        await page.evaluate((by) => {
+          window.scrolled = new Promise((done) => {
+            const code = document.querySelector("#source");
+            const closed = new MutationObserver(() => {
+              if (document.querySelector(".secondPane")) return;
+              closed.disconnect();
+              code.scrollTop += by;
+              done(code.scrollTop);
+            });
+            closed.observe(document.querySelector(".panes"), { childList: true });
+          });
+        }, by);
+        await press("q");
+        const to = await page.evaluate(() => window.scrolled);
+        await frames(page);
+        await frames(page);
+        const now = await code.evaluate((el) => el.scrollTop);
+        assert.ok(Math.abs(now - to) <= 1.5, `Closing undid a scroll of ${by}: ${now}, not ${to}`);
+        await code.evaluate((el, by) => el.scrollBy(0, -by), by);
+        await frames(page);
+      }
     }
   }
   await press("y");
