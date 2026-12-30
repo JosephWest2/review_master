@@ -9,8 +9,8 @@
   width: var(--sign-width, 1.2rem);
   height: var(--sign-height, 1.08rem);
   color: var(--paper);
-  background: var(--fill, var(--note));
-  border: 1px solid var(--fill, var(--note));
+  background: var(--sign-fill, var(--note));
+  border: 1px solid var(--sign-fill, var(--note));
   border-radius: 0.3rem 0.3rem 0.3rem 0;
   font:
     700 0.78rem / 1 system-ui,
@@ -32,13 +32,13 @@
     top: 90%;
     left: -1px;
     border: 0.17rem solid transparent;
-    border-left-color: var(--fill, var(--note));
-    border-top-color: var(--fill, var(--note));
+    border-left-color: var(--sign-fill, var(--note));
+    border-top-color: var(--sign-fill, var(--note));
   }
 }
 /* Most of them only say that they are there. */
 .sign-of[data-kind="comment"] {
-  --fill: color-mix(in srgb, var(--note) 75%, var(--code-paper));
+  --sign-fill: color-mix(in srgb, var(--note) 75%, var(--code-paper));
 }
 .sign-of:is([data-kind="draft"], [data-kind="held"], [data-kind="push"]) {
   color: var(--note);
