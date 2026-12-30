@@ -432,6 +432,7 @@ export function Code(props: {
     const abort = new AbortController();
     let viewer: Viewer | undefined;
     onCleanup(() => {
+      if (viewer) host.dispatchEvent(new Event("rvw-leaves"));
       abort.abort();
       viewer?.destroy();
       // The first tree selection replaces a placeholder, not an open file.
