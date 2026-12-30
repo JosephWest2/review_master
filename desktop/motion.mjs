@@ -39,9 +39,12 @@ function review(root, env, rvw) {
   return { url, withdraw };
 }
 
+// These light up as a whole, for their first button too.
+const rows = ":is(.item, .rangeRow, .entry, .repository)";
+
 // Lists what takes a click but looks the same under the pointer.
 async function plain(page, cdp) {
-  await page.evaluate(() => {
+  await page.evaluate((rows) => {
     const top = [...document.querySelectorAll("dialog[open]")].at(-1) ?? document;
     const known = 'button, select, summary, [type="checkbox"], [type="color"], .pressable';
     const pointer = (el) => getComputedStyle(el).cursor === "pointer";
@@ -50,11 +53,12 @@ async function plain(page, cdp) {
       // A label's box shows the change. The backdrop only closes the panel,
       // and the overview has its own cursor.
       if (!found || el.matches("label:not(.pressable), .scrim, .marks, :disabled")) continue;
+      if (el.matches(`${rows} > button:first-of-type`)) continue;
       if (el.checkVisibility() && !el.closest("[inert]")) el.dataset.control = "";
     }
-  });
+  }, rows);
   const fills = () =>
-    page.evaluate(() => {
+    page.evaluate((rows) => {
       const paint = new OffscreenCanvas(1, 1).getContext("2d");
       return [...document.querySelectorAll("[data-control]")].map((el) => {
         const parents = [];
@@ -67,30 +71,36 @@ async function plain(page, cdp) {
           name: `${el.localName}.${el.className} ${el.ariaLabel ?? el.textContent.trim()}`,
           fill: [...paint.getImageData(0, 0, 1, 1).data],
           pointer: getComputedStyle(el).cursor === "pointer",
+          row: el.matches(rows),
         };
       });
-    });
+    }, rows);
   const { root } = await cdp.send("DOM.getDocument", { depth: 0 });
   const force = async (selector, forcedPseudoClasses) => {
     const { nodeIds } = await cdp.send("DOM.querySelectorAll", { nodeId: root.nodeId, selector });
     for (const nodeId of nodeIds)
       await cdp.send("CSS.forcePseudoState", { nodeId, forcedPseudoClasses });
   };
-  // A row that lights up as a whole is lit before the pointer is on a button in it.
-  await force(".entry", ["hover"]);
+  // A row is lit before the pointer is on a button in it, and stays so while that
+  // is pressed.
+  const dark = await fills();
+  await force(rows, ["hover"]);
   const rest = await fills();
+  await force(rows, ["hover", "active"]);
+  const down = await fills();
   await force("[data-control]", ["hover"]);
   const hover = await fills();
-  await force("[data-control]", ["hover", "active"]);
+  await force(`[data-control]:not(${rows})`, ["hover", "active"]);
   const press = await fills();
-  await force("[data-control], .entry", []);
+  await force(`[data-control], ${rows}`, []);
   await page.evaluate(() => {
     for (const el of document.querySelectorAll("[data-control]")) delete el.dataset.control;
   });
   const close = (a, b) => a.fill.reduce((sum, v, i) => sum + Math.abs(v - b.fill[i]), 0) < 12;
-  const same = rest.filter(
-    (el, i) => !el.pointer || close(el, hover[i]) || close(hover[i], press[i]),
-  );
+  const same = rest.filter((el, i) => {
+    const [off, over, pressed] = el.row ? [dark[i], el, down[i]] : [el, hover[i], press[i]];
+    return !el.pointer || close(off, over) || close(over, pressed);
+  });
   return { count: rest.length, same: same.map(({ name }) => name) };
 }
 
