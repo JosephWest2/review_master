@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 import { stallFileLinks } from "./documentation.mjs";
 import { atTheName, closeSecond, moveToName, point, rowKeys } from "./navigation.mjs";
-import { liveBody, routesApply, settles } from "./responses.mjs";
+import { liveBody, routesApply, settles, whole } from "./responses.mjs";
 
 // Small wire fixture independent of the reader's decoder. The two identically
 // named exports are deliberately impossible to distinguish from obj's type.
@@ -757,7 +757,7 @@ async function otherIndexes(page, review, run, attach) {
   // What follows starts from the submitted comparison.
   await page.mouse.move(8, 8);
   await press("Escape");
-  await page.getByRole("button", { name: "Submitted", exact: true }).click();
+  await whole(page).click();
   await page.getByRole("button", { name: "At", exact: true }).filter({ hasText: "HEAD" }).waitFor();
   if (!(await page.locator(".code.split").count())) await press("s");
   await page.locator(".code.split .source").first().waitFor();

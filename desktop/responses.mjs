@@ -28,6 +28,23 @@ export async function setLayout(page, name) {
   await page.locator(".menu:popover-open button").filter({ hasText: name }).press("Enter");
   await page.keyboard.press("Escape");
 }
+// The top bar says so when the newest changes of a review are not on screen, or not
+// as the agent sent them. A click leads to them.
+export const news = (page) =>
+  page.locator(".standing button").filter({ hasText: "The agent has sent changes" });
+export const whole = (page) =>
+  page.locator(".standing button").filter({ hasText: "Back to the whole review" });
+// Summary has what changed since a revision, and the revisions themselves.
+export async function since(page, revision) {
+  await page.locator(".summaryToggle").click();
+  await page.locator(".revisions summary").click();
+  await page.locator(".revisions").getByLabel(`What changed since revision ${revision}`).click();
+}
+export async function openRevision(page, revision) {
+  await page.locator(".summaryToggle").click();
+  await page.locator(".revisions summary").click();
+  await page.locator(".revisions").getByLabel(`Open revision ${revision}`).click();
+}
 
 // The key for the editor does nothing until the page knows that the file is on disk.
 export const editorReady = (page) =>

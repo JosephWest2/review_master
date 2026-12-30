@@ -556,8 +556,12 @@ header {
   padding: 0.19rem 0.5rem;
   border-radius: 0.3rem;
 }
-.summaryToggle {
+:is(.summaryToggle, .feedbackButton) {
   font-weight: 500;
+}
+.feedbackButton .says {
+  margin-left: -0.15rem;
+  max-width: 16rem;
 }
 .summaryToggle svg {
   color: var(--muted);
@@ -568,10 +572,12 @@ header {
 .summaryToggle:where(:hover, [aria-expanded="true"]) svg {
   color: inherit;
 }
+/* The line between two answers stands before the first one too. */
 .answerDivider {
-  height: 1.65rem;
+  align-self: stretch;
   width: 1px;
   flex: none;
+  margin-left: 0.5rem;
   background: var(--edge);
 }
 /* Reserve enough for a short answer. A longer one shares the row with the title. */
@@ -602,6 +608,63 @@ header {
 .top .hold > :last-child {
   flex: none;
 }
+/* What is on screen instead of the newest version, and the way back. It has the room
+   that is left, and says less where that is little. */
+.standing {
+  align-self: stretch;
+  display: flex;
+  min-width: 7rem;
+  container-type: inline-size;
+}
+.standing button {
+  min-width: 0;
+  flex: 0 1 auto;
+}
+.standing :is(.link, svg) {
+  flex: none;
+}
+.standing .short,
+.standing svg {
+  display: none;
+}
+@container (max-width: 29rem) {
+  .standing svg {
+    display: block;
+    color: var(--blue);
+  }
+  .standing .link {
+    display: none;
+  }
+}
+/* Two buttons need the short words sooner. What is on screen comes first. */
+@container (max-width: 29rem) {
+  .standing:has(.newest) .short {
+    display: block;
+  }
+  .standing:has(.newest) .long {
+    display: none;
+  }
+}
+@container (max-width: 20rem) {
+  .standing .newest span {
+    display: none;
+  }
+}
+.standing .newest {
+  flex: none;
+}
+.standing :where(.newest) svg {
+  display: block;
+  color: inherit;
+}
+@container (max-width: 17rem) {
+  .standing .short {
+    display: block;
+  }
+  .standing .long {
+    display: none;
+  }
+}
 .answers {
   overflow: hidden;
   /* Keep the revision and repository links inside their click targets. */
@@ -622,6 +685,12 @@ header {
 }
 .tight + .compact {
   display: inline-flex;
+}
+.top > .compact,
+.answers .answer {
+  --rest: transparent;
+  --over: var(--hover-here);
+  --down: var(--press-here);
 }
 .workspace {
   align-items: stretch;
@@ -1357,12 +1426,11 @@ main {
     (var(--digits, 3) + 1.5) *
     1ch +
     1.2rem,
-    /* Two marks of 8px, however small the text is. */
+    /* 24px to click on, or two marks of 9px, however small the text is. */
     var(--digits, 3) *
     1ch +
-    0.51rem +
-    16px +
-    var(--mark-left)
+    0.45rem +
+    24px
   );
   /* Clear of the 4px stripe beside listed lines. */
   --mark-left: 5px;
@@ -1970,6 +2038,32 @@ dialog.leaving {
   flex-wrap: wrap;
   margin-bottom: 1rem;
 }
+.revisions {
+  display: grid;
+  justify-items: start;
+  gap: 0.5rem;
+  margin-bottom: 1rem;
+  font-size: 1rem;
+  > :last-child {
+    width: 100%;
+  }
+  summary {
+    color: var(--blue);
+  }
+  ul {
+    margin: 0.35rem 0 0;
+    padding: 0;
+    list-style: none;
+  }
+  li {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.35rem;
+    padding: 0.2rem 0.35rem;
+    border-bottom: 1px solid var(--line);
+  }
+}
 .reason {
   margin-bottom: 0.8em;
 }
@@ -2230,14 +2324,33 @@ textarea {
   grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr);
   grid-template-rows: 4.9rem minmax(0, 1fr);
 }
+/* The search box stays in the middle, whatever stands beside it, as long as there is
+   room. */
 .launcher header {
+  --inset: 2rem;
   grid-column: 1 / -1;
-  padding: 0 0 0 2rem;
+  display: grid;
+  grid-template-columns:
+    minmax(max-content, 1fr) minmax(0, 49rem)
+    minmax(max-content, 1fr);
+  padding: 0 0 0 var(--inset);
+}
+.launcher .start {
+  display: flex;
+  align-items: center;
+  align-self: stretch;
+  gap: 1rem;
+}
+/* Its text stands over the left edge of what is below. */
+.launcher .back {
+  --side: min(1.3rem, var(--inset));
+  margin-left: calc(-1 * var(--side));
+  padding-left: var(--side);
+}
+.launcher header .settingsButton {
+  justify-self: end;
 }
 .launcher input {
-  flex: 1;
-  max-width: 49rem;
-  margin: auto;
   font-size: 1.08rem;
   padding: 0.6rem 1rem;
   border-radius: 0.7rem;
@@ -2427,7 +2540,8 @@ textarea {
   padding: 0.65rem 1rem;
 }
 @container window (max-width: 59.08rem) {
-  .top:has(> .link, > .hold) .summaryToggle span {
+  .top:has(> .link, > .hold) .summaryToggle span,
+  .feedbackButton:has(.says) .word {
     display: none;
   }
 }
@@ -2451,7 +2565,8 @@ textarea {
   .top .hold > .cut {
     max-width: 100%;
   }
-  .summaryToggle span {
+  .summaryToggle span,
+  .feedbackButton .word {
     display: none;
   }
 }
@@ -2514,7 +2629,7 @@ textarea {
     align-content: start;
   }
   .launcher header {
-    padding-left: 1rem;
+    --inset: 1rem;
   }
   .launcher header input {
     margin-block: 1rem;
@@ -2528,7 +2643,7 @@ textarea {
   .queue[aria-busy="true"] + .repos {
     display: none;
   }
-  footer > button:nth-child(n + 4):not(.indexSource) {
+  footer > button:nth-child(n + 3):not(.indexSource) {
     display: none;
   }
 }

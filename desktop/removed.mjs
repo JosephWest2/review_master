@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, readdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { frames, moveToName, point } from "./navigation.mjs";
-import { comparison, layout, routesApply, setLayout } from "./responses.mjs";
+import { comparison, layout, routesApply, setLayout, since } from "./responses.mjs";
 
 // What is open or marked stays while other files change, and the page goes on
 // after it. The code is on screen in every frame of that.
@@ -2022,8 +2022,7 @@ export async function removedLines(page, { dir, git, agent, config, copied }, ph
   agent("revise", { review_id, head: "WORKTREE" });
   await page.goto(url);
   const open = async (revision, count) => {
-    await button("Compare with").click();
-    await page.locator(".picker button").filter({ hasText: revision }).first().click();
+    await since(page, revision);
     if (count === 60) {
       await page.locator('.file[data-path="gone.js"]').click();
       await setLayout(page, "New only");
@@ -2031,10 +2030,10 @@ export async function removedLines(page, { dir, git, agent, config, copied }, ph
     await button(`Show ${count} removed lines`).click();
     await shown("cut1");
   };
-  await open("Revision 1", 60);
+  await open(1, 60);
   await row("cut7").locator(".source").click();
   await active("cut7").waitFor();
-  await open("Revision 2", 80);
+  await open(2, 80);
   await active("more1").waitFor();
   phase("client live tree");
   await liveTree(page, { dir, git, put, some, config }, phase);

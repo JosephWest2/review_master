@@ -55,25 +55,90 @@ export interface Thread {
   intent?: string; // Legacy display only.
 }
 
+// What a person has written and not sent, or as it will be: held or not.
+export function unsaved(
+  data: Anchor,
+  body: string,
+  push: boolean,
+  draft = true,
+): Thread {
+  const location = { data, summary: "" };
+  return {
+    id: "",
+    revision: null,
+    state: "open",
+    claimed_by: null,
+    addressed_in: null,
+    outdated: false,
+    original: location,
+    anchor: location,
+    comments: [{ by: "human", at: 0, body, draft, push }],
+  };
+}
+
 export function answer(t: Thread) {
   return t.comments.findIndex((c, i) => i > 0 && c.by === "agent" && !c.draft);
 }
 
-// What a list says of a thread, and whether it is the person's turn (0), an
-// agent's (1) or nobody's (2). Either can also set the state without a word.
-export function standing(t: Thread) {
+// Each has a sign of its own in feedback.css: "push" waits for the next agent, and
+// "heard" is a push while an agent waits for it.
+export type Kind =
+  | "draft"
+  | "held"
+  | "comment"
+  | "push"
+  | "heard"
+  | "taken"
+  | "answered"
+  | "resolved";
+
+// Where a comment stands, for its mark, its box and the list. The rank says whether
+// it is the person's turn (0), an agent's (1) or nobody's (2). `heard` says whether an
+// agent waits for pushes here, and is undefined if that is not known.
+export function standing(
+  t: Thread,
+  heard?: boolean,
+): { kind: Kind; text: string; rank: number } {
   const said = t.comments.filter((c) => !c.draft);
+  const held = t.comments.length - said.length;
+  if (!said.length)
+    return {
+      kind: "held",
+      text: `Held${held > 1 ? ` · ${held}` : ""}`,
+      rank: 1,
+    };
+  const at = published(t, said, heard);
+  if (!held) return at;
+  return { ...at, kind: "held", text: `${at.text} · ${held} held` };
+}
+function published(
+  t: Thread,
+  said: Comment[],
+  heard?: boolean,
+): ReturnType<typeof standing> {
   const replied = said.at(-1)?.by === "human";
-  if (!said.length) return { text: "Held", rank: 1 };
+  const answered = answer(t) >= 0;
   if (t.state === "resolved") {
-    const last = replied && answer(t) >= 0 ? " · You replied" : "";
-    return { text: `Resolved${last}`, rank: 2 };
+    const last = replied && answered ? " · You replied" : "";
+    return { kind: "resolved", text: `Resolved${last}`, rank: 2 };
   }
-  if (t.person_last || (replied && t.state === "open"))
-    return { text: "Waiting", rank: 1 };
-  if (t.state === "addressed") return { text: "Addressed", rank: 0 };
-  if (t.state === "declined") return { text: "Declined", rank: 0 };
-  return { text: answer(t) < 0 ? "No answer" : "Answered", rank: 0 };
+  if (t.person_last || (replied && t.state === "open")) {
+    const rank = 1;
+    if (t.claimed_by)
+      return { kind: "taken", text: `Taken by ${t.claimed_by}`, rank };
+    // Only the push itself goes to who waits for pushes, and not what follows it.
+    if (!said[0].push || answered)
+      return { kind: "comment", text: "Sent", rank };
+    if (heard) return { kind: "heard", text: "Push · agent waiting", rank };
+    const next = heard === undefined ? "" : " · for the next agent";
+    return { kind: "push", text: `Push${next}`, rank };
+  }
+  const text = {
+    addressed: "Addressed",
+    declined: "Declined",
+    open: answered ? "Answered" : "From an agent",
+  }[t.state];
+  return { kind: "answered", text, rank: 0 };
 }
 
 // A comment on code the review does not hold has only its source.

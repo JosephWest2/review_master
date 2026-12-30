@@ -45,8 +45,9 @@ setting does stands beside it in Settings. What is decided but not built is in [
 - Answer with a button in the header, or with `r` and the answer's number, and add a note if you like. An
   agent can also record your answer for you. *Undo* takes an answer back for 15 seconds
   (`review.undo_ms`). Then the agent gets it, with the comments you held.
-- A new revision arrives as a notice, and you switch when you choose. *Revision* goes back to older ones,
-  and *Previous revision* shows what changed since the last.
+- The bar says when the agent has sent changes, and you switch when you choose. *Summary* and the command
+  list show what changed since an earlier revision and open older ones. `viewer.revisions_in_bar` puts
+  both above the code.
 - You can look at any other comparison in a review. Checks and the answer stay with the submitted one.
 
 ## Reading code

@@ -14,8 +14,10 @@ const icons = {
   down: "m6 9 6 6 6-6",
   // Turns down when its section is open.
   arrow: "m9 6 6 6-6 6",
+  left: "m15 6-6 6 6 6",
   right: "m9 6 6 6-6 6",
   summary: "M6 3h9l4 4v14H5V3h1m8 0v5h5M9 12h6m-6 4h5",
+  feedback: "M4 4h16v12h-9l-5 4v-4H4z",
   copy: "M9 9h11v11H9zM5 15H4V4h11v1",
   editor: "M14 4H4v16h16V10M10 14 21 3m-7 0h7v7",
   unified: "M3 4h18v16H3zM7 9.5h10M7 14.5h10",

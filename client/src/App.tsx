@@ -299,7 +299,10 @@ export function App() {
     if (compactWindow()) setSidebar(false);
   };
   const [hidden, setHidden] = starting("viewer.hide_read");
-  const [summary, setSummary] = createSignal<boolean | "note">(false);
+  const [summary, setSummary] = createSignal<boolean | "revisions" | "note">(
+    false,
+  );
+  const summing = () => !!summary() && summary() !== "note";
   const [expanded, setExpanded] = createSignal(false);
   const [panel, setPanel] = createSignal<Panel>();
   const [choice, setChoice] = createSignal<Choice>();
@@ -427,7 +430,7 @@ export function App() {
   }
   function toggleSummary() {
     setIndexes();
-    setSummary(summary() !== true);
+    setSummary(!summing());
   }
   function wholeNote() {
     setIndexes();
@@ -438,7 +441,7 @@ export function App() {
   // Whether the reviews have been read at all.
   const [initialized, setInitialized] = createSignal(false);
   const [ready, setReady] = createSignal(false);
-  const [previousBase, setPreviousBase] = createSignal<string>();
+  const [comparedBase, setComparedBase] = createSignal<string>();
   const [touched, setTouched] = createSignal<{
     at: Comparison;
     ids: string[];
@@ -954,7 +957,9 @@ export function App() {
     const title = () => {
       const { mode, title, latest_revision: n } = waits(r.id)?.review ?? r;
       const kind = mode === "blocking" ? "Blocking review" : "New review";
-      return `${kind} · ${n > 1 ? `Revision ${n} · ` : ""}${title}`;
+      const changes =
+        mode === "blocking" ? `${kind} · New changes` : "New changes";
+      return `${n > 1 ? changes : kind} · ${title}`;
     };
     setMessages((messages) => [
       ...messages.filter((m) => m.review !== r.id),
@@ -1806,8 +1811,8 @@ export function App() {
   function comparison(base_revision?: number | null, seek = false) {
     const { review_id, revision } = snapshot();
     const submitted = { review_id, revision, base_revision };
-    // Only Submitted resets both sides. Copy an earlier head as the base
-    // of the current exploration without resolving its head again.
+    // Only the way back to the whole review resets both sides. Copy an earlier
+    // head as the base of the current exploration without resolving its head again.
     if (shot() && base_revision !== undefined)
       choose(
         base_revision === null ? { compare: null } : { restore: submitted },
@@ -2061,7 +2066,6 @@ export function App() {
       } else if (replace && !startup) update(next);
       else remember(next, startup);
       if (openSince.side <= asked) dismissSidebar();
-      setPreviousBase(undefined);
       focusNext = !place() || !replace || restore || focusInCode();
       drawn = !hasRows(next);
       batch(() => {
@@ -2120,17 +2124,6 @@ export function App() {
           // Then nobody chose it.
           agent: startup && !!session.requested,
         }).catch(fail);
-      if (revision.revision > 1) {
-        request<View>("get_review", {
-          ...snapshot,
-          revision: revision.revision - 1,
-        })
-          .then((v) => {
-            if (navigation === id)
-              setPreviousBase(v.revision.payload.base?.commit ?? "");
-          })
-          .catch(fail);
-      }
     } catch (error) {
       if (navigation === id) {
         // Leave the show unacknowledged. The event stream backs off and
@@ -3478,6 +3471,24 @@ export function App() {
         run: toggleSummary,
       },
       {
+        id: "changes_since",
+        name: comparedSince()
+          ? wayBack()
+          : num() > 1
+            ? `What changed since revision ${lastSeen()}`
+            : undefined,
+        enabled: num() > 1,
+        run: () => (comparedSince() ? whole() : since(lastSeen())),
+      },
+      {
+        id: "revisions",
+        enabled: latest() > 1,
+        run: () => {
+          setIndexes();
+          setSummary("revisions");
+        },
+      },
+      {
         id: "read_note",
         enabled: !!current()?.note,
         run: () => (summary() === "note" ? setSummary(false) : wholeNote()),
@@ -3883,6 +3894,94 @@ export function App() {
     });
   const latest = () => review()?.latest_revision ?? 1;
   const stale = () => num() !== latest();
+  const outcome = () => {
+    const label = view()?.response?.option.label ?? review()?.status;
+    return stale() ? `${label} · Revision ${num()}` : label;
+  };
+  // Whoever comes back has read the one that they answered.
+  const lastSeen = () => {
+    const seen = view()?.answered?.revision ?? 0;
+    return seen && seen < num() ? seen : num() - 1;
+  };
+  // Whether the code is that of the revision, whatever it is compared with.
+  const ownCode = () => {
+    const head = shot()?.revision.payload.head;
+    if (!head) return true;
+    return !head.live && head.tree === rev()?.payload.head.tree;
+  };
+  const comparedSince = () => (ownCode() ? place()?.base_revision : undefined);
+  const whole = () => compareWith(submittedBase());
+  const since = (n: number) =>
+    compareWith({
+      name: `Revision ${n}`,
+      run: () => {
+        const { review_id, revision } = snapshot();
+        changeSnapshot({ review_id, revision, base_revision: n, seek: true });
+      },
+    });
+  // Summary covers the code that it leads to.
+  const fromSummary =
+    <T extends unknown[]>(go: (...to: T) => void) =>
+    (...to: T) => {
+      setSummary(false);
+      go(...to);
+      focusReader();
+    };
+  // The base of the revision that this one is compared with. A jump to a change or
+  // another file keeps it.
+  const against = createMemo(() => {
+    const { review_id, base_revision } = snapshot();
+    return base_revision ? `${review_id}/${base_revision}` : undefined;
+  });
+  createEffect(
+    on(against, (asked) => {
+      setComparedBase(undefined);
+      if (!asked) return;
+      const { review_id, base_revision: revision } = snapshot();
+      request<View>("get_review", { review_id, revision })
+        .then((v) => {
+          if (against() === asked)
+            setComparedBase(v.revision.payload.base?.commit ?? "");
+        })
+        .catch(fail);
+    }),
+  );
+  // Whether the revision is on screen as the agent sent it.
+  const asSent = () => !shot() && place()?.base_revision === undefined;
+  const wayBack = () =>
+    stale() ? `Back to revision ${num()}` : "Back to the whole review";
+  // The way to the newest revision, from an older one.
+  const toNewest = () => {
+    if (!stale()) return;
+    const news = !entry()?.opened;
+    return {
+      text: news
+        ? "The agent has sent changes"
+        : `Revision ${num()} of ${latest()}`,
+      short: news ? "New changes" : `Revision ${num()}`,
+      action: news ? "Open the new version" : "Back to the newest",
+      news,
+      run: () => switchTo(latest()),
+    };
+  };
+  // What is on screen instead of the newest revision as the agent sent it, and
+  // the way back.
+  const standing = createMemo(() => {
+    if (!review()) return;
+    if (asSent()) return toNewest();
+    const from = comparedSince();
+    const other = compared() ? "Another comparison" : "No comparison";
+    const changes = stale()
+      ? `What changed from revision ${from} to ${num()}`
+      : `What changed since revision ${from}`;
+    return {
+      text: from ? changes : other,
+      short: from ? `Since revision ${from}` : other,
+      action: wayBack(),
+      news: false,
+      run: whole,
+    };
+  });
   return (
     <div class="app">
       <Show when={view()}>
@@ -3931,20 +4030,50 @@ export function App() {
                   </button>
                 )}
               </Show>
-              <Show when={review() && stale()}>
-                <button
-                  type="button"
-                  class="link"
-                  title={`Revision ${num()} · Open newer revision ${latest()}`}
-                  onClick={() => switchTo(latest())}
-                >
-                  <span class="cut">
-                    Revision {num()} · Open newer revision
-                  </span>{" "}
-                  {latest()}
-                </button>
-              </Show>
-              <div class="spacer" />
+              {/* What it says comes and goes, and moves nothing beside it. */}
+              <div class="spacer" classList={{ standing: !!review() }}>
+                <Show when={standing()}>
+                  {(now) => (
+                    <button
+                      type="button"
+                      aria-label={`${now().text} · ${now().action}`}
+                      title={`${now().text} · ${now().action}`}
+                      onClick={() => now().run()}
+                    >
+                      <span
+                        class="cut long"
+                        classList={{ warning: now().news }}
+                      >
+                        {now().text}
+                      </span>
+                      <span
+                        class="cut short"
+                        classList={{ warning: now().news }}
+                      >
+                        {now().short}
+                      </span>
+                      <span class="link">{now().action}</span>
+                      <Icon name={now().news ? "right" : "close"} />
+                    </button>
+                  )}
+                </Show>
+                {/* Beside what is on screen, the newest has a short form. */}
+                <Show when={!asSent() && toNewest()}>
+                  {(to) => (
+                    <button
+                      type="button"
+                      class="newest"
+                      classList={{ warning: to().news }}
+                      aria-label={to().action}
+                      title={to().action}
+                      onClick={() => to().run()}
+                    >
+                      <span>{to().news ? to().short : "Newest"}</span>
+                      <Icon name="right" />
+                    </button>
+                  )}
+                </Show>
+              </div>
               <button
                 type="button"
                 class="settingsButton"
@@ -3959,6 +4088,7 @@ export function App() {
               >
                 <Icon name="settings" />
               </button>
+              <comments.Toggle />
               <Show when={reviewing()}>
                 {(reviewData) => (
                   <>
@@ -3967,7 +4097,7 @@ export function App() {
                       class="summaryToggle"
                       aria-label="Summary"
                       title="Summary"
-                      aria-expanded={summary() === true}
+                      aria-expanded={summing()}
                       onClick={toggleSummary}
                     >
                       <Icon name="summary" />
@@ -3976,6 +4106,10 @@ export function App() {
                     <Show when={entry()?.held}>
                       <Hold
                         entry={reviewData().entry}
+                        named={
+                          stale() ||
+                          reviewData().entry.held?.response.revision !== num()
+                        }
                         undo={() => undo(reviewData().entry)}
                       >
                         <span class="answerDivider" aria-hidden="true" />
@@ -3988,10 +4122,9 @@ export function App() {
                           <span
                             class="response cut"
                             classList={{ statusOnly: !data().response }}
-                            title={`${data().response?.option.label ?? review()?.status} · Revision ${num()}`}
+                            title={outcome()}
                           >
-                            {data().response?.option.label ?? review()?.status}{" "}
-                            · Revision {num()}
+                            {outcome()}
                           </span>
                         </Show>
                       }
@@ -4141,7 +4274,9 @@ export function App() {
                     <h1 class="cut" title={rev()?.title}>
                       {rev()?.title}
                     </h1>
-                    <Show when={review()}>
+                    <Show
+                      when={review() && behaviour("viewer.revisions_in_bar")}
+                    >
                       <Show when={latest() > 1}>
                         <span class="revision">
                           <select
@@ -4175,9 +4310,11 @@ export function App() {
                       <Show when={num() > 1}>
                         <button
                           type="button"
-                          onClick={() => compareWith(earlier(num() - 1, true))}
+                          aria-label={`What changed since revision ${num() - 1}`}
+                          title={`What changed since revision ${num() - 1}`}
+                          onClick={() => since(num() - 1)}
                         >
-                          Previous revision
+                          Since revision {num() - 1}
                         </button>
                       </Show>
                     </Show>
@@ -4194,26 +4331,13 @@ export function App() {
                         if (at !== undefined) run();
                         else compareWith({ name: compare ?? undefined, run });
                       }}
+                      revisions={behaviour("viewer.revisions_in_bar")}
                       revision={(n) => compareWith(earlier(n, true))}
                       focus={focusReader}
                       bind={(fn) => {
                         compare = fn;
                       }}
                     />
-                    <Show
-                      when={
-                        review() &&
-                        (shot() || place()?.base_revision !== undefined)
-                      }
-                    >
-                      <button
-                        type="button"
-                        class="link"
-                        onClick={() => compareWith(submittedBase())}
-                      >
-                        Submitted
-                      </button>
-                    </Show>
                     <div class="fileBar">
                       <div class="pathSlot">
                         <button
@@ -4307,9 +4431,8 @@ export function App() {
                 </div>
                 <Show
                   when={
-                    previousBase() !== undefined &&
-                    place()?.base_revision === num() - 1 &&
-                    previousBase() !== (rev()?.payload.base?.commit ?? "")
+                    comparedBase() !== undefined &&
+                    comparedBase() !== (rev()?.payload.base?.commit ?? "")
                   }
                 >
                   <div class="banner">The submitted base also changed.</div>
@@ -4412,6 +4535,7 @@ export function App() {
                 </Code>
                 <follow.Status />
               </main>
+              <comments.Menu />
               {/* A new version stays in the same panel, which keeps the focus. */}
               <Show when={indexes()}>
                 <Indexes
@@ -4440,9 +4564,17 @@ export function App() {
                   </Box>
                 )}
               </Show>
-              <Show when={summary() === true}>
+              <Show when={summing()}>
                 <Summary
                   view={data() as View}
+                  revisions={summary() === "revisions"}
+                  since={lastSeen()}
+                  shown={!!comparedSince()}
+                  asSent={asSent()}
+                  back={wayBack()}
+                  whole={fromSummary(whole)}
+                  changes={fromSummary(since)}
+                  read={fromSummary(switchTo)}
                   close={() => setSummary(false)}
                   changeMode={(mode) =>
                     act("amend_review", {
@@ -4469,8 +4601,18 @@ export function App() {
                 }
               />
               <session.Controls />
-              <button type="button" onClick={() => search.start("all")}>
-                Search
+              <button
+                type="button"
+                title={tip(
+                  "Search all files",
+                  "find",
+                  " · ",
+                  " searches the open file",
+                )}
+                onClick={() => search.start("all")}
+              >
+                <Keys id="find_all" first />
+                Search all files
               </button>
               <button
                 type="button"
@@ -4496,7 +4638,8 @@ export function App() {
               <span class="cut">
                 {/* In here it takes no room from the buttons, which could wrap. */}
                 <output>{building()}</output>
-                {named()} {review() ? ` · Revision ${num()}` : ""}
+                {named()}{" "}
+                {standing() && ownCode() ? ` · Revision ${num()}` : ""}
               </span>
               <Show when={git()}>
                 <button
