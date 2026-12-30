@@ -719,12 +719,37 @@ export async function readReview(page, root, env, rvw) {
     await noteButton("Collapse").waitFor();
   }
   assert.equal(await page.evaluate(() => window.covered), undefined);
-  // A card that opened by itself leaves the page keys to the code.
+  // A card that opened by itself leaves the page keys to the code. The pointer is on
+  // neither of them, and moved before the card came.
+  await page.mouse.move(8, 8);
+  await page.keyboard.press("j");
+  await at("basket/count.txt", "line 3");
+  await page.keyboard.press("k");
+  await at("store/count.txt", "line 60");
+  await noteButton("Collapse").waitFor();
   await page.keyboard.press("PageDown");
   await page.waitForFunction(
     () => !/line 60$/.test(document.querySelector(".code .row.active").textContent),
   );
   assert.equal(await page.locator(".note.expanded").evaluate((el) => el.scrollTop), 0);
+  // What was open before it closes first, and nothing of the card shows under Summary.
+  const over = page.getByRole("region", { name: "Review summary" });
+  for (const first of ["newest", "pointed"]) {
+    await changeAndRead(page, { "viewer.close_first": first });
+    await page.keyboard.press("i");
+    await over.hover();
+    await page.keyboard.press("j");
+    await at("basket/count.txt", "line 3");
+    await page.keyboard.press("k");
+    await at("store/count.txt", "line 60");
+    await noteButton("Expand").waitFor();
+    await page.keyboard.press("q");
+    await over.waitFor({ state: "hidden" });
+    await noteButton("Collapse").waitFor();
+    await page.keyboard.press("q");
+    await noteButton("Expand").waitFor();
+  }
+  await page.mouse.move(8, 8);
   // It gives way when the window leaves no room beside the lines, and comes back with it.
   await page.keyboard.press("j");
   await noteButton("Collapse").waitFor();

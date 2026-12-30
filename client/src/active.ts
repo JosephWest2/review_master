@@ -15,6 +15,9 @@ interface Keys {
   // It can open without the reader asking. The keys that move stay with the code
   // until the reader turns to it.
   unasked?: boolean;
+  // It opens by itself as the reader goes on. It closes after what is open already, and
+  // leaves the keys that move where they are, until the reader turns to it.
+  behind?: boolean;
 }
 interface Thing extends Keys {
   el: HTMLElement;
@@ -155,6 +158,11 @@ function use(target: EventTarget | null) {
   leave();
   still = { x, y };
   turnTo(spot);
+  // Then it counts as opened by the reader.
+  if (spot !== "code" && spot.behind) {
+    spot.behind = false;
+    opened = [...opened.filter((t) => t !== spot), spot];
+  }
 }
 // A touchpad goes on after the fingers left it. Only the start of a turn counts, so
 // that a jump or something that opens meanwhile keeps the keys.
@@ -196,9 +204,20 @@ for (const event of ["focusin", "focusout"])
 // owner of the `ref` goes.
 export function opens(el: HTMLElement, close: () => void, keys: Keys = {}) {
   const thing = { ...keys, el, close };
-  opened = [...opened, thing];
-  // Whoever opens it does not follow the settings that this reads.
-  untrack(() => reopens(el));
+  if (keys.behind) {
+    opened = [thing, ...opened];
+    used = [
+      thing,
+      ...(used.includes("code") ? used : ["code" as const, ...used]),
+    ];
+    // The pointer did not go to it either.
+    still = { x, y };
+    mark();
+  } else {
+    opened = [...opened, thing];
+    // Whoever opens it does not follow the settings that this reads.
+    untrack(() => reopens(el));
+  }
   onCleanup(() => {
     opened = opened.filter((t) => t !== thing);
     used = used.filter((t) => t !== thing);
