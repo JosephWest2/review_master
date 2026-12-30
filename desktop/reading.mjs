@@ -993,6 +993,16 @@ export async function readReview(page, root, env, rvw) {
   await dialog.locator(".option").nth(1).click();
   await page.keyboard.type("- rename this");
   await state("Request changes", "- rename this");
+  // Nor is a click on the flag. Space is for the flag then.
+  await again();
+  const flag = dialog.getByRole("button", { name: "Flag this review" });
+  await page.keyboard.press("1");
+  await flag.click();
+  await flag.and(page.locator('[aria-pressed="true"]')).waitFor();
+  await page.keyboard.press("Space");
+  await flag.and(page.locator('[aria-pressed="false"]')).waitFor();
+  await state("Approve", "");
+  await page.keyboard.type("- rename this");
   // What is pasted after a number goes into the comment.
   await page.keyboard.press("ControlOrMeta+a");
   await page.keyboard.press("ControlOrMeta+x");
@@ -1039,7 +1049,10 @@ export async function readReview(page, root, env, rvw) {
   await focused("dialog textarea");
   await state("Request changes", "");
   execFileSync(rvw, ["config", "unset", "shortcuts.post"], options);
-  await sends.locator("kbd").getByText("Ctrl-Enter").waitFor();
+  await sends
+    .locator("kbd")
+    .getByText(/^(Ctrl|⌘)-Enter$/)
+    .waitFor();
   // The key that opens the window writes nothing when it is pressed twice,
   // and a held key chooses or goes on once.
   await again();
