@@ -138,6 +138,10 @@ pub enum Conflict {
     StaleItem,
     #[error("Only the reader can remove their own items")]
     ReaderItems,
+    #[error(
+        "The reading list {title:?} has entries by another agent that yours leaves out ({count}). Keep them and add yours under a section title with add_items (rvw add-items), or give replace: true (--replace) if the person is done with them."
+    )]
+    OtherItems { title: String, count: usize },
     #[error("Review has ended")]
     Ended,
     #[error("That revision already has an answer. Use submit_revision to send a new revision.")]

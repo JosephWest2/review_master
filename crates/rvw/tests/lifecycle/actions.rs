@@ -380,12 +380,86 @@ fn show_opens_a_project_by_path_alone() {
         assert_eq!(shown["at"], "working-tree");
         assert_eq!(shown["compare"], "none");
         assert_eq!(shown["locations"], json!([]));
-        for tour in [&["show", "--tour"][..], &["show", "--tour", "--at", "HEAD"]] {
-            let error = h.refused(tour);
-            let message = error["message"].as_str().unwrap();
-            assert!(message.starts_with("A tour needs locations"), "{error}");
+        // Tours are gone, and whoever asks for one hears what there is.
+        let flag = h.agent().args(["show", "--tour"]).output().unwrap();
+        assert_eq!(flag.status.code(), Some(2));
+        let mut mcp = Mcp::spawn(h.agent());
+        let tour = json!({"repo":root.join("repo"),"tour":true});
+        mcp.send("tools/call", json!({"name":"show","arguments":tour}));
+        let field = mcp.receive();
+        assert_eq!(field["isError"], true);
+        for text in [
+            String::from_utf8(flag.stderr).unwrap(),
+            field["content"][0]["text"].to_string(),
+        ] {
+            assert!(text.contains(rvw_server::operations::TOUR), "{text}");
         }
     }
+}
+
+#[test]
+fn a_reading_list_opens_at_its_first_entry() {
+    let h = launch_fixture(r#"/bin/cp "$1" "$HOME/opened"; [ ! -f "$HOME/fails" ]"#);
+    let root = h.root.path();
+    let opened = root.join("opened");
+    let call = |args: &[&str]| {
+        parse(&success(
+            h.agent().env("PATH", root).args(args).output().unwrap(),
+        ))
+    };
+    let items = json!([{"path":"f","id":"first","note":"Start here"},{"path":"f"}]).to_string();
+    let set = [
+        "reading-list",
+        "set",
+        "--title",
+        "Key files",
+        "--items",
+        &items,
+    ];
+    // Nothing is open, and nothing has to be.
+    let quiet = call(&[&set[..], &["--quiet"]].concat());
+    assert_eq!(quiet["view"], Value::Null);
+    assert!(!opened.exists());
+    // The list is saved, whatever becomes of the window.
+    fs::write(root.join("fails"), "").unwrap();
+    let failed = call(&set);
+    assert!(failed["not_shown"].is_string(), "{failed}");
+    assert_eq!(failed["opening"], Value::Null);
+    assert_eq!(call(&["reading-list", "get"])["title"], "Key files");
+    fs::remove_file(root.join("fails")).unwrap();
+    let list = call(&set);
+    assert_eq!(list["opening"], true, "{list}");
+    assert_eq!(list["view"], launch_handle(&opened));
+    // The next one goes to the window that is there.
+    let more = json!([{"path":"f","id":"more","section":"Later"}]).to_string();
+    let shot = h.owner("viewer_start", json!({"view":list["view"]}));
+    h.owner(
+        "viewer_state",
+        json!({"view":list["view"],"report":1,"ack":1,"active":true,
+            "context":{"snapshot":shot,"files":{},"file":"f"}}),
+    );
+    let added = call(&["add-items", "--repo", ".", "--items", &more]);
+    assert_eq!(
+        (&added["view"], &added["opening"]),
+        (&list["view"], &json!(false))
+    );
+    // In a review it would have nowhere to go.
+    let review = call(&["submit", "--head", "HEAD", "--items", &items]);
+    let id = review["review_id"].as_str().unwrap();
+    let error = h.refused(&[
+        "add-items",
+        "--review",
+        id,
+        "--revision",
+        "1",
+        "--items",
+        &more,
+        "--quiet",
+    ]);
+    assert!(
+        error["message"].as_str().unwrap().contains("quiet"),
+        "{error}"
+    );
 }
 
 #[test]

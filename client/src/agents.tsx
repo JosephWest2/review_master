@@ -39,7 +39,6 @@ interface Checked {
   // Why it is unverified.
   problem?: string;
   reason?: string;
-  narration?: string;
   events?: MarkdownEvent[];
 }
 interface Note extends Checked {
@@ -56,7 +55,8 @@ export interface ShowAction extends Author {
   opening: boolean;
   title?: string;
   title_events?: MarkdownEvent[];
-  tour: boolean;
+  // The entry of the repository's reading list to open.
+  item: string | null;
   locations: Checked[];
   from: Comparison;
   snapshot: Comparison;
@@ -76,7 +76,6 @@ function entry(p: Checked): Location {
     status: p.status,
     problem: p.problem,
     reason: p.reason,
-    narration: p.narration,
     events: p.events,
   };
 }
@@ -100,7 +99,8 @@ export function agents(
   explorer: () => ExplorerActions | undefined,
   locations: Locations,
   stopSearch: () => void,
-  change: (action: ShowAction, target?: Target) => Promise<void>,
+  // Whether the entry of the action is open then.
+  change: (action: ShowAction, target?: Target) => Promise<boolean>,
   fail: (e: unknown) => void,
   focus: () => void,
   // While the person writes, a show waits in a notice of the window. Without a
@@ -351,36 +351,33 @@ export function agents(
     if (action.visit !== visit || !same(snapshot(), action.from)) return false;
     const list = action.locations.map(entry);
     const single =
-      list.length === 1 &&
-      !action.title &&
-      !action.tour &&
-      list[0].status !== "unverified";
-    if (single && action.opening && openingJumpCancelled) return false;
+      list.length === 1 && !action.title && list[0].status !== "unverified";
+    if ((single || action.item) && action.opening && openingJumpCancelled)
+      return false;
     const named = action.compare && !action.opening;
-    if (single || named || !same(snapshot(), action.snapshot)) {
+    if (single || named || action.item || !same(snapshot(), action.snapshot)) {
       const target = single ? list[0].target : undefined;
-      await change(action, target);
-      if (action.visit !== visit || !same(action.snapshot, snapshot()))
+      const came = await change(action, target);
+      if (!came || action.visit !== visit || !same(action.snapshot, snapshot()))
         return false;
       // A reader can cancel the jump without leaving the snapshot or even the file.
       if (target && checkedId() !== target.checked?.id) return false;
     }
     batch(() => {
       if (action.filter) explorer()?.patch(action.files);
-      if (list.length) {
+      if (list.length || action.item) {
         stopSearch();
-        if (single) locations.show();
+        if (single || action.item) locations.show();
         else
           locations.show({
             snapshot: snapshot(),
-            title: action.title || (action.tour ? "Tour" : "Locations"),
-            tour: action.tour,
+            title: action.title || "Locations",
             titleEvents: action.title_events,
             by: by(action),
             locations: list,
           });
       }
-      setNotice(single || !list.length ? action : undefined);
+      setNotice(single || !(list.length || action.item) ? action : undefined);
     });
     return true;
   }
@@ -422,10 +419,15 @@ export function agents(
       const { seq, session, repo, agent, title, locations } = action;
       const at = locations.map(({ path, lines }) => `${path}:${lines[0]}`);
       const moves =
-        at.length || action.filter || !same(snapshot(), action.snapshot);
+        at.length ||
+        action.item ||
+        action.filter ||
+        !same(snapshot(), action.snapshot);
+      // The repository's list is outside the review that the person reads.
+      const busy = () => writing() || !!(action.item && snapshot().review_id);
       offer(session);
-      const came = !(moves && writing()) && (await show(action));
-      const waits = !came && writing();
+      const came = !(moves && busy()) && (await show(action));
+      const waits = !came && busy();
       const about = {
         agent,
         title,

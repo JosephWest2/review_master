@@ -1261,7 +1261,11 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         GUIDELINES,
         Auto,
         TEXT,
-        json!(operations::GUIDANCE),
+        json!(format!(
+            "{} {}",
+            operations::GUIDANCE,
+            operations::EXPLAINING
+        )),
         json!("text"),
         "How to run the review loop.",
         "workflow",
@@ -1285,7 +1289,12 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         "guidance.instructions",
         Auto,
         TEXT,
-        json!(format!("{} {}", operations::SESSION, operations::INDEXING)),
+        json!(format!(
+            "{} {} {}",
+            operations::SESSION,
+            operations::EXPLAINING,
+            operations::INDEXING
+        )),
         json!("text"),
         "MCP server instructions and CLI help.",
         "",

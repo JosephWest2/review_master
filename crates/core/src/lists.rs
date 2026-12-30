@@ -246,7 +246,32 @@ impl Store {
         key: Option<String>,
         list: ReadingList,
     ) -> Result<ReadingList> {
-        let call = Call::new(session, "set_reading_list", key, &list)?;
+        self.write_list(session, key, list, false).await
+    }
+
+    /// Also drops what other agents put on the list.
+    pub async fn replace_reading_list(
+        &self,
+        session: String,
+        key: Option<String>,
+        list: ReadingList,
+    ) -> Result<ReadingList> {
+        self.write_list(session, key, list, true).await
+    }
+
+    async fn write_list(
+        &self,
+        session: String,
+        key: Option<String>,
+        list: ReadingList,
+        replace: bool,
+    ) -> Result<ReadingList> {
+        let name = "set_reading_list";
+        let call = if replace {
+            Call::new(session, name, key, &(&list, "replace"))?
+        } else {
+            Call::new(session, name, key, &list)?
+        };
         let plan = self
             .run(move |db| {
                 if let Some(result) = call.replay(db)? {
@@ -261,7 +286,21 @@ impl Store {
                 let kind = db.kind(&list.kind)?;
                 let version = db.list_version(&list.scope, true)?;
                 let previous = match db.reading_list(&list.scope) {
-                    Ok(old) if old.kind == list.kind => old.items,
+                    Ok(old) if old.kind == list.kind => {
+                        let own = Some(call.author());
+                        let named: BTreeSet<_> = list.items.iter().map(|i| &i.id).collect();
+                        let others = old.items.iter().filter(|i| {
+                            !matches!(i.added_by, Some(Author::Human { .. }))
+                                && i.added_by != own
+                                && !named.contains(&i.id)
+                        });
+                        let count = others.count();
+                        if !replace && count > 0 {
+                            let title = old.title;
+                            return Err(Conflict::OtherItems { title, count }.into());
+                        }
+                        old.items
+                    }
                     Ok(old) if !reader_items(&old.items).is_empty() => {
                         return Err(Conflict::ReaderItems.into());
                     }

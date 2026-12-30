@@ -675,31 +675,8 @@ export async function viewerActions(
   await code.locator(".range").filter({ hasText: "日本語" }).waitFor();
   await press("Shift+F8");
   await code.locator(".range").filter({ hasText: "new value" }).waitFor();
-  const tour = {
-    ...list,
-    view: context.view,
-    title: "Tour",
-    tour: true,
-    locations: Array.from({ length: 24 }, (_, i) => ({
-      ...list.locations[i % list.locations.length],
-      narration: `Stop **story ${i}**`,
-    })),
-  };
-  assert.deepEqual(
-    mcp("show", tour).locations.map((p) => p.status),
-    tour.locations.map((_, i) => result.locations[i % result.locations.length].status),
-  );
-  await panel.getByText("Tour", { exact: true }).first().waitFor();
   await press("F8");
-  await page.locator(".narration strong").filter({ hasText: "story 0" }).waitFor();
-  assert.ok(
-    await page.locator(".narration").evaluate((node) => {
-      const line = node.querySelector("strong").getBoundingClientRect();
-      const box = node.getBoundingClientRect();
-      return line.top >= box.top && line.bottom <= box.bottom;
-    }),
-    "a long list of stops must leave room for the current caption",
-  );
+  await code.locator(".range").filter({ hasText: "日本語" }).waitFor();
   await panel.getByRole("button", { name: "Close locations" }).click();
   const base = { path, side: "base", quote: "old column", lines: [3, 3] };
   const single = mcp("show", { ...target, locations: [base] });
@@ -1187,7 +1164,7 @@ export async function viewerComparison(page, root, env, rvw, { agent, path }) {
   await page.mouse.move(5, 5);
   const base = { path, lines: [1, 1], side: "base", quote: "earlier version" };
   const range = (text) => page.locator(".code .range").filter({ hasText: text });
-  const narration = page.locator(".narration");
+  const chosen = page.locator(".agentPlace.chosen");
   async function checkBase() {
     await range(base.quote).waitFor();
     const { target } = agent("context", { review_id, view });
@@ -1202,30 +1179,29 @@ export async function viewerComparison(page, root, env, rvw, { agent, path }) {
   mcp("show", {
     review_id,
     view,
-    tour: true,
     locations: [
-      { ...base, narration: "Original label" },
+      { ...base, reason: "Original label" },
       {
         path: "selection-deletions.txt",
         lines: [3, 3],
         quote: "changed 3",
-        narration: "Other file",
+        reason: "Other file",
       },
-      { path, lines: [1, 1], quote: "submitted version", narration: "Updated label" },
+      { path, lines: [1, 1], quote: "submitted version", reason: "Updated label" },
     ],
   });
   await page.locator(".agentPlace").first().waitFor();
   await press("F8");
-  await narration.getByText("Original label").waitFor();
+  await chosen.getByText("Original label").waitFor();
   await checkBase();
   await press("F8");
   await range("changed 3").waitFor();
   await press("Alt+ArrowLeft");
   await range(base.quote).waitFor();
-  await narration.getByText("Original label").waitFor();
+  await chosen.getByText("Original label").waitFor();
   await press("Alt+ArrowRight");
   await range("changed 3").waitFor();
-  await narration.getByText("Other file").waitFor();
+  await chosen.getByText("Other file").waitFor();
   await press("F8");
   await range("submitted version").waitFor();
   await page.getByRole("button", { name: "At", exact: true }).click();
@@ -1234,11 +1210,11 @@ export async function viewerComparison(page, root, env, rvw, { agent, path }) {
   await source("live version").waitFor();
   await live;
   assert.equal(await page.locator(".code .range").count(), 0);
-  assert.equal(await narration.count(), 0);
+  assert.equal(await chosen.count(), 0);
   const restored = reported(page, "submitted version");
   await press("Alt+ArrowLeft");
   await range("submitted version").waitFor();
-  await narration.getByText("Updated label").waitFor();
+  await chosen.getByText("Updated label").waitFor();
   await restored;
   // A comparison or revision chosen while `d` loads wins, and a key pressed after it.
   const { during, asks, quiet, end } = await heldLoads(page);
@@ -3392,7 +3368,35 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
     await page.goto(new URL("/", url).href);
     await page.getByRole("button", { name: "Explore thread-test" }).click();
   };
-  list("set", input);
+  // The repository's list is not part of a review, so it waits in a notice there.
+  const wants = page.locator(".messages .bar").filter({ hasText: "author wants to show Explore" });
+  const first = page.locator('[data-item="constructor"].current');
+  assert.equal(list("set", input).offered, true);
+  await wants.getByRole("button", { name: "Show", exact: true }).click();
+  await first.waitFor();
+  await page.locator(".reading h3").getByText("Explore", { exact: true }).waitFor();
+  // Whoever explores is at its first entry at once.
+  await page.locator('[data-item="__proto__"] .itemLink').click();
+  await first.waitFor({ state: "detached" });
+  const { opening, offered, not_shown } = list("set", input);
+  assert.deepEqual([opening, offered, not_shown], [false, undefined, undefined]);
+  await first.waitFor();
+  // Entries that are added open at the first of them.
+  const extra = { repo, items: [{ id: "more", path, lines: [[300, 300]], section: "More" }] };
+  assert.equal(agent("add-items", extra).not_shown, undefined);
+  await page.locator('[data-item="more"].current').waitFor();
+  // Whoever writes stays there.
+  await page.locator(".source").filter({ hasText: "stable 300" }).hover();
+  await page.keyboard.press("c");
+  const field = page.locator(".blurb textarea");
+  await field.fill("Half");
+  assert.equal(list("set", input).offered, true);
+  await wants.waitFor();
+  assert.equal(await field.inputValue(), "Half");
+  assert.equal(await first.count(), 0);
+  await field.fill("");
+  await page.keyboard.press("Escape");
+  await wants.getByLabel("Dismiss").click();
   await open();
   await row(page, "300").waitFor();
   // Back leads to the launcher, and a reload stays there. What is open behind
