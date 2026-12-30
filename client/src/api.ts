@@ -244,9 +244,13 @@ export function removeItem(destination: ListDestination, item: Item) {
     key: crypto.randomUUID(),
   });
 }
+// One without a name of its own gets a session of 32 random digits.
+const madeUp = /^session-[0-9a-f]{32}$/;
+/** An agent by its name, if it gave one. */
+export const called = (agent: string) =>
+  madeUp.test(agent) ? "An agent" : agent;
 /** An agent, and its session when that has another name. */
 export function by(author: { agent?: string; session?: string } = {}) {
-  // One without a name of its own gets a session of 32 random digits.
   const [agent, session] = [author.agent, author.session].map((name) =>
     name?.replace(/^(session-[0-9a-f]{8})[0-9a-f]{24}$/, "$1"),
   );

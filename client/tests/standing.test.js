@@ -18,6 +18,7 @@ test("a comment says where it stands with an agent", async () => {
   const held = said("human", { draft: true });
   const reply = said("agent");
   const sent = { id: "th_1" };
+  const nameless = `session-${"0a".repeat(16)}`;
   const got = { ...sent, received_by: "a" };
   for (const [comments, thread, heard, text, kind, rank] of [
     [[plain], {}, true, "Sent", "comment", 1],
@@ -33,6 +34,22 @@ test("a comment says where it stands with an agent", async () => {
     [[push], got, true, "Push · received by a", "received", 1],
     [[push], got, false, "Push · received by a", "received", 1],
     [[push], { ...got, claimed_by: "b" }, true, "Taken by b", "taken", 1],
+    [
+      [push],
+      { ...sent, received_by: nameless },
+      true,
+      "Push · received by an agent",
+      "received",
+      1,
+    ],
+    [
+      [push],
+      { ...sent, claimed_by: nameless },
+      true,
+      "Taken by an agent",
+      "taken",
+      1,
+    ],
     [[push, reply], got, true, "Answered", "answered", 0],
     [[push, reply, plain], got, true, "Sent", "comment", 1],
     [[push, reply], { claimed_by: "a" }, true, "Answered", "answered", 0],

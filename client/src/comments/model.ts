@@ -1,5 +1,6 @@
 import {
   type Comparison,
+  called,
   type Interval,
   request,
   type Side,
@@ -82,6 +83,10 @@ export function answer(t: Thread) {
   return t.comments.findIndex((c, i) => i > 0 && c.by === "agent" && !c.draft);
 }
 
+/** The name of an agent within a sentence. */
+export const agentName = (session: string) =>
+  called(session).replace(/^An agent$/, "an agent");
+
 // Each has a sign of its own in feedback.css: "push" is one that no agent has yet, and
 // "received" one that an agent has and has not claimed.
 export type Kind =
@@ -129,13 +134,21 @@ function published(
   if (t.person_last || (replied && t.state === "open")) {
     const rank = 1;
     if (t.claimed_by && !ended)
-      return { kind: "taken", text: `Taken by ${t.claimed_by}`, rank };
+      return {
+        kind: "taken",
+        text: `Taken by ${agentName(t.claimed_by)}`,
+        rank,
+      };
     // Only the push itself goes to who waits for pushes, and not what follows it.
     if (!said[0].push || answered)
       return { kind: "comment", text: "Sent", rank };
     const got = t.received_by;
     if (got && !ended)
-      return { kind: "received", text: `Push · received by ${got}`, rank };
+      return {
+        kind: "received",
+        text: `Push · received by ${agentName(got)}`,
+        rank,
+      };
     // One that is not sent yet has no id.
     const waits = !t.id && heard;
     const next = waits ? " · agent waiting" : " · for the next agent";

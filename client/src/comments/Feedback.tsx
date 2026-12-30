@@ -10,6 +10,7 @@ import {
 } from "solid-js";
 import {
   type Comparison,
+  called,
   type Interval,
   OwnerError,
   request,
@@ -728,7 +729,7 @@ export function feedback(
         unread: unread(t),
         title: draft
           ? `${draft.held === undefined ? "Draft reply" : "Draft"} · ${draft.body.split("\n")[0]}`
-          : `${text} · ${last?.session ?? "You"} · ${last?.body.split("\n")[0]}`,
+          : `${text} · ${last?.session ? called(last.session) : "You"} · ${last?.body.split("\n")[0]}`,
         open: (row) => discussion(t, row, left, false, v),
       });
     }
