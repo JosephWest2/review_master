@@ -288,39 +288,49 @@ export async function openWhileTyping(
   await page.locator(".source").filter({ hasText: "label 2" }).first().waitFor();
 }
 
-// With a push editor open, what it says follows a wait that starts and one that stops.
+// An open push editor says when an agent starts to wait. It goes on saying so between the
+// waits of an agent, until it is closed.
 export async function listeningLine(page, rvw, options, deaf, ...watches) {
   const box = page.locator(".blurb");
-  const yes = box.getByText("Push · agent waiting", { exact: true });
+  const yes = box.getByText("Push · an agent has been waiting", { exact: true });
   const no = box.getByText("Push · for the next agent", { exact: true });
   await no.waitFor();
   const size = await box.boundingBox();
   const start = (watch) =>
     spawn(rvw, ["wait", "--until", "push", ...watch], { ...options, stdio: "ignore" });
   // The window hears of waits on something else and still says no.
-  const told = page.waitForResponse(
-    async (r) =>
-      r.url().endsWith("/owner/events") && (await r.json()).listening.length === deaf.length,
-  );
+  const hears = (count) =>
+    page.waitForResponse(
+      async (r) => r.url().endsWith("/owner/events") && (await r.json()).listening.length === count,
+    );
+  const painted = () => page.evaluate(() => new Promise(requestAnimationFrame));
+  const told = hears(deaf.length);
   const others = deaf.map(start);
   try {
     await told;
-    await page.evaluate(() => new Promise(requestAnimationFrame));
+    await painted();
     assert.ok(await no.isVisible());
   } finally {
     for (const other of others) other.kill();
   }
   for (const watch of watches) {
     const wait = start(watch);
+    let ended;
     try {
       await yes.waitFor();
       assert.equal(await no.isVisible(), false);
       assert.deepEqual(await box.boundingBox(), size);
+      ended = hears(0);
     } finally {
       wait.kill();
     }
+    await ended;
+    await painted();
+    assert.ok(await yes.isVisible());
+    await page.keyboard.press("Escape");
+    await box.waitFor({ state: "detached" });
+    await page.keyboard.press("p");
     await no.waitFor();
-    assert.equal(await yes.isVisible(), false);
   }
   await box.getByRole("checkbox", { name: "Push" }).uncheck();
   assert.equal((await no.count()) + (await yes.count()), 0);
@@ -1675,16 +1685,6 @@ export async function whoHasIt(page, { agent, path }) {
   await stands(`Taken by ${name}`);
   await page.keyboard.press("Escape");
 
-  // An unchanged line in Unified has the comments of both sides, and the sign of the one
-  // that needs the person.
-  const old = await comment("base", 7, "On the old side");
-  const done = await comment("head", 7, "On the new side");
-  agent("reply", { thread_id: old, body: "Please look" });
-  agent("reply", { thread_id: done, state: "resolved" });
-  const both = code.locator(".marker.answered").filter({ hasText: "2" });
-  await both.waitFor();
-  await both.click();
-  await page.locator(".reply").filter({ hasText: "Please look" }).waitFor();
   // A mark with a count shows where they stand, by its shape and whether it is filled.
   const two = [await comment("head", 10, "One"), await comment("head", 10, "Two")];
   const looks = [];
@@ -1718,6 +1718,16 @@ export async function whoHasIt(page, { agent, path }) {
   await look("taken");
   assert.equal(new Set(looks).size, 4, looks.join("\n"));
 
+  // An unchanged line in Unified has the comments of both sides, and the sign of the one
+  // that needs the person.
+  const old = await comment("base", 7, "On the old side");
+  const done = await comment("head", 7, "On the new side");
+  agent("reply", { thread_id: old, body: "Please look" });
+  agent("reply", { thread_id: done, state: "resolved" });
+  const both = code.locator(".marker.answered").filter({ hasText: "2" });
+  await both.waitFor();
+  await both.click();
+  await page.locator(".reply").filter({ hasText: "Please look" }).waitFor();
   await page.keyboard.press("Escape");
 
   // So does the command that opens the comment on a line.

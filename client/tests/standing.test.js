@@ -24,7 +24,7 @@ test("a comment says where it stands with an agent", async () => {
     [[plain], {}, true, "Sent", "comment", 1],
     [[held], {}, true, "Held", "held", 1],
     // While it is written, an agent that waits gets it at once.
-    [[push], {}, true, "Push · agent waiting", "push", 1],
+    [[push], {}, true, "Push · an agent has been waiting", "push", 1],
     [[push], {}, false, "Push · for the next agent", "push", 1],
     [[push], {}, undefined, "Push", "push", 1],
     // An agent that waits did not get one that is there already.
@@ -81,7 +81,6 @@ test("the comment that needs the person gives a mark its sign", async () => {
   const marks = [{ rank: 2 }, { rank: 1 }, {}, { rank: 0 }];
   const order = marks.sort(byTurn).map((mark) => mark.rank);
   assert.deepEqual(order, [undefined, 0, 1, 2]);
-});
   // Of those that wait for an agent, one that nobody has yet needs them most.
   const waiting = ["taken", "received", "comment", "push", "held"];
   const kinds = waiting.map((kind) => ({ kind, rank: 1 })).sort(byTurn);
@@ -89,3 +88,4 @@ test("the comment that needs the person gives a mark its sign", async () => {
     kinds.map((mark) => mark.kind),
     waiting.reverse(),
   );
+});

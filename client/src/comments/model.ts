@@ -101,8 +101,8 @@ export type Kind =
 
 // Where a comment stands, for its mark, its box and the list. The rank says whether
 // it is the person's turn (0), an agent's (1) or nobody's (2). `heard` says whether an
-// agent waits for pushes here now, which gets the next one at once. It is undefined
-// without a connection. Nobody works on a review that has `ended`.
+// agent waits for pushes here, or did since the box was opened. It is undefined without
+// a connection. Nobody works on a review that has `ended`.
 export function standing(
   t: Thread,
   { heard, ended }: { heard?: boolean; ended?: boolean } = {},
@@ -151,7 +151,9 @@ function published(
       };
     // One that is not sent yet has no id.
     const waits = !t.id && heard;
-    const next = waits ? " · agent waiting" : " · for the next agent";
+    const next = waits
+      ? " · an agent has been waiting"
+      : " · for the next agent";
     const known = heard !== undefined && !ended;
     return { kind: "push", text: `Push${known ? next : ""}`, rank };
   }

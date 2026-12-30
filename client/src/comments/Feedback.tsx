@@ -171,15 +171,17 @@ export function feedback(
   const unread = (t: Thread) =>
     t.comments.some((c, i) => c.by === "agent" && i >= (seen()[t.id] ?? 0));
   // Whether an agent's wait covers a push made in this window. Each poll answers it
-  // anew, so what shows it goes by the result.
-  const heard = createMemo(() => {
+  // anew, so what shows it goes by the result. An agent that keeps listening waits
+  // again after each turn, so one that was heard counts until the box closes.
+  const heard = createMemo<boolean | undefined>((before) => {
     const v = view();
-    return listening()?.some(([watch, name]) =>
+    const now = listening()?.some(([watch, name]) =>
       v?.entry
         ? (watch === "review" && name === v.entry.review.id) ||
           (watch === "session" && name === v.entry.review.session)
         : watch === "repo" && name === v?.repo,
     );
+    return now === false && open() && before ? true : now;
   });
   const stands = (t: Thread) =>
     standing(t, { heard: heard(), ended: !active() });
