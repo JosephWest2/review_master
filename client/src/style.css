@@ -186,11 +186,15 @@ select {
   .messages,
   .banner,
   .note,
-  .waiting,
-  .entry:hover
+  .waiting
 ) {
   --hover-here: var(--highlight);
   --press-here: color-mix(in srgb, var(--ink) 18%, var(--highlight));
+}
+/* In a list on a card that colour is the chosen row's. */
+:where(.feedbackRows, .results, .finder, .choices) {
+  --hover-here: color-mix(in srgb, var(--ink) 10%, transparent);
+  --press-here: var(--highlight);
 }
 .current {
   --hover-here: color-mix(in srgb, var(--ink) 12%, var(--highlight));
@@ -210,17 +214,7 @@ select {
   color: var(--strong);
 }
 /* Colours ease, and nothing here lays the page out. */
-:where(
-  button,
-  select,
-  input,
-  textarea,
-  summary,
-  a,
-  .md-link,
-  .pressable,
-  .entry
-) {
+:where(button, select, input, textarea, summary, a, .md-link, .pressable) {
   outline: 2px solid transparent;
   outline-offset: -2px;
   transition:
@@ -241,10 +235,28 @@ button {
   border-radius: 0.35rem;
   white-space: nowrap;
 }
+/* A row with several controls lights up as a whole. Its first button is what the
+   row is for. The others show on top of that, and leave the row as it is while
+   they are pressed. */
+:where(.item, .rangeRow, .entry, .repository) {
+  & :is(button, summary) {
+    --over: color-mix(in srgb, var(--ink) 12%, transparent);
+    --down: color-mix(in srgb, var(--ink) 24%, transparent);
+  }
+  & > button:first-of-type {
+    --over: transparent;
+    --down: transparent;
+    color: inherit;
+  }
+  &:has(> :not(button:first-of-type):active) {
+    --down: var(--over);
+  }
+}
 /* A row in a list lets go at once, so that a pointer crossing the list leaves
    no trail of fading rows, and the selected row keeps up with the keyboard. */
 :where(.tree, .items, .results, .feedbackRows, .finder, .choices)
   :where(button:not(:hover)),
+:where(.items, .launcher) :where(.pressable),
 :where(.marker) {
   transition: none;
 }
@@ -715,7 +727,6 @@ main {
   min-height: 6rem;
   /* The handle below lies over this. */
   padding-bottom: 8px;
-  --row: transparent;
 }
 .reading:has(.items[hidden]) {
   height: auto;
@@ -801,6 +812,13 @@ main {
   align-items: stretch;
   gap: 0;
   font-size: 0.96rem;
+  --row: var(--rest);
+  &:hover {
+    --row: var(--over);
+  }
+  &:active {
+    --row: var(--down);
+  }
 }
 .item > button {
   border-radius: 0;
@@ -841,9 +859,6 @@ main {
 .rangeRow.read {
   color: var(--muted);
 }
-.item.current {
-  --row: var(--highlight);
-}
 /* A long name scrolls below it. Any fill can be see-through, so what is behind
    the row is painted here again, down to the browser's own background. */
 .fold {
@@ -870,7 +885,7 @@ main {
 /* Nothing is behind it, and a person's own background shows. */
 @container not scroll-state(scrollable: x) {
   .fold {
-    background-image: linear-gradient(var(--fill) 0 0);
+    background-image: none;
   }
 }
 .fold svg {
@@ -893,9 +908,6 @@ main {
 }
 :where(.grouped) > .rangeRow label {
   padding-left: 3.48rem;
-}
-:where(.rangeRow:hover) {
-  background: var(--hover);
 }
 .rangeRow button {
   flex: 1;
@@ -2377,6 +2389,7 @@ textarea {
   flex-basis: 100%;
   min-width: 0;
   padding: 0 0.7rem 0.45rem;
+  cursor: auto;
 }
 .entry summary {
   color: var(--blue);
@@ -2385,9 +2398,6 @@ textarea {
   margin-top: 0.35rem;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-}
-.entry:hover:not(.current, .chosen) {
-  background: var(--raised);
 }
 .entry:not(:hover, :focus-within) .reviewFlag[aria-pressed="false"] {
   color: var(--muted);
@@ -2422,10 +2432,10 @@ textarea {
   border-radius: 0.65rem;
   margin-top: 0.8rem;
   overflow: hidden;
-}
-.repository :where(button) {
   --rest: var(--raised);
   --over: color-mix(in srgb, var(--ink) 12%, var(--rest));
+}
+.repository :where(button) {
   border-radius: 0;
   padding: 0.8rem 1rem;
 }
@@ -2446,7 +2456,7 @@ textarea {
   padding-inline: 1.3rem;
   border-radius: 0;
 }
-.repository.chosen button {
+.repository.chosen {
   --rest: var(--highlight);
 }
 .repos > .btn {

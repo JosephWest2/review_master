@@ -164,7 +164,7 @@ export function Launcher(props: {
           const r = () => entry()?.review;
           return (
             <div
-              class="entry"
+              class="entry pressable"
               classList={{
                 current: props.active === id,
                 chosen: chosen() === id,
@@ -416,7 +416,10 @@ export function Launcher(props: {
           </div>
           <For each={repositories()}>
             {(path) => (
-              <div class="repository" classList={{ chosen: chosen() === path }}>
+              <div
+                class="repository pressable"
+                classList={{ chosen: chosen() === path }}
+              >
                 <button
                   type="button"
                   id={rowId(path)}

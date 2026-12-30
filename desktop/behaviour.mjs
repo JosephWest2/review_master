@@ -368,8 +368,8 @@ export async function behaviourSettings(page, root, env, rvw) {
     // With nothing behind it, the panel's own background shows.
     const layers = await find(".items .fold")
       .first()
-      .evaluate((el) => getComputedStyle(el).backgroundImage.match(/gradient/g).length);
-    assert.equal(layers, 1);
+      .evaluate((el) => getComputedStyle(el).backgroundImage);
+    assert.equal(layers, "none");
     await current("again");
     await range(3).click();
     await current("last");
