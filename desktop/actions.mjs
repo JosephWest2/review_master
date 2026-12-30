@@ -3390,18 +3390,6 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
   const extra = { repo, items: [{ id: "more", path, lines: [[300, 300]], section: "More" }] };
   assert.equal(agent("add-items", extra).not_shown, undefined);
   await page.locator('[data-item="more"].current').waitFor();
-  // A list that opens an entry leaves nothing to select again, and one that does not
-  // says so once.
-  const lost = page.locator(".messages .bar").filter({ hasText: "The list changed." });
-  const other = { repo, title: "Other", items: [{ id: "else", path, lines: [[1, 1]] }] };
-  list("set", other);
-  await page.locator('[data-item="else"].current').waitFor();
-  list("set", { ...input, quiet: true });
-  await lost.first().waitFor();
-  assert.equal(await lost.count(), 1);
-  list("set", input);
-  await first.waitFor();
-  await lost.waitFor({ state: "detached" });
   // Whoever writes stays there.
   await page.locator(".source").filter({ hasText: "stable 300" }).hover();
   await page.keyboard.press("c");
@@ -3414,6 +3402,19 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
   await field.fill("");
   await page.keyboard.press("Escape");
   await wants.getByLabel("Dismiss").click();
+  // A list that opens an entry leaves nothing to select again, and one that does not
+  // says so once.
+  const lost = page.locator(".messages .bar").filter({ hasText: "The list changed." });
+  const other = { repo, title: "Other", items: [{ id: "else", path, lines: [[1, 1]] }] };
+  list("set", other);
+  await page.locator('[data-item="else"].current').waitFor();
+  list("set", { ...input, quiet: true });
+  await lost.first().waitFor();
+  assert.equal(await lost.count(), 1);
+  agent("add-items", extra);
+  await page.locator('[data-item="more"].current').waitFor();
+  await lost.waitFor({ state: "detached" });
+  list("set", { ...input, quiet: true });
   await open();
   await row(page, "300").waitFor();
   // Back leads to the launcher, and a reload stays there. What is open behind
