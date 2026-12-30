@@ -1697,9 +1697,10 @@ export async function whoHasIt(page, { agent, path }) {
       range.selectNodeContents(el);
       const [box, count] = [el, range].map((at) => at.getBoundingClientRect());
       const { content, clipPath, backgroundImage } = before;
-      const room = Number.parseFloat(before.width) + count.width;
+      const room = (Number.parseFloat(before.width) || 0) + count.width;
       const fill = getComputedStyle(el).backgroundColor;
-      return [[content, clipPath, backgroundImage, fill].join(), room < box.width];
+      const drawn = content === "none" ? "" : clipPath + backgroundImage;
+      return [`${drawn} on ${fill}`, room < box.width];
     });
     assert.ok(fits, `the count and the shape of ${kind} are wider than the mark`);
     looks.push(shape);
