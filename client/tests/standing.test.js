@@ -65,3 +65,10 @@ test("the comment that needs the person gives a mark its sign", async () => {
   const order = marks.sort(byTurn).map((mark) => mark.rank);
   assert.deepEqual(order, [undefined, 0, 1, 2]);
 });
+  // Of those that wait for an agent, one that nobody has yet needs them most.
+  const waiting = ["taken", "received", "comment", "push", "held"];
+  const kinds = waiting.map((kind) => ({ kind, rank: 1 })).sort(byTurn);
+  assert.deepEqual(
+    kinds.map((mark) => mark.kind),
+    waiting.reverse(),
+  );

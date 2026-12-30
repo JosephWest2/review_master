@@ -1685,6 +1685,39 @@ export async function whoHasIt(page, { agent, path }) {
   await both.waitFor();
   await both.click();
   await page.locator(".reply").filter({ hasText: "Please look" }).waitFor();
+  // A mark with a count shows where they stand, by its shape and whether it is filled.
+  const two = [await comment("head", 10, "One"), await comment("head", 10, "Two")];
+  const looks = [];
+  const look = async (kind) => {
+    const mark = code.locator(`.marker.${kind} > .sign-of`).filter({ hasText: "2" });
+    await mark.waitFor();
+    const [shape, fits] = await mark.evaluate((el) => {
+      const before = getComputedStyle(el, "::before");
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      const [box, count] = [el, range].map((at) => at.getBoundingClientRect());
+      const { content, clipPath, backgroundImage } = before;
+      const room = Number.parseFloat(before.width) + count.width;
+      const fill = getComputedStyle(el).backgroundColor;
+      return [[content, clipPath, backgroundImage, fill].join(), room < box.width];
+    });
+    assert.ok(fits, `the count and the shape of ${kind} are wider than the mark`);
+    looks.push(shape);
+  };
+  await look("comment");
+  two.push(await comment("head", 10, "Three", true), await comment("head", 11, "Four", true));
+  await code.locator(".marker.push").filter({ hasText: "3" }).waitFor();
+  two.push(await comment("head", 11, "Five", true));
+  await look("push");
+  agent("wait", { reviews: [review_id], until: "push" }, name);
+  await look("received");
+  agent("reply", { thread_id: two[3], claim: true }, name);
+  // One of them has more to wait for than the other.
+  await code.locator(".marker.received").filter({ hasText: "2" }).waitFor();
+  agent("reply", { thread_id: two[4], claim: true }, name);
+  await look("taken");
+  assert.equal(new Set(looks).size, 4, looks.join("\n"));
+
   await page.keyboard.press("Escape");
 
   // So does the command that opens the comment on a line.

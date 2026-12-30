@@ -18,9 +18,20 @@ export interface Marker {
   open(row: number, stripLines?: Partial<Record<Side, number>>): void;
 }
 
-// The first one on a line gives the mark its sign, so one that needs the person.
-// A draft is theirs to finish.
-export const byTurn = (a: Marker, b: Marker) => (a.rank ?? -1) - (b.rank ?? -1);
+// The first one on a line gives the mark its sign, so the one that needs the person
+// most. A draft is theirs to finish. Of those that wait for an agent, the ones that
+// none has yet come first.
+const urgent: Marker["kind"][] = [
+  "draft",
+  "held",
+  "push",
+  "comment",
+  "received",
+  "taken",
+];
+export const byTurn = (a: Marker, b: Marker) =>
+  (a.rank ?? -1) - (b.rank ?? -1) ||
+  urgent.indexOf(a.kind) - urgent.indexOf(b.kind);
 
 export function howMany(marks: Marker[]) {
   const n = marks.length;

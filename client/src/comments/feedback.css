@@ -6,6 +6,7 @@
   place-items: center;
   /* A count as wide as the sign lies over its border. */
   place-content: center;
+  --shape: 0.62rem;
   flex: none;
   box-sizing: border-box;
   width: var(--sign-width, 1.2rem);
@@ -19,13 +20,29 @@
     sans-serif;
   &::before {
     content: "";
-    width: 0.62rem;
-    height: 0.62rem;
+    width: var(--shape);
+    height: var(--shape);
     background: currentcolor;
-    clip-path: polygon(0 0);
   }
-  &:not(:empty)::before {
+  /* These have no shape. */
+  &:is(
+    [data-kind="comment"],
+    [data-kind="draft"],
+    [data-kind="annotation"]
+  )::before {
     content: none;
+  }
+  /* The shape stays beside a count. */
+  &:not(
+    :empty,
+    [data-kind="comment"],
+    [data-kind="draft"],
+    [data-kind="annotation"]
+  ) {
+    --shape: 0.46rem;
+    grid-auto-flow: column;
+    gap: 0.06rem;
+    font-size: 0.7rem;
   }
   /* The tail, towards who speaks. */
   &::after {
@@ -73,18 +90,23 @@
   );
 }
 .sign-of[data-kind="taken"]::before {
-  width: 0.72rem;
-  height: 0.18rem;
+  width: calc(1.16 * var(--shape));
+  height: calc(0.29 * var(--shape));
   clip-path: none;
   background:
     radial-gradient(circle closest-side, currentcolor 92%, #0000) 0 / 33.33%
     100%;
 }
+/* At that size the dots need all of the width. */
+.sign-of[data-kind="taken"]:not(:empty)::before {
+  width: calc(1.3 * var(--shape));
+  height: calc(0.43 * var(--shape));
+}
 .sign-of[data-kind="answered"] {
   --note: var(--green);
   border-radius: 0.3rem 0.3rem 0 0.3rem;
   &::before {
-    height: 0.52rem;
+    height: calc(0.84 * var(--shape));
     clip-path: polygon(
       0 0,
       100% 0,
@@ -173,6 +195,20 @@
 .marker.unread > .sign-of,
 .threadMarks .marker.unread {
   box-shadow: 0 0 0 2px var(--blue);
+}
+/* Where two digits or a note beside it leave no room, the shape is under the count. */
+.code
+  .marker:is(.many, :has(+ .annotation))
+  > .sign-of:not(
+    :empty,
+    [data-kind="comment"],
+    [data-kind="draft"],
+    [data-kind="annotation"]
+  ) {
+  --shape: calc(0.36 * var(--sign-height));
+  grid-auto-flow: row;
+  gap: 0;
+  font-size: calc(0.52 * var(--sign-height));
 }
 .markPreview,
 .blurb,
