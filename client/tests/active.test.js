@@ -50,6 +50,17 @@ function move(target, ms = 200, by = 10) {
   send("pointermove", target, { clientX: x, clientY: 0, buttons: 0 });
   mock.timers.tick(ms);
 }
+const arrow = (target) =>
+  Object.defineProperty(
+    Object.assign(new Event("keydown"), {
+      key: "ArrowDown",
+      altKey: false,
+      ctrlKey: false,
+      shiftKey: false,
+    }),
+    "target",
+    { value: target },
+  );
 const closed = [];
 // Opens something. The page closes it by ending its owner.
 function open(name, { parent = page, ...keys } = {}) {
@@ -154,19 +165,7 @@ test("what is pressed, scrolled or reached with Tab is active at once", () => {
 test("the keys that move go to the active one until the code is used", () => {
   const steps = [];
   const list = open("list", { step: (delta) => steps.push(delta) });
-  const press = () =>
-    active.moves(
-      Object.defineProperty(
-        Object.assign(new Event("keydown"), {
-          key: "ArrowDown",
-          altKey: false,
-          ctrlKey: false,
-          shiftKey: false,
-        }),
-        "target",
-        { value: page },
-      ),
-    );
+  const press = () => active.moves(arrow(page));
   assert.ok(press());
   // A step in a list leads to the code too, and the next key can be another one.
   active.steps();
@@ -192,10 +191,7 @@ test("the keys that move go to the active one until the code is used", () => {
 test("a key that moves stays with a text field", () => {
   open("list", { step: () => assert.fail("the list took it") });
   const field = new Element("field", page, { field: true });
-  const event = Object.assign(new Event("keydown"), { key: "ArrowDown" });
-  assert.ok(
-    !active.moves(Object.defineProperty(event, "target", { value: field })),
-  );
+  assert.ok(!active.moves(arrow(field)));
 });
 
 test("a list inside the second pane goes before it", () => {
