@@ -986,15 +986,26 @@ export function renderCode(
   // Where the code stood when it was last drawn. The browser moves it up at the
   // end of the file as the pane becomes taller.
   let drawnTop = host.scrollTop;
-  // How far the code went up for the second pane to leave the line that is read
-  // in view. It goes back when there is room again, unless the reader scrolled.
-  let lifted = { by: 0, to: 0 };
   // Where the second pane is.
   const paneAt = () =>
     second && host.closest<HTMLElement>(".panes")?.dataset.place;
   let wasAt = paneAt();
   // Where the pane was on the screen. The interface's size moves it.
   let edge = host.getBoundingClientRect().top;
+  // Where the line that is read was before the second pane opened, moved or changed
+  // size. Each later change starts from there and not from the one before, until the
+  // code is back or the reader scrolls. `to` is where the code was put meanwhile.
+  const noted = (row: number) => ({
+    row,
+    y: heights.top(row) - drawnTop,
+    edge,
+    place: wasAt,
+    height,
+    width,
+    from: drawnTop,
+    to: drawnTop,
+  });
+  let kept: ReturnType<typeof noted> | undefined;
   // The scale of the current layout.
   let laidOut = scale;
   // The wrapped row under the mouse and how far into it, noted while the
@@ -1170,7 +1181,7 @@ export function renderCode(
     rail.move();
     drawnTop = host.scrollTop;
     // Lines above that got their heights are no scrolling.
-    if (lifted.to === y) lifted.to = drawnTop;
+    if (kept?.to === y) kept.to = drawnTop;
     noteReading();
     if (pinned && viewport && !visible(active)) pinned = false;
     if (!pinned) {
@@ -2118,16 +2129,16 @@ export function renderCode(
           : inView(active)
             ? active
             : heights.row(drawnTop);
-    const before = edge;
+    const start = kept?.to === drawnTop ? kept : noted(row);
     edge = host.getBoundingClientRect().top;
+    wasAt = paneAt();
     const pane = host.clientHeight;
-    let y = heights.top(row) - drawnTop;
-    if (lifted.to === drawnTop) y += lifted.by;
-    // A note above can have made room for the pane.
-    if (!second) y += before - edge;
-    const now = paneAt();
-    if (now !== wasAt) y = Math.max(0, (y * pane) / height);
-    wasAt = now;
+    const back = wasAt === start.place && pane === start.height;
+    const y =
+      wasAt !== start.place
+        ? Math.max(0, (start.y * pane) / start.height)
+        : // A note above the main pane can have made room for the other one.
+          start.y + (second ? 0 : start.edge - edge);
     if (height !== pane) hint.clear();
     height = pane;
     const resized =
@@ -2146,25 +2157,27 @@ export function renderCode(
     rail.draw();
     // Wrapped lines get their new heights as they are drawn, around this one. Those
     // that come into view then can move it once more.
-    let at = y;
     function keep() {
-      const line = heights.top(row + 1) - heights.top(row);
-      at = Math.min(y, Math.max(0, pane - line));
-      host.scrollTop = heights.top(row) - at;
+      const [top, bottom] = [heights.top(row), heights.top(row + 1)];
+      let to = heights.top(start.row) - y;
+      if (!back && bottom <= to) to = top;
+      else if (!back) to = Math.max(to, Math.min(top, bottom - pane));
+      host.scrollTop = to;
     }
     // At the same width they have their heights. Scroll first, so that no line is
     // drawn for a place that is left at once.
     if (!rewrap) keep();
     for (let i = 0, was = Number.NaN; i < 5 && was !== host.scrollTop; i++) {
       was = host.scrollTop;
-      if (rewrap) draw(row, 0, { into: 0, y: at });
+      if (rewrap) draw(start.row, 0, { into: 0, y });
       else if (wrap) draw();
       rewrap = false;
       keep();
     }
     draw();
-    const to = host.scrollTop;
-    lifted = { by: y - heights.top(row) + to, to };
+    start.to = host.scrollTop;
+    const same = back && width === start.width && start.to === start.from;
+    kept = same ? undefined : start;
   }
   function steady() {
     return (
