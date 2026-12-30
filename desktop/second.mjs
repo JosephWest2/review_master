@@ -218,7 +218,8 @@ async function sameHeight(page, url) {
       await press("y");
       await page.locator("#source.wrap .row").first().waitFor();
     }
-    for (const share of [0.4, 0.9]) {
+    // The lower one just shows in full. With more rows the edge below would cut it.
+    for (const low of [false, true]) {
       const text = "return add249(count) + 250";
       await code.evaluate((el) => el.scrollTo(0, 0));
       await press("Control+g");
@@ -227,10 +228,9 @@ async function sameHeight(page, url) {
       await rowAt(code, text).waitFor();
       await frames(page);
       const box = await code.boundingBox();
-      await code.evaluate(
-        (el, by) => el.scrollBy(0, by),
-        (await y(code, text)) - box.y - share * box.height,
-      );
+      const row = await rowAt(code, text).boundingBox();
+      const down = low ? box.height - 1.5 * row.height : 0.4 * box.height;
+      await code.evaluate((el, by) => el.scrollBy(0, by), row.y - box.y - down);
       await frames(page);
       const name = await moveToName(page, text, "add249", "head");
       const first = await y(code, text);
@@ -242,7 +242,7 @@ async function sameHeight(page, url) {
         const wanted = Math.max(from, Math.min(first, room));
         assert.ok(
           Math.abs(now.y - wanted) <= 1.5,
-          `${what} moved the line from ${first} to ${now.y}, not ${wanted}: ${JSON.stringify({ wrap, share })}`,
+          `${what} moved the line from ${first} to ${now.y}, not ${wanted}: ${JSON.stringify({ wrap, low })}`,
         );
       };
       assert.ok(name);
@@ -273,7 +273,7 @@ async function sameHeight(page, url) {
       await gone(pane);
       await frames(page);
       const last = await y(code, text);
-      const seen = JSON.stringify({ first, last, wrap, share });
+      const seen = JSON.stringify({ first, last, wrap, low });
       assert.ok(Math.abs(last - first) <= 1.5, `Closing moved the line: ${seen}`);
       if (wrap) continue;
       // A scroll as the pane goes, before the code is drawn at its new size, stays.
