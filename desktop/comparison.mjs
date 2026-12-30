@@ -29,6 +29,7 @@ export async function reviewComparison(page, repo, agent, path) {
   const compare = (name) => pick("Compare with", name);
   await page.goto(url);
   await change(page, "viewer.revisions_in_bar", true);
+  await page.getByLabel("Revision", { exact: true }).waitFor();
   await source("third snapshot").waitFor();
   await pick("At", "Working tree");
   await source("live edit").waitFor();

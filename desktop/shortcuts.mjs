@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { closeSecond, point } from "./navigation.mjs";
-import { liveBody } from "./responses.mjs";
+import { liveBody, news } from "./responses.mjs";
 
 const table = Object.values(
   JSON.parse(readFileSync(new URL("../client/src/shortcuts.json", import.meta.url), "utf8")),
@@ -824,6 +824,15 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   await gone(draft);
   await offers();
   await choose("Send future comments immediately");
+  // With a second revision.
+  run(
+    rvw,
+    ["revise", "--input", "-"],
+    JSON.stringify({ review_id: review.review_id, head: "HEAD", base: "HEAD~1" }),
+  );
+  await news(page).click();
+  await gone(news(page));
+  await offers();
   // From the repository to the review and a document.
   await press("Shift+l");
   await button("Explore pears").click();
@@ -840,6 +849,9 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   await current("pears.md");
   await shown("fruit/pears.md");
   await offers();
+  // One says which revision it means.
+  if (listed.has("What changed since revision 1"))
+    listed.add("What changed since an earlier revision");
   const has = (text) => [...listed].some((name) => name.startsWith(text));
   const act = (place) =>
     ["code", "find", "comment", ...(window ? ["desktop"] : [])].includes(place);

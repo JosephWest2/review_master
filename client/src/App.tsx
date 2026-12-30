@@ -1817,8 +1817,8 @@ export function App() {
   function comparison(base_revision?: number | null, seek = false) {
     const { review_id, revision } = snapshot();
     const submitted = { review_id, revision, base_revision };
-    // Only the way back to the whole review resets both sides. Copy an earlier head as the base
-    // of the current exploration without resolving its head again.
+    // Only the way back to the whole review resets both sides. Copy an earlier
+    // head as the base of the current exploration without resolving its head again.
     if (shot() && base_revision !== undefined)
       choose(
         base_revision === null ? { compare: null } : { restore: submitted },

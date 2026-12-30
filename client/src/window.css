@@ -69,6 +69,10 @@ dialog .windowButtons {
 .window-controls .top .spacer {
   min-width: 2.5rem;
 }
+.window-controls .top .standing {
+  min-width: 9.5rem;
+  padding-right: 2.5rem;
+}
 .window-controls .top > .link {
   flex: none;
 }

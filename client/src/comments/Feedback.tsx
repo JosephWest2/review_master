@@ -933,22 +933,18 @@ export function feedback(
   ];
   // In a rendered document there is no line to comment on. `instead` leads to one.
   const Controls = (props: { instead?: () => void }) => (
-    <>
-      <button
-        type="button"
-        disabled={
-          !props.instead && (!active() || !(viewer() ?? second.viewer()))
-        }
-        onClick={() =>
-          props.instead && !second.reading(true)
-            ? props.instead()
-            : comment(false, true)
-        }
-      >
-        <Keys id="comment" first />
-        Comment
-      </button>
-    </>
+    <button
+      type="button"
+      disabled={!props.instead && (!active() || !(viewer() ?? second.viewer()))}
+      onClick={() =>
+        props.instead && !second.reading(true)
+          ? props.instead()
+          : comment(false, true)
+      }
+    >
+      <Keys id="comment" first />
+      Comment
+    </button>
   );
   // How far the button ends from the right edge, for the menu under it.
   const [edge, setEdge] = createSignal(0);

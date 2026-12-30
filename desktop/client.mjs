@@ -2770,6 +2770,7 @@ Count all three.`,
   await page.setViewportSize({ width: 360, height: 480 });
   await change(page, "viewer.revisions_in_bar", true);
   const selectRevision = page.getByLabel("Revision", { exact: true });
+  await selectRevision.waitFor();
   assert.deepEqual(await selectRevision.locator("option").allTextContents(), [
     "Revision 2",
     "Revision 1",
@@ -3260,7 +3261,8 @@ Count all three.`,
   });
   await page.setViewportSize({ width: 1024, height: 650 });
   await page.goto(crowded.items[0].url);
-  await find(".answers .answer").first().waitFor();
+  // Four long answers give way to one button, and leave room for what the bar says.
+  await button("Respond").waitFor();
   agent("revise", { review_id: crowded.review_id, head: revision, notes: "Second pass" });
   const revisionLink = news(page);
   await revisionLink.waitFor();
