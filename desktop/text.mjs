@@ -910,6 +910,9 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }, phase
   await page.goto(review.items[2].url);
   await page.locator(".note.expanded").waitFor();
   await page.locator(".document article").waitFor();
+  // Under Summary only a note that a person opened stays open.
+  for (const name of ["Collapse", "Expand"])
+    await page.locator(".note").getByRole("button", { name, exact: true }).click();
   await page.locator(".summaryToggle").click();
   await page.locator(".summary .markdown").first().waitFor();
   const texts = [".note", ".document article", ".summary .contents"];

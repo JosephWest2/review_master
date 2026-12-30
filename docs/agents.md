@@ -82,6 +82,11 @@ place as `found`, `corrected` or `unverified`, and one that is unverified cannot
 
 **Showing.** While the person writes in the window, a `show` waits there in a notice and answers with
 `offered`. `get_context` has `not_shown` when the session's last `show` did not reach the screen.
+Writing or adding to a repository's list shows it too, unless `quiet` is given. While a review is on
+screen, that waits in a notice as well, because the list is not part of the review.
+
+**Lists of several agents.** A repository has one list. `set_reading_list` refuses to drop another
+session's entries, and the answer names the two ways on: `add_items`, or `replace`.
 
 **What stays with the reader.** Drafts, held comments and answers in the undo window are private.
 `rvw thread edit` takes the text of the held comment that it changes, so it tells nobody what is held.

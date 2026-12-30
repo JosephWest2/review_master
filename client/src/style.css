@@ -556,8 +556,12 @@ header {
   padding: 0.19rem 0.5rem;
   border-radius: 0.3rem;
 }
-.summaryToggle {
+:is(.summaryToggle, .feedbackButton) {
   font-weight: 500;
+}
+.feedbackButton .says {
+  margin-left: -0.15rem;
+  max-width: 16rem;
 }
 .summaryToggle svg {
   color: var(--muted);
@@ -568,10 +572,12 @@ header {
 .summaryToggle:where(:hover, [aria-expanded="true"]) svg {
   color: inherit;
 }
+/* The line between two answers stands before the first one too. */
 .answerDivider {
-  height: 1.65rem;
+  align-self: stretch;
   width: 1px;
   flex: none;
+  margin-left: 0.5rem;
   background: var(--edge);
 }
 /* Reserve enough for a short answer. A longer one shares the row with the title. */
@@ -602,6 +608,63 @@ header {
 .top .hold > :last-child {
   flex: none;
 }
+/* What is on screen instead of the newest version, and the way back. It has the room
+   that is left, and says less where that is little. */
+.standing {
+  align-self: stretch;
+  display: flex;
+  min-width: 7rem;
+  container-type: inline-size;
+}
+.standing button {
+  min-width: 0;
+  flex: 0 1 auto;
+}
+.standing :is(.link, svg) {
+  flex: none;
+}
+.standing .short,
+.standing svg {
+  display: none;
+}
+@container (max-width: 29rem) {
+  .standing svg {
+    display: block;
+    color: var(--blue);
+  }
+  .standing .link {
+    display: none;
+  }
+}
+/* Two buttons need the short words sooner. What is on screen comes first. */
+@container (max-width: 29rem) {
+  .standing:has(.newest) .short {
+    display: block;
+  }
+  .standing:has(.newest) .long {
+    display: none;
+  }
+}
+@container (max-width: 20rem) {
+  .standing .newest span {
+    display: none;
+  }
+}
+.standing .newest {
+  flex: none;
+}
+.standing :where(.newest) svg {
+  display: block;
+  color: inherit;
+}
+@container (max-width: 17rem) {
+  .standing .short {
+    display: block;
+  }
+  .standing .long {
+    display: none;
+  }
+}
 .answers {
   overflow: hidden;
   /* Keep the revision and repository links inside their click targets. */
@@ -622,6 +685,12 @@ header {
 }
 .tight + .compact {
   display: inline-flex;
+}
+.top > .compact,
+.answers .answer {
+  --rest: transparent;
+  --over: var(--hover-here);
+  --down: var(--press-here);
 }
 .workspace {
   align-items: stretch;
@@ -649,7 +718,7 @@ header {
 .slides .scrim {
   &[hidden] {
     inset: 0;
-    z-index: 1;
+    z-index: 2;
     opacity: 0;
     translate: none;
   }
@@ -1010,6 +1079,8 @@ main {
 main {
   flex: 1;
   min-width: 0;
+  /* The side panel lies over all of it in a narrow window. */
+  isolation: isolate;
 }
 .readerHead {
   display: flex;
@@ -1049,13 +1120,32 @@ main {
 .fileBar {
   display: flex;
   flex-wrap: wrap;
-  flex: 1 1 55rem;
+  flex: 1 1 35rem;
   min-width: 0;
+  container: file-bar / inline-size;
 }
 /* They wrap together. A bar too narrow for all of them breaks between them. */
 .tools {
   display: flex;
   flex-wrap: wrap;
+}
+/* Lines are left out. The words come only where they take no row from the code, also
+   beside the button of a Markdown file. */
+.viewButton:has(.partial) {
+  --rest: var(--caution);
+  --over: color-mix(in srgb, var(--ink) 12%, var(--caution));
+  color: var(--amber);
+}
+.partial {
+  display: none;
+}
+@container file-bar (width >= 38rem) {
+  .partial {
+    display: inline;
+  }
+  .partial + [data-icon="changes"] {
+    margin-left: 0.4rem;
+  }
 }
 /* "vs" wraps with the picker after it. */
 .against {
@@ -1064,7 +1154,7 @@ main {
   gap: 0.5rem;
   padding-left: 0.5rem;
 }
-.bar :is(.segment, .answers, .hold, .fileBar, .pathSlot, .tools, .against) {
+.bar :is(.answers, .hold, .fileBar, .pathSlot, .tools, .against) {
   align-self: stretch;
 }
 .bar .answers {
@@ -1132,10 +1222,6 @@ main {
   padding: 0.22rem 0.7rem;
   border-radius: 0;
 }
-.bar .segment {
-  border-width: 0 0 0 1px;
-  border-radius: 0;
-}
 .banner {
   flex: none;
   background: var(--raised);
@@ -1177,23 +1263,55 @@ main {
   border: solid var(--line);
   border-width: 0 0 1px 1px;
 }
+/* The place of a note. It has the same height for each entry, so that the code below
+   does not move from one to the next, nor when the note opens over it. */
+.noteSlot,
 .note {
+  font-size: calc(1.07rem * var(--prose-scale));
+  line-height: 1.6;
+}
+.noteSlot {
+  position: relative;
   flex: 1 1 26rem;
+  align-self: stretch;
   margin-left: auto;
   min-width: 0;
   max-width: 46rem;
-  max-height: 40vh;
+  min-height: max(var(--bar-height), 1lh + 1.3rem);
+}
+/* There it has a row of its own. */
+@container window (width < 60rem) {
+  .noteSlot {
+    max-width: none;
+  }
+}
+.note {
+  position: absolute;
+  inset: 0 0 auto;
+  /* Over the marks and dividers of the code, and under what opens from it. */
+  z-index: 3;
+  min-height: 100%;
   overflow: auto;
   align-items: start;
   padding: 0.65rem 1rem;
   background: var(--raised);
   color: var(--ink);
-  font-size: calc(1.07rem * var(--prose-scale));
-  line-height: 1.6;
+  outline: none;
 }
-/* A higher one than usual leaves the bars and a few lines of code in a low window. */
+/* The slot has it too, to tell the code how far down a card can reach. A higher one
+   than usual leaves the bars and a few lines of code in a low window. */
+.noteSlot,
 .note.expanded {
   max-height: min(var(--note-height, 40vh), max(40vh, 100vh - 13.5rem));
+}
+.note.expanded {
+  border: solid var(--edge);
+  border-width: 0 0 1px 1px;
+  border-bottom-left-radius: 0.8rem;
+  box-shadow: 0 16px 58px #0009;
+}
+.note.whole {
+  max-height: calc(100vh - var(--above) - 2.6rem);
 }
 .note.expandable {
   --rest: var(--raised);
@@ -1205,13 +1323,6 @@ main {
 .note > div {
   flex: 1;
   min-width: 0;
-}
-/* Its place stays free for an item without one, so that the pickers, the path and
-   the buttons of the bar are where they were for the item before. */
-.readerHead.noted:not(:has(> .note))::after {
-  content: "";
-  flex: 1 1 26rem;
-  max-width: 46rem;
 }
 .noteActions {
   position: sticky;
@@ -1231,8 +1342,8 @@ main {
 .note.expanded {
   container-type: scroll-state;
 }
-/* A diagram is drawn after the code is shown, and must not push it down then.
-   One from left to right gets the room of the lowest, because most are low. */
+/* A diagram is drawn later, and must not make the card grow then. One from left to
+   right gets the room of the lowest, because most are low. */
 .note.expanded:has([data-diagram="tall"]) {
   height: var(--note-height, 40vh);
 }
@@ -1247,11 +1358,8 @@ main {
     bottom: -0.65rem;
     height: 1.7rem;
     margin-top: -1.7rem;
-    background: linear-gradient(transparent, var(--rest));
+    background: linear-gradient(transparent, var(--raised));
     pointer-events: none;
-  }
-  .note.expanded:hover > div::after {
-    background: linear-gradient(transparent, var(--over));
   }
 }
 /* An arrow turns with what it opens. */
@@ -1262,7 +1370,7 @@ main {
 [aria-expanded="true"] > [data-icon="arrow"] {
   rotate: 90deg;
 }
-.expanded [data-icon] {
+.note :where([aria-expanded="true"]) > [data-icon] {
   rotate: 180deg;
 }
 .empty {
@@ -1370,8 +1478,6 @@ main {
   grid-template-rows: minmax(0, 1fr) auto;
   flex: 1;
   min-height: 0;
-  /* Keep gutter and overview markers beneath the floating location list. */
-  isolation: isolate;
 }
 .splitTrack {
   display: none;
@@ -1819,6 +1925,11 @@ dialog,
   border-radius: 0.8rem;
   color: var(--ink);
 }
+/* The one of several open things that the closing keys are for. */
+[data-foremost]:not(:focus-visible) {
+  outline: 1px solid var(--muted);
+  outline-offset: -1px;
+}
 /* Things that open come in from close by, and fade where they were. Cards and
    lists at a name only fade in, because the pointer is already on its way. */
 @keyframes arrive {
@@ -1953,6 +2064,32 @@ dialog.leaving {
 .reviewMode {
   flex-wrap: wrap;
   margin-bottom: 1rem;
+}
+.revisions {
+  display: grid;
+  justify-items: start;
+  gap: 0.5rem;
+  margin-bottom: 1rem;
+  font-size: 1rem;
+  > :last-child {
+    width: 100%;
+  }
+  summary {
+    color: var(--blue);
+  }
+  ul {
+    margin: 0.35rem 0 0;
+    padding: 0;
+    list-style: none;
+  }
+  li {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.35rem;
+    padding: 0.2rem 0.35rem;
+    border-bottom: 1px solid var(--line);
+  }
 }
 .reason {
   margin-bottom: 0.8em;
@@ -2214,14 +2351,33 @@ textarea {
   grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr);
   grid-template-rows: 4.9rem minmax(0, 1fr);
 }
+/* The search box stays in the middle, whatever stands beside it, as long as there is
+   room. */
 .launcher header {
+  --inset: 2rem;
   grid-column: 1 / -1;
-  padding: 0 0 0 2rem;
+  display: grid;
+  grid-template-columns:
+    minmax(max-content, 1fr) minmax(0, 49rem)
+    minmax(max-content, 1fr);
+  padding: 0 0 0 var(--inset);
+}
+.launcher .start {
+  display: flex;
+  align-items: center;
+  align-self: stretch;
+  gap: 1rem;
+}
+/* Its text stands over the left edge of what is below. */
+.launcher .back {
+  --side: min(1.3rem, var(--inset));
+  margin-left: calc(-1 * var(--side));
+  padding-left: var(--side);
+}
+.launcher header .settingsButton {
+  justify-self: end;
 }
 .launcher input {
-  flex: 1;
-  max-width: 49rem;
-  margin: auto;
   font-size: 1.08rem;
   padding: 0.6rem 1rem;
   border-radius: 0.7rem;
@@ -2411,7 +2567,8 @@ textarea {
   padding: 0.65rem 1rem;
 }
 @container window (max-width: 59.08rem) {
-  .top:has(> .link, > .hold) .summaryToggle span {
+  .top:has(> .link, > .hold) .summaryToggle span,
+  .feedbackButton:has(.says) .word {
     display: none;
   }
 }
@@ -2435,7 +2592,8 @@ textarea {
   .top .hold > .cut {
     max-width: 100%;
   }
-  .summaryToggle span {
+  .summaryToggle span,
+  .feedbackButton .word {
     display: none;
   }
 }
@@ -2476,7 +2634,7 @@ textarea {
     display: block;
     position: absolute;
     inset: 0;
-    z-index: 1;
+    z-index: 2;
     --rest: #05080e80;
     --over: var(--rest);
     --down: var(--rest);
@@ -2498,7 +2656,7 @@ textarea {
     align-content: start;
   }
   .launcher header {
-    padding-left: 1rem;
+    --inset: 1rem;
   }
   .launcher header input {
     margin-block: 1rem;
@@ -2512,14 +2670,8 @@ textarea {
   .queue[aria-busy="true"] + .repos {
     display: none;
   }
-  footer > button:nth-child(n + 4):not(.indexSource) {
+  footer > button:nth-child(n + 3):not(.indexSource) {
     display: none;
-  }
-}
-/* Here a little less padding keeps the buttons of a Markdown file on one row. */
-@container window (38.5rem <= width <= 41.85rem) {
-  .toolbar .segment button {
-    padding-inline: 0.5rem;
   }
 }
 @container window (max-width: 33.24rem) {
@@ -2534,9 +2686,15 @@ textarea {
   }
 }
 
-.note.expandable:not(.expanded) .markdown {
-  max-height: var(--note-line, 1lh);
+/* Closed, it shows as many whole lines as its place in the bar has. */
+.note:is(.measuring, :not(.expanded)) > :first-child {
+  max-height: round(down, var(--room, 1lh), 1lh);
   overflow: clip;
+}
+.note:is(.measuring, :not(.expanded))
+  :is(h1, h2, h3, h4, h5, h6, p, blockquote, ul, ol, li) {
+  margin-block: 0;
+  font-size: inherit;
 }
 :is(.note, .summary, .annotationBox) .md-source {
   white-space: pre-wrap;
@@ -2550,6 +2708,15 @@ textarea {
 .note:not(.expanded, .measuring) .markdown .md-diagram > * {
   display: none;
 }
-.note:not(.expanded, .measuring) .md-diagram::before {
+.note:not(.expanded, .measuring) :is(.md-diagram, pre[data-diagram])::before {
   content: "Mermaid diagram";
+}
+/* Its own text shows until it is drawn. */
+.note:not(.expanded, .measuring) pre[data-diagram] {
+  all: unset;
+  display: block;
+  font-size: 0;
+  &::before {
+    font: calc(1.07rem * var(--prose-scale)) / 1.6 var(--sans);
+  }
 }

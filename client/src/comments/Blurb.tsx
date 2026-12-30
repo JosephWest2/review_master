@@ -7,8 +7,9 @@ import {
   onMount,
   Show,
 } from "solid-js";
+import { opens } from "../active";
 import { called } from "../api";
-import { closes, is, types, writable } from "../commands";
+import { is, types, writable } from "../commands";
 import { Icon } from "../Icon";
 import { Markdown } from "../Markdown";
 import { fadeOut } from "../motion";
@@ -92,6 +93,7 @@ export function Blurb(props: {
     };
     position();
     onCleanup(() => fadeOut(box));
+    opens(box, props.close, { scrolls: ".threadLog" });
     const observer = new ResizeObserver(position);
     observer.observe(box);
     window.addEventListener("resize", position);
@@ -170,11 +172,7 @@ export function Blurb(props: {
       tabindex="-1"
       aria-label={props.thread ? "Discussion" : "Comment"}
       onKeyDown={(e) => {
-        if (closes(e)) {
-          e.preventDefault();
-          e.stopPropagation();
-          props.close();
-        } else if (is(e, "post")) {
+        if (is(e, "post")) {
           e.preventDefault();
           e.stopPropagation();
           submit();

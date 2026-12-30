@@ -132,12 +132,16 @@ pub enum Conflict {
     /// The revision the call named, and the latest one.
     #[error("Revision {0} is not the latest. The latest is revision {1}.")]
     Superseded(u32, u32),
-    #[error("The repository reading list changed during the operation")]
+    #[error("The repository reading list changed during the operation. Try again")]
     StaleList,
     #[error("The item now points somewhere else. Refresh the reading list.")]
     StaleItem,
     #[error("Only the reader can remove their own items")]
     ReaderItems,
+    #[error(
+        "The reading list {title:?} has entries by another agent that yours leaves out ({count}). Keep them and add yours under a section title with add_items (rvw add-items), or give replace: true (--replace) if the person is done with them."
+    )]
+    OtherItems { title: String, count: usize },
     #[error("Review has ended")]
     Ended,
     #[error("That revision already has an answer. Use submit_revision to send a new revision.")]

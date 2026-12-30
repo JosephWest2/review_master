@@ -245,6 +245,18 @@ export function placeNavigation(
   let away = false;
   // The list was in view when the layout or the file changed.
   let kept = false;
+  // Measured as the code goes, while it still has its size. A key can come before
+  // the observer below tells of a scroll.
+  let inPane = false;
+  function leaves() {
+    const box = panel.getBoundingClientRect();
+    const { top, bottom } = host.getBoundingClientRect();
+    // Its lane has no height, and cuts it off sideways.
+    const lane = panel.parentElement?.getBoundingClientRect();
+    inPane =
+      !!lane &&
+      overlaps(box, new DOMRect(lane.left, top, lane.width, bottom - top));
+  }
   // The keyboard passes over a list that is wholly out of its pane.
   let seen: IntersectionObserver | undefined;
   function reach(shown: boolean) {
@@ -485,6 +497,7 @@ export function placeNavigation(
   watch();
   host.addEventListener("scroll", returned);
   host.addEventListener("rvw-rows", painted);
+  host.addEventListener("rvw-leaves", leaves);
   code.addEventListener("rvw-across", pan);
   document.addEventListener("rvw-font", refont);
   return {
@@ -500,7 +513,7 @@ export function placeNavigation(
           fixed !== undefined &&
           (state.wants ?? "place") === "place"
         ) {
-          kept ||= !panel.inert;
+          kept ||= inPane;
           if (!viewer()) {
             style.display = "none";
             return;
@@ -534,6 +547,7 @@ export function placeNavigation(
       seen?.disconnect();
       host.removeEventListener("scroll", returned);
       host.removeEventListener("rvw-rows", painted);
+      host.removeEventListener("rvw-leaves", leaves);
       code.removeEventListener("rvw-across", pan);
       document.removeEventListener("rvw-font", refont);
     },

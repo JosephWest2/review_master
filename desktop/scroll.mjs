@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { setLayout } from "./responses.mjs";
 
 // Delay a page by scroll movements, independent of network speed and refresh rate.
 export async function latePage(page, { repo, put, agent }) {
@@ -162,7 +163,6 @@ async function cancelWrappedResize(page, { repo, put, agent }) {
 // gutters of a unified diff. Even subpixel errors accumulate down the page.
 export async function stableWrap(page, { repo, base, head, agent }) {
   const code = page.locator(".code");
-  const button = page.getByRole("button", { name: "Wrap lines", exact: true });
   const positions = () =>
     code.evaluate((el) => {
       const box = el.getBoundingClientRect();
@@ -211,7 +211,10 @@ export async function stableWrap(page, { repo, base, head, agent }) {
       assert.ok(before.visible.length > 20);
       for (const click of [true, false]) {
         for (const wrap of [true, false]) {
-          if (click) await button.click();
+          // The menu has it where there are layouts to choose.
+          if (click && layout === "snapshot")
+            await page.getByRole("button", { name: "Wrap lines", exact: true }).click();
+          else if (click) await setLayout(page, "Wrap lines");
           else await page.keyboard.press("y");
           await page.locator(`.code${wrap ? ".wrap" : ":not(.wrap)"} #row-${row}`).waitFor();
           assert.deepEqual(await positions(), before, `${layout} row ${row}, wrap ${wrap}`);
@@ -294,7 +297,6 @@ export async function readingContext(page, repo, agent, window) {
             [592, 603],
             [850, 850],
           ],
-          note: "Inspect the update.",
         },
         { id: "long", path, lines: [[180, 510]] },
         { id: "end", path, lines: [[998, 1000]] },

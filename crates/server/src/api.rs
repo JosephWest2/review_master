@@ -405,7 +405,7 @@ async fn agent(
     } else {
         None
     };
-    let project = op.viewer() && input.get("repo").is_some() && input.get("review_id").is_none();
+    let project = input.get("repo").is_some() && input.get("review_id").is_none();
     let caller = next::Caller {
         session: session.as_ref().map_or("", |s| s.name()).to_owned(),
         command_line: cli.is_some(),
@@ -541,14 +541,18 @@ async fn owner(State(api): State<Api>, Path(name): Path<String>, request: Reques
         Ok(None) => return refuse(request.into_body()).await,
         Err(e) => return api.respond(Err(e)),
     };
+    let app = headers.contains_key("x-rvw-window");
     let body = match Bytes::from_request(request, &api).await {
         Ok(body) => body,
         Err(error) => return error.into_response(),
     };
-    let input = match parse(&api, &body) {
+    let mut input = match parse(&api, &body) {
         Ok(input) => input,
         Err(message) => return failure(StatusCode::BAD_REQUEST, "invalid", &message),
     };
+    if name == "viewer_state" {
+        input["app"] = json!(app);
+    }
     if name == "open_link" {
         let path = input["path"].as_str().unwrap_or_default();
         if !desktop::review_link(path) {
@@ -558,7 +562,11 @@ async fn owner(State(api): State<Api>, Path(name): Path<String>, request: Reques
                 "Expected a review or item link",
             );
         }
-        let opened = api.desktop.show(path).await.is_some();
+        let shown = api.desktop.show(path).await;
+        let opened = matches!(
+            shown,
+            Some(desktop::Shown::Opened | desktop::Shown::Offered)
+        );
         return api.respond(Ok(json!({"opened": opened})));
     }
     if name == "settings_events" {

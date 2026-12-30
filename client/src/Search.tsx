@@ -12,9 +12,10 @@ import {
   untrack,
 } from "solid-js";
 import { insert } from "solid-js/web";
+import { opens, reads, reopens } from "./active";
 import { basename, type Comparison, type Interval, type Side } from "./api";
 import { starting } from "./behaviour";
-import { type Command, choice, closes, is } from "./commands";
+import { type Command, choice } from "./commands";
 import { DefinitionResults } from "./DefinitionResults";
 import type { followCode } from "./Follow";
 import {
@@ -48,6 +49,8 @@ interface PanelProps {
   locations: Locations;
   viewer: () => Viewer | undefined;
   close: () => void;
+  // The bar of the search that found these.
+  bar?: () => HTMLElement | undefined;
 }
 
 function LocationHeader(props: Pick<PanelProps, "locations" | "close">) {
@@ -246,7 +249,9 @@ function NavigationPanel(
       <UsageResults locations={l} />
     </Show>,
   );
+  opens(panel, props.close, { scrolls: ".results", step: l.step });
   const origin = createMemo(() => l.list()?.origin);
+  createEffect(on(origin, () => reopens(panel), { defer: true }));
   const anchor = createMemo(() => props.anchor(l.list()));
   let first = true;
   let last: LocationList["source"];
@@ -308,6 +313,16 @@ function LocationPanel(props: PanelProps) {
   let panel!: HTMLElement;
   let scroller!: HTMLDivElement;
   const source = createMemo(() => l.list()?.snapshot);
+  createEffect(
+    on(
+      source,
+      () => {
+        // A search runs again by itself when the files change.
+        if (!l.list()?.searched) reopens(panel);
+      },
+      { defer: true },
+    ),
+  );
   // Pick the other half of the code area on opening and after a jump.
   // Paging or moving the pointer over the list must not move its controls.
   function place(opening: boolean) {
@@ -376,26 +391,20 @@ function LocationPanel(props: PanelProps) {
   createEffect(on(l.cursor, () => reveal(l.index())));
   return (
     <section
-      ref={panel}
+      ref={(el) => {
+        panel = el;
+        opens(el, props.close, {
+          scrolls: ".results",
+          step: l.step,
+          unasked: true,
+          first: props.bar,
+        });
+      }}
       class="locations"
       data-area="pop-up"
       aria-label="Location list"
     >
       <LocationHeader locations={l} close={props.close} />
-      <Show
-        when={
-          l.list()?.tour &&
-          props.viewer() &&
-          l.list()?.locations[l.index()]?.narration
-        }
-      >
-        {(text) => (
-          <div class="narration">
-            <b>Stop {l.index() + 1}</b>
-            <Markdown text={text()} />
-          </div>
-        )}
-      </Show>
       <div
         class="results"
         {...(l.list()?.searched && {
@@ -468,7 +477,7 @@ function LocationPanel(props: PanelProps) {
                       <span class="cut">
                         <Markdown
                           plain
-                          text={hit.reason ?? hit.narration ?? ""}
+                          text={hit.reason ?? ""}
                           events={hit.events}
                         />
                       </span>
@@ -582,6 +591,7 @@ export function searchTools(
   }
   const [status, setStatus] = createSignal("");
   let field: HTMLInputElement | undefined;
+  let bar: HTMLElement | undefined;
   let version = 0;
   let results: LocationList | undefined;
   let pendingStep = 0;
@@ -788,8 +798,6 @@ export function searchTools(
     from?.focus();
   }
   function dismiss() {
-    const floating = locations.list()?.origin;
-    if (floating) return dismissPin(locations.active());
     locations.show();
     if (mode() === "all") close();
     else viewer()?.focus();
@@ -829,6 +837,8 @@ export function searchTools(
     const hit = hits()[(((from + delta) % n) + n) % n];
     const last = match();
     setMatch(hit);
+    // The next key can come before the row of the match does.
+    reads();
     // A newer jump can leave both the viewer and the Find cursor intact.
     const before = locations.jumped();
     const row = await v.rows.destination(hit.side, hit.line);
@@ -999,37 +1009,10 @@ export function searchTools(
     });
   });
   function key(e: KeyboardEvent) {
-    const up = is(e, "pointed_up");
-    if (
-      (up || is(e, "pointed_down")) &&
-      locations.command() &&
-      !document.activeElement?.matches("input,select,textarea")
-    ) {
-      e.preventDefault();
-      locations.step(up ? -1 : 1);
-      return true;
-    }
-    if (closes(e) && e.target !== field) {
-      const pin = locations.pointed();
-      if (pin) {
-        e.preventDefault();
-        dismissPin(pin);
-        return true;
-      }
-    }
     const location = choice(e, "next_location", "previous_location");
     if (location && locations.list()) {
       e.preventDefault();
       stepLocation(location === "next_location" ? 1 : -1);
-      return true;
-    }
-    if (
-      closes(e) &&
-      mode() &&
-      (!locations.list()?.origin || e.target === field)
-    ) {
-      e.preventDefault();
-      close();
       return true;
     }
     const move = choice(e, "choose_previous", "choose_next");
@@ -1054,12 +1037,6 @@ export function searchTools(
     return false;
   }
   const commands = (): Command[] => [
-    {
-      id: "close",
-      name: "Close locations",
-      enabled: !!locations.list(),
-      run: dismiss,
-    },
     {
       id: "find",
       enabled: !!path(),
@@ -1141,7 +1118,11 @@ export function searchTools(
       <div
         class="findBar bar"
         data-area="find-bar"
-        ref={(bar) => onMount(() => steady(bar))}
+        ref={(el) => {
+          bar = el;
+          opens(el, close);
+          onMount(() => steady(el));
+        }}
       >
         <button
           type="button"
@@ -1288,7 +1269,12 @@ export function searchTools(
         {heard()}
       </div>
       <Show when={locations.list() && !locations.list()?.origin}>
-        <LocationPanel locations={locations} viewer={viewer} close={dismiss} />
+        <LocationPanel
+          locations={locations}
+          viewer={viewer}
+          close={dismiss}
+          bar={() => (mode() === "all" ? bar : undefined)}
+        />
       </Show>
       <For each={locations.pins()}>
         {(pin) => (
@@ -1313,5 +1299,6 @@ export function searchTools(
     leave,
     place,
     stop,
+    open: () => !!mode(),
   };
 }

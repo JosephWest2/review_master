@@ -135,7 +135,7 @@ fn range_ticks_last_while_the_target_and_its_code_stay_the_same() {
 
     agent.call(
         "set_reading_list",
-        json!({"repo":repo,"title":"Explore","items":[item,whole]}),
+        json!({"repo":repo,"quiet":true,"title":"Explore","items":[item,whole]}),
     );
     let list = List {
         home: &home,
@@ -156,14 +156,14 @@ fn range_ticks_last_while_the_target_and_its_code_stay_the_same() {
     written["progress"] = read["items"][0]["progress"].clone();
     let refused = call(
         "set_reading_list",
-        json!({"repo":repo,"title":"Explore","items":[written,whole]}),
+        json!({"repo":repo,"quiet":true,"title":"Explore","items":[written,whole]}),
     );
     assert_eq!(refused["isError"], true);
     assert_eq!(list.state(), ticked);
     for (item, expected) in [(&noted, &ticked), (&other, &none)] {
         agent.call(
             "set_reading_list",
-            json!({"repo":repo,"title":"Explore","items":[item,whole]}),
+            json!({"repo":repo,"quiet":true,"title":"Explore","items":[item,whole]}),
         );
         assert_eq!(&list.state(), expected);
     }
@@ -218,7 +218,7 @@ fn range_ticks_last_while_the_target_and_its_code_stay_the_same() {
     home.rvw(&["reading-list", "remove"]);
     agent.call(
         "set_reading_list",
-        json!({"repo":repo,"title":"Explore","items":[]}),
+        json!({"repo":repo,"quiet":true,"title":"Explore","items":[]}),
     );
     for list in [at(4), list] {
         let mut args = list.at.clone();
@@ -331,7 +331,7 @@ fn entries_of_a_repository_list_follow_their_code() {
     let mut set = |items: Value| {
         agent.call(
             "set_reading_list",
-            json!({"repo":repo,"title":"Explore","items":items}),
+            json!({"repo":repo,"quiet":true,"title":"Explore","items":items}),
         )["items"][0]
             .take()
     };
@@ -421,7 +421,15 @@ fn an_entry_takes_in_no_neighbour() {
     let after = |old: &str, lines: [usize; 2], new: &str| {
         std::fs::write(&path, old).unwrap();
         let items = json!([{"path":"f","lines":[lines]}]).to_string();
-        home.rvw(&["reading-list", "set", "--title", "List", "--items", &items]);
+        home.rvw(&[
+            "reading-list",
+            "set",
+            "--quiet",
+            "--title",
+            "List",
+            "--items",
+            &items,
+        ]);
         std::fs::write(&path, new).unwrap();
         let list = home.rvw(&["reading-list", "get"]);
         list["items"][0]["lines"][0].clone()
@@ -466,7 +474,15 @@ fn an_entry_that_cannot_be_read_keeps_its_lines() {
     let write = |name: &str, text: &str| std::fs::write(repo.join(name), text).unwrap();
     let set = |items: Value| {
         let items = items.to_string();
-        home.rvw(&["reading-list", "set", "--title", "List", "--items", &items])
+        home.rvw(&[
+            "reading-list",
+            "set",
+            "--quiet",
+            "--title",
+            "List",
+            "--items",
+            &items,
+        ])
     };
     let get = || {
         let list = home.rvw(&["reading-list", "get"]);
@@ -549,7 +565,15 @@ fn an_entry_sent_back_keeps_its_place_and_a_new_one_does_not() {
     let write = |name: &str, text: &str| std::fs::write(repo.join(name), text).unwrap();
     let set = |items: Value| {
         let items = items.to_string();
-        home.rvw(&["reading-list", "set", "--title", "List", "--items", &items]);
+        home.rvw(&[
+            "reading-list",
+            "set",
+            "--quiet",
+            "--title",
+            "List",
+            "--items",
+            &items,
+        ]);
     };
     let k = |lines: Value| json!({"id":"k","path":"k","lines":lines});
     let get = || {
@@ -610,14 +634,30 @@ fn an_entry_goes_to_no_file_that_was_there_before() {
         home.git(&["add", "."]);
         home.git(&["commit", "-qm", "parts", "--allow-empty"]);
         let items = json!([{"path":names[0],"lines":[[4,8]]}]);
-        home.rvw(&["reading-list", "set", "--title", "List", "--items", "[]"]);
+        home.rvw(&[
+            "reading-list",
+            "set",
+            "--quiet",
+            "--title",
+            "List",
+            "--items",
+            "[]",
+        ]);
         if page {
             let page = home.owner("explore", json!({"path":repo}))["exploration_id"].clone();
             let add = json!({"repo":repo,"exploration_id":page,"items":items});
             home.owner("add_items", add);
         } else {
             let items = items.to_string();
-            home.rvw(&["reading-list", "set", "--title", "List", "--items", &items]);
+            home.rvw(&[
+                "reading-list",
+                "set",
+                "--quiet",
+                "--title",
+                "List",
+                "--items",
+                &items,
+            ]);
         }
         std::fs::remove_file(repo.join(names[0])).unwrap();
         let gone = get();
@@ -644,7 +684,15 @@ fn a_damaged_store_is_logged_and_leaves_the_entries() {
     let text = "a text\nof its own\nin the store\n";
     std::fs::write(&path, text).unwrap();
     let items = json!([{"path":"f","lines":[[1,2]]},{"path":"f","lines":[[2,3]]}]).to_string();
-    home.rvw(&["reading-list", "set", "--title", "List", "--items", &items]);
+    home.rvw(&[
+        "reading-list",
+        "set",
+        "--quiet",
+        "--title",
+        "List",
+        "--items",
+        &items,
+    ]);
     std::fs::write(&path, format!("new\n{text}")).unwrap();
     let mut damaged = 0;
     let mut folders = vec![home.data().join("objects")];

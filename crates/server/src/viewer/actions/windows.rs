@@ -35,6 +35,8 @@ pub(super) struct Window {
     pub agent: String,
     repo: String,
     browser: Option<i64>,
+    /// The desktop app shows it, and not a browser.
+    app: bool,
     launching: bool,
     offered: bool,
     /// The person has a field open, so a show waits in a notice there.
@@ -58,6 +60,7 @@ impl Window {
             repo,
             context: empty_context(shot),
             browser: None,
+            app: true,
             launching: true,
             offered: false,
             writing: false,
@@ -112,11 +115,12 @@ impl Windows {
         repo: &str,
         review: &Value,
         id: Option<&str>,
+        browsers: bool,
     ) -> Result<(tokio::sync::MutexGuard<'_, ()>, Option<Window>)> {
         let mut wake = self.wake.subscribe();
         loop {
             let writer = self.writer.lock().await;
-            let selected = self.select(repo, review, id)?;
+            let selected = self.select(repo, review, id, browsers)?;
             let Some(w) = selected.as_ref().filter(|w| w.launching) else {
                 return Ok((writer, selected));
             };
@@ -129,7 +133,14 @@ impl Windows {
         }
     }
 
-    fn select(&self, repo: &str, review: &Value, id: Option<&str>) -> Result<Option<Window>> {
+    /// The window that was used last. Without `browsers`, only one of the app.
+    fn select(
+        &self,
+        repo: &str,
+        review: &Value,
+        id: Option<&str>,
+        browsers: bool,
+    ) -> Result<Option<Window>> {
         let entries = self.entries();
         let matching = |w: &&Window| {
             w.repo == repo && (review.is_null() || w.context["snapshot"]["review_id"] == *review)
@@ -147,6 +158,7 @@ impl Windows {
         Ok(entries
             .values()
             .filter(matching)
+            .filter(|w| browsers || w.app)
             // A failed launch or killed renderer may never send close.
             // Keep its replay queue, but stop routing new calls there.
             .filter(|w| w.seen.elapsed() < ROUTING_AGE)
@@ -271,6 +283,16 @@ impl Api {
             w.offered = true;
             w.seen = Instant::now();
         }
+    }
+
+    /// What an agent shows from now on needs a new window. The pages of the last one
+    /// can have gone without a word.
+    pub(crate) fn app_closed(&self) {
+        let windows = &self.viewer.actions;
+        windows
+            .entries()
+            .retain(|_, w| !w.app || w.browser.is_none());
+        windows.wake.send_modify(|_| {});
     }
 
     /// Only the private launcher reports an outcome. Registration wins
@@ -405,6 +427,7 @@ impl Api {
             }
             w.launching = false;
             w.browser = Some(browser);
+            w.app = input["app"] == true;
             w.seen = Instant::now();
             if input["active"] == true {
                 w.used = w.seen;
@@ -528,7 +551,7 @@ mod tests {
         let opening = Window::new("repo".into(), json!({"exploration_id":"new"})).unwrap();
         let id = opening.id.clone();
         windows.entries().insert(id.clone(), opening);
-        let wait = windows.reserve("repo", &Value::Null, None);
+        let wait = windows.reserve("repo", &Value::Null, None, false);
         tokio::pin!(wait);
         tokio::select! {
             biased;
@@ -544,7 +567,27 @@ mod tests {
         windows.wake.send_modify(|_| {});
         let (_writer, selected) = wait.await.unwrap();
         assert_eq!(selected.unwrap().id, reader.id);
-        assert!(windows.select("repo", &Value::Null, Some(&id)).is_err());
+        assert!(
+            windows
+                .select("repo", &Value::Null, Some(&id), false)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn a_browser_that_is_open_gets_a_show_only_when_asked_for() {
+        let windows = Windows::default();
+        let mut tab = Window::new("repo".into(), json!({"exploration_id":"tab"})).unwrap();
+        (tab.launching, tab.browser, tab.app) = (false, Some(1), false);
+        windows.entries().insert(tab.id.clone(), tab.clone());
+        let found = |id, browsers| {
+            let found = windows.select("repo", &Value::Null, id, browsers);
+            found.unwrap().map(|w| w.id)
+        };
+        assert_eq!(found(None, false), None);
+        assert_eq!(found(None, true), Some(tab.id.clone()));
+        // An agent can name it.
+        assert_eq!(found(Some(&tab.id), false), Some(tab.id.clone()));
     }
 
     #[test]
@@ -651,7 +694,10 @@ mod tests {
         api.finish_launch(&id, true);
         tokio::time::advance(Duration::from_millis(3999)).await;
         {
-            let (_writer, selected) = windows.reserve("repo", &Value::Null, None).await.unwrap();
+            let (_writer, selected) = windows
+                .reserve("repo", &Value::Null, None, false)
+                .await
+                .unwrap();
             assert_eq!(
                 selected.map(|w| w.id),
                 Some(id.clone()),
@@ -660,7 +706,10 @@ mod tests {
             );
         }
         tokio::time::advance(Duration::from_millis(1)).await;
-        let (_writer, selected) = windows.reserve("repo", &Value::Null, None).await.unwrap();
+        let (_writer, selected) = windows
+            .reserve("repo", &Value::Null, None, false)
+            .await
+            .unwrap();
         assert!(selected.is_none(), "still routing at {:?}", start.elapsed());
         let fresh = Window::new("repo".into(), shot.clone()).unwrap();
         let fresh_id = fresh.id.clone();
@@ -668,13 +717,17 @@ mod tests {
         api.finish_launch(&fresh_id, true);
         assert_eq!(
             windows
-                .select("repo", &Value::Null, None)
+                .select("repo", &Value::Null, None, false)
                 .unwrap()
                 .unwrap()
                 .id,
             fresh_id
         );
-        assert!(windows.select("repo", &Value::Null, Some(&id)).is_ok());
+        assert!(
+            windows
+                .select("repo", &Value::Null, Some(&id), false)
+                .is_ok()
+        );
     }
 
     #[tokio::test(start_paused = true)]
@@ -734,13 +787,13 @@ mod tests {
             .insert(opening.id.clone(), opening.clone());
         assert!(
             windows
-                .select("repo", &Value::Null, None)
+                .select("repo", &Value::Null, None, false)
                 .unwrap()
                 .is_none()
         );
         assert!(
             windows
-                .select("repo", &Value::Null, Some(&opening.id))
+                .select("repo", &Value::Null, Some(&opening.id), false)
                 .unwrap()
                 .is_some()
         );
@@ -753,7 +806,7 @@ mod tests {
         windows.entries().insert(live.id.clone(), live.clone());
         let recent = || {
             windows
-                .select("repo", &Value::Null, None)
+                .select("repo", &Value::Null, None, false)
                 .unwrap()
                 .unwrap()
                 .id
