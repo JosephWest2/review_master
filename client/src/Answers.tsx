@@ -8,6 +8,7 @@ import {
   onMount,
   Show,
 } from "solid-js";
+import { opens } from "./active";
 import {
   type Answer,
   type Choice,
@@ -359,7 +360,10 @@ export function Box(props: {
     <section
       class="summary"
       data-area={props.area}
-      ref={fades}
+      ref={(el) => {
+        fades(el);
+        opens(el, props.close, { scrolls: ".contents" });
+      }}
       aria-label={props.label}
     >
       <div class="cap bar">

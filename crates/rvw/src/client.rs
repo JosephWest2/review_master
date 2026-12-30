@@ -127,7 +127,7 @@ pub async fn call(
         Interface::Cli => Some("1"),
     };
     let mut value = request(op.name, args, Some(&session), command_line).await?;
-    if op.viewer() && value["opening"] == true {
+    if value["opening"] == true {
         let view = value["view"].as_str().context("Missing window handle")?;
         let launch = crate::install::launch(&format!("view={view}"), false, false).await;
         // A lost reply falls back to registration or expiry. Never replace
@@ -140,8 +140,19 @@ pub async fn call(
             };
             let _ = control::endpoint(&dir, &format!("{outcome} {view}")).await;
         }
-        if launch? {
-            value["offered"] = true.into();
+        match launch {
+            Ok(offered) => {
+                if offered {
+                    value["offered"] = true.into();
+                }
+            }
+            Err(error) if op.viewer() => return Err(error),
+            // The list is saved, so the call did not fail.
+            Err(error) => {
+                let fields = value.as_object_mut().context("Expected an object")?;
+                fields.retain(|name, _| name != "view" && name != "opening");
+                value["not_shown"] = format!("{error:#}").into();
+            }
         }
     }
     if op.action == Action::Wait

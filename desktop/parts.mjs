@@ -67,6 +67,7 @@ export const parts = {
     "browser reading-list placement",
     "browser file notes",
     "desktop relaunch and revocation",
+    "app started by a command",
     "desktop refused start",
   ],
   // Reviewing, exploring and settings in a browser, with no window open.
