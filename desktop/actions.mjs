@@ -2569,6 +2569,8 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
   const whole = (tab) => tab.locator('[data-item="many"]').getByRole("checkbox");
   const count = (tab, value) => tab.locator(".items .fold").getByText(value).waitFor();
   const at = (tab, value) => tab.locator(".banner").filter({ hasText: value }).waitFor();
+  const ticked = (items) =>
+    items.flatMap((i) => i.progress?.ranges ?? []).filter((r) => r.read).length;
 
   const marked = (name) =>
     page.locator(".items .rangeRow.current").filter({ hasText: name }).waitFor();
@@ -2594,6 +2596,27 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
   for (let i = 0; i < 2; i++) await page.keyboard.press("Shift+X");
   await count(page, "1/3");
   await box(page, "1").click();
+  await count(page, "0/3");
+  // A tick that is taken away stays away, also if the page goes before the daemon has
+  // answered the tick itself.
+  const read = () => ticked(agent("status", { review_id }).revision.items);
+  const answered = Promise.withResolvers();
+  const slow = async (route) => {
+    const response = await route.fetch();
+    await answered.promise;
+    await route.fulfill({ response }).catch(() => {});
+  };
+  await saved(read, 0);
+  await page.route("**/owner/check_range", slow, { times: 1 });
+  await box(page, "1").click();
+  await count(page, "1/3");
+  await saved(read, 1);
+  await box(page, "1").click();
+  await count(page, "0/3");
+  await page.reload();
+  answered.resolve();
+  await saved(read, 0);
+  await page.locator(".code:focus .source").first().waitFor();
   await count(page, "0/3");
   // Going to a range marks it as current and ticks nothing.
   await row(page, "100–101").getByRole("button").click();
@@ -2704,8 +2727,6 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
   assert.equal(await whole(page).evaluate((el) => el.indeterminate), true);
   await page.locator(".progress").filter({ hasText: "0/2" }).waitFor();
 
-  const ticked = (items) =>
-    items.flatMap((i) => i.progress?.ranges ?? []).filter((r) => r.read).length;
   await saved(() => ticked(agent("status", { review_id }).revision.items), 1);
   execFileSync(rvw, ["open", "--browser", review_id], { env, cwd: repo });
   const second = await browser.newPage();

@@ -37,6 +37,7 @@ import {
   type Interval,
   type Item,
   type ItemRange,
+  inTurn,
   itemRanges,
   removeItem,
   request,
@@ -3059,7 +3060,7 @@ export function App() {
   }
   // Check writes go out one after another, in click order. The list shows
   // them at once, so the next click acts on what the reader sees.
-  let saving: Promise<unknown> = Promise.resolve();
+  const saving = inTurn();
   const [writes, setWrites] = createSignal<
     { entry: string; read: boolean; range?: ItemRange }[]
   >([]);
@@ -3141,7 +3142,7 @@ export function App() {
     const write = { entry: entryKey(item), read, range };
     setWrites((all) => [...all, write]);
     const to = destination();
-    const save = saving.then(() =>
+    const save = saving.send(() =>
       checkItem(
         to,
         item,
@@ -3149,7 +3150,6 @@ export function App() {
         range && { side: range.side, index: range.index },
       ),
     );
-    saving = save.catch(() => {});
     try {
       await save;
       await refresh();
@@ -4593,7 +4593,7 @@ export function App() {
                     comments.list();
                   }}
                   close={closePanel}
-                  saved={() => saving}
+                  saved={saving.done}
                   sent={(submitted) => {
                     if (
                       submitted.entry.review.id !== review()?.id ||
