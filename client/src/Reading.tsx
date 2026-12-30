@@ -105,6 +105,8 @@ export function Note(props: {
       card.classList.remove("measuring");
       card.scrollTop = scrollTop;
       setMore(hidden);
+      // A narrower window does not open it then.
+      if (!hidden) props.show(false);
     }
     function sized() {
       measure();
