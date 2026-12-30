@@ -359,16 +359,35 @@ export const rowGap = (page) =>
 export async function point(page, line, name, side = "head", scope = page.locator("#source")) {
   const position = await moveToName(page, line, name, side, scope);
   const second = await scope.evaluate((el) => !!el.closest(".secondPane"));
-  await page.waitForFunction(
-    ({ name, side, layer }) => {
-      const range = CSS.highlights.get(layer)?.values().next().value;
-      return (
-        range?.toString() === name &&
-        range.startContainer.parentElement.closest(".cell").dataset.side === side
-      );
-    },
-    { name, side, layer: second ? "second-follow" : "follow" },
-  );
+  const layer = second ? "second-follow" : "follow";
+  try {
+    await page.waitForFunction(
+      ({ name, side, layer }) => {
+        const range = CSS.highlights.get(layer)?.values().next().value;
+        return (
+          range?.toString() === name &&
+          range.startContainer.parentElement.closest(".cell").dataset.side === side
+        );
+      },
+      { name, side, layer },
+    );
+  } catch (cause) {
+    const now = await nameBox(scope, line, name, side);
+    const seen = await page.evaluate(
+      ({ at, layer }) => {
+        const under = document.elementFromPoint(...at);
+        return {
+          follows: CSS.highlights.get(layer)?.values().next().value?.toString(),
+          under: under && [under.className, under.textContent.slice(0, 80)],
+          inside: under?.closest("[class]:not(.row, .row *)")?.className,
+          size: [innerWidth, innerHeight],
+        };
+      },
+      { at: position, layer },
+    );
+    const what = JSON.stringify({ position, now, ...seen });
+    throw Error(`The code does not follow the pointer to ${name}: ${what}`, { cause });
+  }
   return position;
 }
 
