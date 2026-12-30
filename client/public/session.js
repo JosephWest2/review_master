@@ -37,10 +37,11 @@ export async function owner(action, input, signal) {
   // These are for the daemon also when the page goes away. The browser takes 64 KiB of
   // such requests together.
   const outlives =
-    /^(viewer_close|check_item|check_range)$/.test(action) || input?.mark;
+    /^(viewer_close|check_item|check_range|choices)$/.test(action) ||
+    input?.mark;
   const response = await fetch(`/owner/${path}`, {
     signal,
-    keepalive: !!outlives && body.length < 8192,
+    keepalive: !!outlives && body.length < 20_000,
     method: inbox ? "GET" : "POST",
     mode: "same-origin",
     credentials: "omit",

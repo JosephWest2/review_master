@@ -49,24 +49,51 @@ export async function response(
   }
   return response;
 }
-// What a person sets goes out one after another, so that the last choice counts. A page
-// that goes away sends at once what still waits for its turn, as nobody else would.
+type Outcome = { answer: unknown } | { error: string };
+// What a person ticks off goes out one after another, with a number of this page. When
+// the page goes away, all that has no answer goes out together, in order. The daemon
+// leaves out what then comes late.
 export function inTurn() {
+  const page = crypto.randomUUID();
+  let n = 0;
   let last: Promise<unknown> = Promise.resolve();
-  const waiting = new Set<() => unknown>();
+  interface Choice {
+    action: string;
+    input: object;
+    // Its part of the answer to all of them.
+    left?: Promise<unknown>;
+  }
+  const open = new Set<Choice>();
   window.addEventListener("pagehide", () => {
-    for (const go of [...waiting]) go();
+    const all = [...open];
+    if (all.every(({ left }) => left)) return;
+    const choices = all.map(({ action, input }) => ({ action, input }));
+    const answers = request<Outcome[]>("choices", { choices });
+    all.forEach((choice, i) => {
+      choice.left = answers.then((all) => {
+        const one = all[i];
+        if ("error" in one) throw Error(one.error);
+        return one.answer;
+      });
+      // Nobody asks for it if the choice gets an answer of its own.
+      choice.left.catch(() => {});
+    });
   });
   return {
-    send<T>(ask: () => Promise<T>) {
-      let sent: Promise<T> | undefined;
-      const go = () => {
-        waiting.delete(go);
-        sent ??= ask();
-        return sent;
-      };
-      waiting.add(go);
-      const answer = last.then(go);
+    send<T>(action: string, input: object) {
+      const turn = { page, n: ++n };
+      const choice: Choice = { action, input: { ...input, turn } };
+      open.add(choice);
+      const go = () =>
+        choice.left ??
+        request(action, choice.input).catch((error) => {
+          // The page came back, and the browser had ended this one.
+          if (choice.left) return choice.left;
+          throw error;
+        });
+      const answer = last
+        .then(go)
+        .finally(() => open.delete(choice)) as Promise<T>;
       last = answer.catch(() => {});
       return answer;
     },
@@ -218,13 +245,14 @@ export function checked(checks: Checks, item: Item) {
   return Object.hasOwn(checks, item.id);
 }
 export function checkItem(
+  send: ReturnType<typeof inTurn>["send"],
   destination: ListDestination,
   item: Item,
   read: boolean,
   range?: RangeRef,
 ) {
   // An older daemon refuses the range action instead of checking the item.
-  return request(range ? "check_range" : "check_item", {
+  return send(range ? "check_range" : "check_item", {
     ...destination,
     item: item.id,
     target: item.target,

@@ -90,9 +90,10 @@ export function fileMarks(
     const write = { at, path, read };
     const of = chosen();
     setWrites((all) => [...all, write]);
-    const save = saving.send(() =>
-      request<Reply>("read_files", { ...at, mark: { path, read } }),
-    );
+    const save = saving.send<Reply>("read_files", {
+      ...at,
+      mark: { path, read },
+    });
     const done = () => setWrites((all) => all.filter((w) => w !== write));
     try {
       const reply = await save;

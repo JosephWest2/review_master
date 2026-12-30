@@ -57,6 +57,7 @@ pub struct Api {
     pub(super) builds: Arc<indexing::Builds>,
     pub(super) watches: Arc<indexing::Watches>,
     pub(super) folders: Arc<tokio::sync::Mutex<()>>,
+    pub(super) turns: crate::turns::Turns,
 }
 
 impl Api {
@@ -95,6 +96,7 @@ impl Api {
             builds: Default::default(),
             watches: Default::default(),
             folders: Default::default(),
+            turns: Default::default(),
         })
     }
 

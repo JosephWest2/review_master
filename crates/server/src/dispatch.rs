@@ -15,6 +15,16 @@ fn invalid(message: impl Into<String>) -> Error {
 fn decode<T: DeserializeOwned>(v: Value) -> Result<T> {
     serde_json::from_value(v).map_err(|e| invalid(rvw_core::misfit(&e)))
 }
+/// One of the choices that a page sends together when it goes away.
+#[derive(serde::Deserialize)]
+struct Choice {
+    action: String,
+    input: Value,
+}
+/// Whether a page's request ticks an entry off or marks a file as read.
+fn chooses(action: &str, v: &Value) -> bool {
+    matches!(action, "check_item" | "check_range") || action == "read_files" && !v["mark"].is_null()
+}
 pub(super) fn review(v: &Value) -> Result<Id> {
     core::review_id::parse::<serde_json::Error>(v.as_str().unwrap_or_default())
         .map_err(|_| invalid("Expected a review id such as rv_1"))
@@ -879,8 +889,7 @@ impl Api {
     ) -> Result<Value> {
         // What a person saves while all files are being listed waits for them. It is saved
         // also when the page that sent it is gone by then.
-        let saves = matches!(action, "comment" | "add_items")
-            || action == "read_files" && !v["mark"].is_null();
+        let saves = matches!(action, "comment" | "add_items" | "choices") || chooses(action, &v);
         if !saves {
             return self.answer_owner(browser, action, v).await;
         }
@@ -888,6 +897,74 @@ impl Api {
         tokio::spawn(async move { api.answer_owner(browser, &action, v).await })
             .await
             .map_err(|_| Error::Panic)?
+    }
+
+    /// The list that a page names.
+    async fn list_of(&self, v: &mut Value) -> Result<Target> {
+        let Some(repo) = v.get("repo") else {
+            return Ok(Target::Review {
+                review: review(&v["review_id"])?,
+                revision: decode(v["revision"].take())?,
+            });
+        };
+        if v.get("review_id").is_some() || v.get("revision").is_some() {
+            return Err(invalid("Give repo or both review_id and revision"));
+        }
+        let path = repo
+            .as_str()
+            .ok_or_else(|| invalid("Expected a repository path"))?;
+        Ok(Target::Scope {
+            scope: self.scope(path, Action::GetList).await?,
+            kind: "code".into(),
+        })
+    }
+
+    /// A tick or a mark. It has its turn before anything is asked of Git, which can take
+    /// longer for it than for the one after it.
+    async fn take_choice(&self, action: &str, mut v: Value) -> Result<Value> {
+        let turn = v.as_object_mut().and_then(|fields| fields.remove("turn"));
+        let turn = decode(turn.unwrap_or_default())?;
+        let marks = action == "read_files";
+        let list = json!([
+            marks,
+            v["repo"],
+            v["review_id"],
+            marks.then(|| &v["exploration_id"])
+        ]);
+        let mut line = self.turns.line(list.to_string()).await;
+        let newest = line.take(turn);
+        if marks {
+            if !newest {
+                v["mark"].take();
+            }
+            return self.read_files(v).await;
+        }
+        if newest {
+            self.tick(action, v).await?;
+        }
+        Ok(json!({"received":true}))
+    }
+
+    async fn tick(&self, action: &str, mut v: Value) -> Result<()> {
+        let target = self.list_of(&mut v).await?;
+        // A range has its own action, so a daemon from before it refuses the
+        // call instead of checking the whole item.
+        let range = (action == "check_range")
+            .then(|| decode(v["range"].take()))
+            .transpose()?;
+        let item: String = decode(v["item"].take())?;
+        let read = decode(v["read"].take())?;
+        let mut expected = v["target"].take();
+        if !expected.is_object() {
+            return Err(invalid("Include the item's target from the owner view"));
+        }
+        if let Target::Scope { scope, .. } = &target {
+            let shown = decode(v["exploration_id"].take())?;
+            expected = self.stored_target(scope, shown, &item, expected).await?;
+        }
+        self.store
+            .check_item(target, item, expected, range, read)
+            .await
     }
 
     async fn answer_owner(
@@ -899,6 +976,24 @@ impl Api {
         use Action::{
             BuildIndex, CancelBuild, DetachIndex, InstallIndexer, ListIndexers, RemoveIndexer,
         };
+        if action == "choices" {
+            // All that a page still waited for when it went away. One that is refused does
+            // not hold up those after it.
+            let mut answers = vec![];
+            for Choice { action, input } in decode::<Vec<Choice>>(v["choices"].take())? {
+                if !chooses(&action, &input) {
+                    return Err(invalid("Expected ticks or marks of files"));
+                }
+                answers.push(match self.take_choice(&action, input).await {
+                    Ok(answer) => json!({"answer":answer}),
+                    Err(error) => json!({"error":error.to_string()}),
+                });
+            }
+            return Ok(json!(answers));
+        }
+        if chooses(action, &v) {
+            return self.take_choice(action, v).await;
+        }
         let operation = operations::OPERATIONS.iter().find(|o| o.name == action);
         if let Some(op) = operation.filter(|o| {
             matches!(
@@ -1027,34 +1122,13 @@ impl Api {
         if action == "read_files" {
             return self.read_files(v).await;
         }
-        if matches!(
-            action,
-            "add_items" | "check_item" | "check_range" | "remove_own_item" | "get_reading_list"
-        ) {
-            let target = if let Some(repo) = v.get("repo") {
-                if v.get("review_id").is_some() || v.get("revision").is_some() {
-                    return Err(invalid("Give repo or both review_id and revision"));
-                }
-                let scope = self
-                    .scope(
-                        repo.as_str()
-                            .ok_or_else(|| invalid("Expected a repository path"))?,
-                        Action::GetList,
-                    )
-                    .await?;
-                if action == "get_reading_list" {
-                    return Ok(json!(self.store.list_view(scope).await?));
-                }
-                Target::Scope {
-                    scope,
-                    kind: "code".into(),
-                }
-            } else {
-                Target::Review {
-                    review: review(&v["review_id"])?,
-                    revision: decode(v["revision"].take())?,
-                }
-            };
+        if matches!(action, "add_items" | "remove_own_item" | "get_reading_list") {
+            let target = self.list_of(&mut v).await?;
+            if action == "get_reading_list"
+                && let Target::Scope { scope, .. } = target
+            {
+                return Ok(json!(self.store.list_view(scope).await?));
+            }
             if action == "add_items" {
                 unpack_items(&mut v)?;
                 if let Some(value) = v.get("exploration_id") {
@@ -1088,27 +1162,6 @@ impl Api {
             if action == "remove_own_item" {
                 self.store
                     .remove_own_item(decode(v["key"].take())?, target, decode(v["item"].take())?)
-                    .await?;
-                return Ok(json!({"received":true}));
-            }
-            // A range has its own action, so a daemon from before it refuses the
-            // call instead of checking the whole item.
-            if matches!(action, "check_item" | "check_range") {
-                let range = (action == "check_range")
-                    .then(|| decode(v["range"].take()))
-                    .transpose()?;
-                let item: String = decode(v["item"].take())?;
-                let read = decode(v["read"].take())?;
-                let mut expected = v["target"].take();
-                if !expected.is_object() {
-                    return Err(invalid("Include the item's target from the owner view"));
-                }
-                if let Target::Scope { scope, .. } = &target {
-                    let shown = decode(v["exploration_id"].take())?;
-                    expected = self.stored_target(scope, shown, &item, expected).await?;
-                }
-                self.store
-                    .check_item(target, item, expected, range, read)
                     .await?;
                 return Ok(json!({"received":true}));
             }

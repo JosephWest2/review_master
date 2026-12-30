@@ -241,6 +241,60 @@ fn range_ticks_last_while_the_target_and_its_code_stay_the_same() {
     }
 }
 
+/// Requests can arrive in another order than that of the clicks when a page goes away.
+#[test]
+fn a_late_choice_does_not_undo_the_one_after_it() {
+    let home = setup();
+    let items = r#"[{"id":"many","path":"f","lines":[[1,1],[4,5]]}]"#;
+    let review = home.rvw(&[
+        "submit", "--head", "HEAD", "--base", "HEAD~1", "--items", items,
+    ]);
+    let set = ["reading-list", "set", "--quiet", "--title", "Explore"];
+    home.rvw(&[&set[..], &["--items", items]].concat());
+    let repo = home.root.path().join("repo");
+    for at in [
+        json!({"repo":repo}),
+        json!({"review_id":review["review_id"],"revision":1}),
+    ] {
+        let list = List { home: &home, at };
+        let of = |page: &str, n: u32, read: bool| {
+            let mut request = list.request("head", 0, read);
+            request["turn"] = json!({"page":page,"n":n});
+            request
+        };
+        let ticked = json!([{"side":"head","index":0}]);
+        home.owner("check_range", of("a", 2, false));
+        home.owner("check_range", of("a", 1, true));
+        assert_eq!(list.state().1, Value::Null);
+        // Another window has numbers of its own, and a request can have none.
+        home.owner("check_range", of("b", 1, true));
+        assert_eq!(list.state().1, ticked);
+        list.tick("head", 0, false);
+        assert_eq!(list.state().1, Value::Null);
+        // What a page sends as it goes has all that it had no answer to. One that is
+        // refused does not stop the others.
+        let mut gone = of("a", 4, true);
+        gone["item"] = json!("gone");
+        let choices = [of("a", 2, false), of("a", 3, false), gone, of("a", 5, true)];
+        let choices = choices.map(|input| json!({"action":"check_range","input":input}));
+        let answers = home.owner("choices", json!({"choices":choices}));
+        assert!(answers[2]["error"].is_string() && answers[3]["answer"].is_object());
+        home.owner("check_range", of("a", 3, false));
+        assert_eq!(list.state().1, ticked);
+    }
+    let mark = |n: u32, read: bool| {
+        home.owner(
+            "read_files",
+            json!({"review_id":review["review_id"],"revision":1,"turn":{"page":"a","n":n},
+                "mark":{"path":"f","read":read}}),
+        )["files"]
+            .take()
+    };
+    assert_eq!(mark(2, true), json!(["f"]));
+    assert_eq!(mark(1, false), json!(["f"]));
+    assert_eq!(mark(3, false), json!([]));
+}
+
 #[test]
 fn a_tick_goes_when_its_range_holds_other_text() {
     let home = setup();

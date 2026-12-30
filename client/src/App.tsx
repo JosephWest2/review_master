@@ -3209,13 +3209,12 @@ export function App() {
     const write = { entry: entryKey(item), read, range };
     setWrites((all) => [...all, write]);
     const to = destination();
-    const save = saving.send(() =>
-      checkItem(
-        to,
-        item,
-        read,
-        range && { side: range.side, index: range.index },
-      ),
+    const save = checkItem(
+      saving.send,
+      to,
+      item,
+      read,
+      range && { side: range.side, index: range.index },
     );
     try {
       await save;
