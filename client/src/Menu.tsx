@@ -22,6 +22,7 @@ export function Menu(props: {
     ...menu.querySelectorAll<HTMLElement>("[role^=menuitem]"),
   ];
   function place() {
+    if (!open()) return;
     const { right, bottom } = button.getBoundingClientRect();
     menu.style.setProperty("--menu-right", `${right}px`);
     menu.style.setProperty("--menu-top", `${bottom + 4}px`);

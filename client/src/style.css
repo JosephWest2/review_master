@@ -1048,7 +1048,8 @@ main {
   display: flex;
   flex-wrap: wrap;
 }
-/* Lines are left out. The words come only where they take no row from the code. */
+/* Lines are left out. The words come only where they take no row from the code, also
+   beside the button of a Markdown file. */
 .viewButton:has(.partial) {
   --rest: var(--caution);
   --over: color-mix(in srgb, var(--ink) 12%, var(--caution));
@@ -1057,7 +1058,7 @@ main {
 .partial {
   display: none;
 }
-@container file-bar (width >= 35rem) {
+@container file-bar (width >= 38rem) {
   .partial {
     display: inline;
   }

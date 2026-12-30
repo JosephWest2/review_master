@@ -1997,6 +1997,11 @@ export async function visibleDestinations(page, review, phase, window) {
   async function showPick(width, height, block = "center") {
     await resize(width, height);
     await page.goto(review.items[0].url);
+    // The cases in a low window are for three rows above the code, however few it needs.
+    if (height <= 320)
+      await page.locator(".toolbar").evaluate((bar) => {
+        bar.style.minHeight = "calc(3 * var(--bar-height))";
+      });
     const pick = page.locator("[data-side=head] .source").filter({ hasText: "obj.pick" }).first();
     await pick.waitFor();
     if (await page.locator(".code.split").count()) await press("s");
@@ -2460,8 +2465,6 @@ export async function visibleDestinations(page, review, phase, window) {
           .first()
           .waitFor();
         assert.ok(await panel.evaluate((node, card) => node === card, hover));
-        // On the name itself the next key would go to its row in the list.
-        await panel.hover();
       }
       const beforeClick = await position();
       // A wider UI font can leave too little room for "7 matches".
