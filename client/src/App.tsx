@@ -4616,8 +4616,18 @@ export function App() {
                 }
               />
               <session.Controls />
-              <button type="button" onClick={() => search.start("all")}>
-                Search
+              <button
+                type="button"
+                title={tip(
+                  "Search all files",
+                  "find",
+                  " · ",
+                  " searches the open file",
+                )}
+                onClick={() => search.start("all")}
+              >
+                <Keys id="find_all" first />
+                Search all files
               </button>
               <button
                 type="button"

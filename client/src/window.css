@@ -129,9 +129,6 @@ dialog .windowButtons {
   .window-controls .launcher header input {
     margin-block: 0.5rem;
   }
-  .window-controls .launcher header button {
-    flex: none;
-  }
   .window-controls .launcher header kbd {
     display: none;
   }
@@ -166,15 +163,14 @@ dialog .windowButtons {
   }
 }
 @container window (max-width: 30.77rem) {
-  /* Let search and Back use the full width below the window controls. */
+  /* Let search use the full width below the window controls. */
   .window-controls .launcher header {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto auto;
+    grid-template-columns: minmax(0, 1fr) auto;
     grid-template-rows: max(2rem, var(--controls-height)) auto;
     padding: 0 var(--inset) var(--inset);
     gap: 0 0.2rem;
   }
-  .window-controls .launcher .brand {
+  .window-controls .launcher .start {
     grid-column: 1 / -1;
     margin-inline: var(--controls-left) var(--controls-right);
   }

@@ -807,7 +807,8 @@ export async function exploration(page, root, env, rvw, pair, { agent, path, lis
   await source("old column").waitFor();
   const against = button("Compare with");
   const border = (el) => el.evaluate((b) => parseFloat(getComputedStyle(b).borderLeftWidth));
-  assert.ok((await border(reading)) > (await border(against)));
+  // Only the keyboard focus draws a line around one of them.
+  assert.equal(await border(reading), await border(against));
   for (const [el, ref, role] of [
     [reading, "HEAD", "Reading (new side)"],
     [against, "HEAD~1", "Compared against (old side)"],
@@ -840,30 +841,9 @@ export async function exploration(page, root, env, rvw, pair, { agent, path, lis
   await page.locator(".selector[aria-label=At][data-tip]").waitFor();
   const editor = button("Open in editor");
   assert.match(await editor.getAttribute("aria-description"), /reading a snapshot/);
-  // Keyboard focus looks different from the outline of the side being read.
   await page.locator(".code").hover();
   await reading.focus();
   await page.keyboard.press("Tab");
-  const alike = await page.evaluate(() => {
-    const root = document.documentElement;
-    const { theme } = root.dataset;
-    const style = (name) => getComputedStyle(document.querySelector(`[aria-label="${name}"]`));
-    const schemes = [
-      "One Dark",
-      "GitHub Dark",
-      "Dracula",
-      "Nord",
-      "GitHub Light",
-      "Solarized Light",
-    ];
-    const same = schemes.filter((scheme) => {
-      root.dataset.theme = scheme;
-      return style("Compare with").outlineColor === style("At").borderLeftColor;
-    });
-    root.dataset.theme = theme;
-    return same;
-  });
-  assert.deepEqual(alike, []);
   // One tip shows, and the focused picker has it again after the pointer.
   const onlyTip = (name) =>
     page.waitForFunction((name) => {
@@ -903,7 +883,6 @@ export async function exploration(page, root, env, rvw, pair, { agent, path, lis
   assert.notEqual(pressed, hovered);
   await picker.waitFor();
   assert.ok(![idle, hovered].includes(await fill()));
-  assert.ok((await border(reading)) > (await border(against)));
   await picker.fill("HEAD~1");
   await picker.press("Enter");
   await source("new value").waitFor({ state: "hidden" });

@@ -290,7 +290,7 @@ export function Selectors(props: {
   return (
     <Show when={props.git} fallback={<span>Working tree</span>}>
       <button
-        class="selector btn readingSide"
+        class="selector btn"
         type="button"
         aria-label="At"
         aria-expanded={picker() === "at"}

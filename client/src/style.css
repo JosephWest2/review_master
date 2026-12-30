@@ -560,10 +560,12 @@ header {
 .summaryToggle:where(:hover, [aria-expanded="true"]) svg {
   color: inherit;
 }
+/* The line between two answers stands before the first one too. */
 .answerDivider {
-  height: 1.65rem;
+  align-self: stretch;
   width: 1px;
   flex: none;
+  margin-left: 0.5rem;
   background: var(--edge);
 }
 /* Reserve enough for a short answer. A longer one shares the row with the title. */
@@ -650,6 +652,12 @@ header {
 }
 .tight + .compact {
   display: inline-flex;
+}
+.top > .compact,
+.answers .answer {
+  --rest: transparent;
+  --over: var(--hover-here);
+  --down: var(--press-here);
 }
 .workspace {
   align-items: stretch;
@@ -2280,14 +2288,33 @@ textarea {
   grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr);
   grid-template-rows: 4.9rem minmax(0, 1fr);
 }
+/* The search box stays in the middle, whatever stands beside it, as long as there is
+   room. */
 .launcher header {
+  --inset: 2rem;
   grid-column: 1 / -1;
-  padding: 0 0 0 2rem;
+  display: grid;
+  grid-template-columns:
+    minmax(max-content, 1fr) minmax(0, 49rem)
+    minmax(max-content, 1fr);
+  padding: 0 0 0 var(--inset);
+}
+.launcher .start {
+  display: flex;
+  align-items: center;
+  align-self: stretch;
+  gap: 1rem;
+}
+/* Its text stands over the left edge of what is below. */
+.launcher .back {
+  --side: min(1.3rem, var(--inset));
+  margin-left: calc(-1 * var(--side));
+  padding-left: var(--side);
+}
+.launcher header .settingsButton {
+  justify-self: end;
 }
 .launcher input {
-  flex: 1;
-  max-width: 49rem;
-  margin: auto;
   font-size: 1.08rem;
   padding: 0.6rem 1rem;
   border-radius: 0.7rem;
@@ -2568,7 +2595,7 @@ textarea {
     align-content: start;
   }
   .launcher header {
-    padding-left: 1rem;
+    --inset: 1rem;
   }
   .launcher header input {
     margin-block: 1rem;
@@ -2582,7 +2609,7 @@ textarea {
   .queue[aria-busy="true"] + .repos {
     display: none;
   }
-  footer > button:nth-child(n + 4):not(.indexSource) {
+  footer > button:nth-child(n + 3):not(.indexSource) {
     display: none;
   }
 }

@@ -62,13 +62,6 @@
   color: var(--muted);
   font-weight: 400;
 }
-/* Not the colour of keyboard focus, which goes inside this border. */
-.toolbar .readingSide {
-  border: 2px solid var(--strong);
-  &:focus-visible {
-    outline-offset: -5px;
-  }
-}
 .selector[aria-expanded="false"][data-tip]::after,
 .editorTip:enabled:is(:hover, :focus-visible)::after {
   content: attr(aria-description);

@@ -2025,10 +2025,10 @@ Count all three.`,
       [summary, separator, control].map((el) => el.boundingBox()),
     );
     assert.ok(info.x + info.width <= line.x + 0.1 && line.x + line.width <= answer.x + 0.1);
-    assert.ok(line.height > info.height / 2 && line.width === 1);
+    assert.ok(Math.abs(line.height - info.height) < 1 && line.width === 1);
     const background = (el) => el.evaluate((node) => getComputedStyle(node).backgroundColor);
     assert.notEqual(await background(separator), "rgba(0, 0, 0, 0)");
-    assert.notEqual(await background(summary), await background(control));
+    assert.equal(await background(summary), await background(control));
   };
   // Every control fills its row and meets the next one. Labels and the free
   // space beside the path are the only places without a control.
@@ -2869,6 +2869,10 @@ Count all three.`,
   assert.equal(await find(".launcher").getByText("Nothing matches").count(), 2);
   // In a text field only the key that closes there is shown.
   assert.deepEqual(await button("Back to code").locator("kbd").allTextContents(), ["Esc"]);
+  const [back, name] = await Promise.all(
+    [button("Back to code"), find(".launcher header .brand")].map((el) => el.boundingBox()),
+  );
+  assert.ok(back.x + back.width <= name.x, "the way back comes first");
   await search.fill("autumn");
   await button("Close review Autumn harvest").click();
   await find(".resolved").filter({ hasText: "1" }).waitFor();
@@ -3254,18 +3258,20 @@ Count all three.`,
     head: revision,
     title: "Cache TTL",
     mode: "blocking",
-    options: ["Request changes", "Approve for staging", "Approve for production", "Discuss"].map(
-      (label, i) => ({ id: "choice" + i, label }),
-    ),
+    options: ["Merge it", "Merge, follow up later", "Change it first"].map((label, i) => ({
+      id: `choice${i}`,
+      label,
+    })),
     items: [{ path: "src/plan.rs" }],
   });
-  await page.setViewportSize({ width: 1024, height: 650 });
+  await page.setViewportSize({ width: 1280, height: 720 });
   await page.goto(crowded.items[0].url);
-  // Four long answers give way to one button, and leave room for what the bar says.
-  await button("Respond").waitFor();
+  await button("Merge it").waitFor();
   agent("revise", { review_id: crowded.review_id, head: revision, notes: "Second pass" });
   const revisionLink = news(page);
   await revisionLink.waitFor();
+  assert.ok(await button("Merge it").isVisible(), "the notice leaves the answers their room");
+  await page.setViewportSize({ width: 1024, height: 650 });
   // A shrinking button used to paint its last letters over Settings.
   const end = await revisionLink.boundingBox();
   await page.mouse.click(end.x + end.width - 4, end.y + end.height / 2);

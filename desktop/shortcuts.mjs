@@ -173,6 +173,10 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   // The other window shows the key, and only that key works.
   await other.locator("footer kbd").getByText("Alt-n", { exact: true }).waitFor();
   await other.locator('footer [aria-keyshortcuts="Alt+n"]').waitFor();
+  await other
+    .getByRole("button", { name: "Search all files" })
+    .getByText(/Shift-f/)
+    .waitFor();
   await other.getByText(/^Another window changed Next item → Alt-n$/).waitFor();
   await other.keyboard.press("j");
   await other.keyboard.press("Alt+n");
