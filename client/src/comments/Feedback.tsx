@@ -985,6 +985,7 @@ export function feedback(
       if (!menu()) return;
       const place = () =>
         setEdge(innerWidth - opener.getBoundingClientRect().right);
+      place();
       const moves = new ResizeObserver(place);
       for (const el of [opener, opener.parentElement])
         if (el) moves.observe(el);
