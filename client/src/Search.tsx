@@ -12,7 +12,7 @@ import {
   untrack,
 } from "solid-js";
 import { insert } from "solid-js/web";
-import { opens, reopens } from "./active";
+import { opens, reads, reopens } from "./active";
 import { basename, type Comparison, type Interval, type Side } from "./api";
 import { starting } from "./behaviour";
 import { type Command, choice } from "./commands";
@@ -847,6 +847,8 @@ export function searchTools(
     const hit = hits()[(((from + delta) % n) + n) % n];
     const last = match();
     setMatch(hit);
+    // The next key can come before the row of the match does.
+    reads();
     // A newer jump can leave both the viewer and the Find cursor intact.
     const before = locations.jumped();
     const row = await v.rows.destination(hit.side, hit.line);

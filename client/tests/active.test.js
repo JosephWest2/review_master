@@ -168,13 +168,7 @@ test("the keys that move go to the active one until the code is used", () => {
       ),
     );
   assert.ok(press());
-  const command = Object.assign(new Event("keydown", { cancelable: true }), {
-    key: "Alt",
-  });
-  // A key without a command changes nothing.
-  active.forCode(command, () => {});
-  assert.ok(press());
-  active.forCode(command, () => command.preventDefault());
+  active.reads();
   assert.ok(!press());
   assert.equal(name(), "list");
   move(list);
@@ -187,7 +181,7 @@ test("the keys that move go to the active one until the code is used", () => {
   // What opens without being asked for leaves them there.
   open("shown", { step: (delta) => steps.push(delta), unasked: true });
   assert.ok(!press());
-  assert.deepEqual(steps, [1, 1, 1]);
+  assert.deepEqual(steps, [1, 1]);
 });
 
 test("a list inside the second pane is a thing of its own", () => {

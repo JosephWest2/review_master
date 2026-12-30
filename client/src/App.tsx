@@ -23,7 +23,7 @@ import {
   summaryTexts,
 } from "./Answers";
 import { appearance } from "./Appearance";
-import { activeThing, forCode, moves, opens as register } from "./active";
+import { activeThing, moves, opens as register } from "./active";
 import { agents, same } from "./agents";
 import {
   basename,
@@ -3692,11 +3692,9 @@ export function App() {
       !e.target.matches("body,.code,.secondHead *,.document,.document *");
     const own = elsewhere ? (display()?.document?.commands() ?? []) : [];
     heldDown = e.repeat;
-    forCode(e, () =>
-      dispatch(
-        commands().filter((c) => !own.some(({ id }) => id === c.id)),
-        e,
-      ),
+    dispatch(
+      commands().filter((c) => !own.some(({ id }) => id === c.id)),
+      e,
     );
     heldDown = false;
   }

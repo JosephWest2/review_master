@@ -183,13 +183,8 @@ export function reopens(el?: HTMLElement) {
   if (thing.unasked) turnTo("code");
 }
 
-// Runs the command of a key. One that opens nothing is for the code, and so are the
-// keys that move after it.
-export function forCode(e: KeyboardEvent, run: () => void) {
-  const before = opened;
-  run();
-  if (e.defaultPrevented && opened === before) turnTo("code");
-}
+// The reader went to a place in the code by other means than a list.
+export const reads = () => turnTo("code");
 
 // Whether the active thing takes a key that steps or scrolls.
 export function moves(e: KeyboardEvent) {
