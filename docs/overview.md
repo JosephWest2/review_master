@@ -34,7 +34,7 @@ In scope:
 - A whole-file diff with split view as a toggle, and an explorer that reveals the open file.
 - Highlighting and go-to-definition with no checkout and no build.
 - Blocking and non-blocking reviews, check-offs, comments delivered live to agents.
-- Location lists, tours and annotations from connected agents.
+- Location lists, reading lists and annotations from connected agents.
 
 Deliberately left out:
 - Standalone questions, decisions, plans and other review types ([D34](decisions/principles.md#d34-project-scope)).

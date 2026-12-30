@@ -16,7 +16,7 @@ import { Markdown, type MarkdownEvent } from "./Markdown";
 import type { Place, Position } from "./navigation";
 import { subject } from "./viewer/links";
 import { followed, stillShown } from "./viewer/place";
-import { renderCode } from "./viewer/render";
+import { renderCode, underNote } from "./viewer/render";
 import {
   type Kind,
   type Page,
@@ -210,7 +210,9 @@ export function Code(props: {
     const block = doc && blockAt(doc, line);
     if (!block) return;
     openAt(doc, block, at?.into ?? 0);
-    if (!at) openAt(doc, block, intoBlock(block, line));
+    if (at) return;
+    const under = props.pane === "main" ? underNote(doc) : 0;
+    openAt(doc, block, intoBlock(block, line) - under);
   }
   // The place that was marked in the source stays in view, also when what is above
   // it is higher here, or it is a footnote. A diagram there gets its height later.

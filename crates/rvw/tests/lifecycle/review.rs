@@ -2,6 +2,8 @@
 mod actions;
 #[path = "amend.rs"]
 mod amend;
+#[path = "app.rs"]
+mod app;
 #[path = "inbox.rs"]
 mod inbox;
 #[path = "mode.rs"]
@@ -114,10 +116,14 @@ impl Home {
         self.owner_status(action, args, 200)
     }
     fn owner_status(&self, action: &str, args: Value, status: u16) -> Value {
+        self.page(action, args, status, "X-Rvw-Window: 1\r\n")
+    }
+    /// What a page sends. The window adds a header to it, and a browser does not.
+    fn page(&self, action: &str, args: Value, status: u16, header: &str) -> Value {
         let result = self.post(
             &format!("owner/{action}"),
             &format!(
-                "Origin: http://{}\r\nX-Rvw-Browser: {}\r\n",
+                "Origin: http://{}\r\n{header}X-Rvw-Browser: {}\r\n",
                 self.connect().1,
                 self.pair()
             ),
@@ -400,7 +406,7 @@ fn run(stdio: bool) {
     fs::write(home.root.path().join("repo/crates/rvwt_parser.rs"), "").unwrap();
     let list = agent.call(
         "set_reading_list",
-        json!({"repo":repo,"title":"Tour rvwb_","items":[{"path":"crates/rvwt_parser.rs","priority":"high"}]}),
+        json!({"repo":repo,"quiet":true,"title":"Tour rvwb_","items":[{"path":"crates/rvwt_parser.rs","priority":"high"}]}),
     );
     assert_eq!(
         Path::new(list["repo"].as_str().unwrap()),
@@ -415,7 +421,7 @@ fn run(stdio: bool) {
             .any(|e| e["type"] == "reading_list.set")
     );
     assert_eq!(list, agent.call("get_reading_list", json!({"repo":repo})));
-    agent.call("add_items", json!({"repo":repo,"items":items}));
+    agent.call("add_items", json!({"repo":repo,"quiet":true,"items":items}));
     assert_eq!(
         agent.call("get_reading_list", json!({"repo":repo}))["items"]
             .as_array()
@@ -2251,6 +2257,25 @@ fn installation_preserves_existing_config_and_pairs_once_per_ticket() {
         data.replace(&format!("\"review_master\":{inserted},"), ""),
         json_text
     );
+    // Codex passes nothing else on, and the app that the server starts needs a display.
+    let codex_entry = &doc["mcp_servers"]["review_master"];
+    if cfg!(target_os = "macos") {
+        assert!(codex_entry.get("env_vars").is_none());
+    } else {
+        let names = codex_entry["env_vars"].as_array().unwrap();
+        let names = names.iter().map(|name| name.as_str().unwrap());
+        let names = names.collect::<Vec<_>>();
+        for name in [
+            "DISPLAY",
+            "WAYLAND_DISPLAY",
+            "XAUTHORITY",
+            "XDG_RUNTIME_DIR",
+        ] {
+            assert!(names.contains(&name), "{names:?}");
+        }
+        assert!(!after.contains(":1"), "{after}");
+    }
+    assert!(inserted.get("env_vars").is_none());
     let before = [&toml, &settings].map(|p| p.metadata().unwrap().ino());
     assert_eq!(run(&["install"]).matches("Unchanged").count(), 2);
     assert_eq!(
@@ -2263,7 +2288,8 @@ fn installation_preserves_existing_config_and_pairs_once_per_ticket() {
     );
     assert_eq!(codex.read_dir().unwrap().count(), 2);
     assert_eq!(gemini.read_dir().unwrap().count(), 1);
-    let message = run(&["open", "rv_a"]);
+    assert!(!root.join("url").exists());
+    let message = run(&["open", "--browser", "rv_a"]);
     run(&["uninstall"]);
     assert_eq!(fs::read_to_string(&toml).unwrap(), original);
     assert_eq!(fs::read_to_string(&settings).unwrap(), json_text);
@@ -2406,7 +2432,15 @@ fn repository_scope_and_errors() {
     assert!(String::from_utf8_lossy(&refused.stdout).contains("home directory"));
     success(call(
         &plain,
-        &["reading-list", "set", "--title", "Explore", "--items", "[]"],
+        &[
+            "reading-list",
+            "set",
+            "--quiet",
+            "--title",
+            "Explore",
+            "--items",
+            "[]",
+        ],
     ));
     let error = call(&root, &["submit", "--head", "absent"]);
     let message = String::from_utf8(error.stdout).unwrap();
@@ -2493,7 +2527,15 @@ fn a_nested_repository_is_never_taken_for_the_outer_one() {
     assert_eq!(listed(&repo), json!([]));
 
     // The bare repository still opens as itself.
-    let list = ["reading-list", "set", "--title", "Bare", "--items", "[]"];
+    let list = [
+        "reading-list",
+        "set",
+        "--quiet",
+        "--title",
+        "Bare",
+        "--items",
+        "[]",
+    ];
     let list = parse(&success(call(&repo.join("inner.git"), &list)));
     assert_eq!(list["repo"], repo.join("inner.git").to_str().unwrap());
 
@@ -2981,18 +3023,16 @@ fn installation_plans_all_clients_and_repairs_and_removes_its_own_entries() {
 fn missing_and_failing_openers_leave_manual_instructions() {
     let home = Home::new();
     let root = home.root.path();
-    fs::create_dir(root.join(".codex")).unwrap();
-    fs::create_dir(root.join(".gemini")).unwrap();
     let opener = if cfg!(target_os = "macos") {
         "open"
     } else {
         "xdg-open"
     };
-    for (command, reason) in [("install", "No such file"), ("open", "status")] {
+    for reason in ["No such file", "status"] {
         let output = home
             .command()
             .env("PATH", root)
-            .arg(command)
+            .args(["open", "--browser"])
             .output()
             .unwrap();
         assert_eq!(output.status.code(), Some(2));
@@ -3000,11 +3040,6 @@ fn missing_and_failing_openers_leave_manual_instructions() {
         let out = String::from_utf8_lossy(&output.stdout);
         assert!(err.contains(opener) && err.contains(reason), "{err}");
         assert!(out.contains("pair-") && out.contains(".html") && !out.contains("rvwt_"));
-        if command == "install" {
-            assert!(err.contains("rvw open") && out.contains("Added"));
-            assert!(root.join(".codex/config.toml").exists());
-            assert!(!root.join(".gemini/settings.json").exists());
-        }
         fs::write(root.join(opener), "#!/bin/sh\nexit 17\n").unwrap();
         fs::set_permissions(root.join(opener), fs::Permissions::from_mode(0o700)).unwrap();
     }
@@ -5681,7 +5716,7 @@ fn check_item_after_list_replacement() {
     let mut replace = |item: Value| {
         agent.call(
             "set_reading_list",
-            json!({"repo":repo,"title":"Explore","items":[item]}),
+            json!({"repo":repo,"quiet":true,"title":"Explore","items":[item]}),
         );
     };
     let view = || home.owner("get_reading_list", json!({"repo":repo}));
@@ -5797,13 +5832,13 @@ fn sections_through_cli_and_mcp() {
         }
         let blank = agent.call(
             "set_reading_list",
-            json!({"repo":repo,"title":"Blank","items":[]}),
+            json!({"repo":repo,"quiet":true,"title":"Blank","items":[]}),
         );
         assert_eq!(blank["items"], json!([]));
         assert_eq!(agent.call("get_reading_list", json!({"repo":repo})), blank);
         let list = agent.call(
             "set_reading_list",
-            json!({"repo":repo,"title":"Explore","items":items}),
+            json!({"repo":repo,"quiet":true,"title":"Explore","items":items}),
         );
         check(&list["items"]);
         assert_eq!(agent.call("get_reading_list", json!({"repo":repo})), list);
@@ -5820,7 +5855,7 @@ fn sections_through_cli_and_mcp() {
         }
         agent.call(
             "add_items",
-            json!({"repo":repo,"items":[
+            json!({"repo":repo,"quiet":true,"items":[
                 {"path":"f","id":"end"},
                 {"path":"f","id":"named","section":"low"}
             ]}),
@@ -5831,7 +5866,7 @@ fn sections_through_cli_and_mcp() {
         assert_eq!(appended["items"][7]["id"], "end");
         let updated = agent.call(
             "set_reading_list",
-            json!({"repo":repo,"title":"Again","items":[{"id":"a","path":"f","section":"Other"}]}),
+            json!({"repo":repo,"quiet":true,"title":"Again","items":[{"id":"a","path":"f","section":"Other"}]}),
         );
         assert_eq!(updated["items"][1]["id"], "mine");
         let owner = home.owner("get_reading_list", json!({"repo":repo}));
@@ -5844,7 +5879,7 @@ fn sections_through_cli_and_mcp() {
         );
         let kept = agent.call(
             "set_reading_list",
-            json!({"repo":repo,"title":"Empty","items":[]}),
+            json!({"repo":repo,"quiet":true,"title":"Empty","items":[]}),
         );
         assert_eq!(kept["items"].as_array().unwrap().len(), 1);
         assert_eq!(kept["items"][0]["id"], "mine");
@@ -5868,7 +5903,7 @@ fn owner_inbox_actions_and_removal_on_both_lists() {
     let id = &review["review_id"];
     agent.call(
         "set_reading_list",
-        json!({"repo":repo,"title":"List","items":items}),
+        json!({"repo":repo,"quiet":true,"title":"List","items":items}),
     );
     let inbox = || home.owner("inbox", json!({}));
     assert_eq!(inbox()["queue"][0]["review"]["id"], *id);

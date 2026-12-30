@@ -16,7 +16,7 @@ import { promisify } from "node:util";
 import { gzipSync } from "node:zlib";
 import { flags, installation, motion, saved } from "./installation.mjs";
 import { point } from "./navigation.mjs";
-import { liveBody, news, openRevision } from "./responses.mjs";
+import { liveBody, news, openRevision, setLayout } from "./responses.mjs";
 
 const computeDoc = "Adds the configured offset to the value.";
 
@@ -245,11 +245,10 @@ test("Install, review and explore in one paired desktop window", async (t) => {
   const omitted = find('.file[data-path="audit.ts"][data-status=Added]');
   await omitted.waitFor();
   assert.equal(await omitted.locator('[aria-label="On reading list"]').count(), 0);
-  await find(".note.expanded").getByText("Compare with the sample.").waitFor();
-  await button("Collapse").click();
+  await find(".note").getByText("Compare with the sample.").waitFor();
   const line = "  return value + 2;";
   for (const layout of ["Unified", "Split", "Unified"]) {
-    await button(layout).click();
+    await setLayout(page, layout);
     const code = find(layout === "Split" ? ".code.split" : ".code:not(.split)");
     await code.locator(".base .source").filter({ hasText: "return value + 1;" }).waitFor();
     await code

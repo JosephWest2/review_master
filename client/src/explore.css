@@ -217,6 +217,7 @@ button.selector[aria-busy="true"] {
   position: absolute;
   right: min(2rem, 3%);
   bottom: 0.7rem;
+  z-index: 4;
   width: min(94%, 62rem);
   max-height: min(
     32rem,
@@ -333,7 +334,6 @@ button.selector[aria-busy="true"] {
   position: fixed;
   right: auto;
   bottom: auto;
-  z-index: 4;
 }
 /* At its name a list is part of the scrolled code, without its text style. */
 .locations.attached {

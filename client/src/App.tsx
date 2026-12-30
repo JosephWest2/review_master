@@ -14,7 +14,6 @@ import {
 } from "solid-js";
 import {
   answerName,
-  Box,
   Hold,
   putBack,
   Respond,
@@ -23,6 +22,7 @@ import {
   summaryTexts,
 } from "./Answers";
 import { appearance } from "./Appearance";
+import { activeThing, moves, reads, opens as register } from "./active";
 import { agents, same } from "./agents";
 import {
   basename,
@@ -71,7 +71,6 @@ import {
   is,
   label,
   leaves,
-  pressed,
   shown,
   tellZoomKeys,
   tip,
@@ -104,7 +103,7 @@ import "./explore.css";
 import { Icon } from "./Icon";
 import { Indexes } from "./Indexes";
 import { Launcher } from "./Launcher";
-import { Markdown, readNotes } from "./Markdown";
+import { readNotes } from "./Markdown";
 import { fades } from "./motion";
 import {
   closedAt,
@@ -121,10 +120,18 @@ import {
   sound,
   update,
 } from "./navigation";
+import { hides } from "./noteCard";
 import { Keys, Overlay } from "./Overlay";
 import { outdated } from "./outdated";
 import { Palette } from "./Palette";
-import { AddItem, Note, Reading } from "./Reading";
+import {
+  AddItem,
+  Note,
+  type NoteCard,
+  type NoteView,
+  Reading,
+} from "./Reading";
+import { ViewMenu } from "./ViewMenu";
 import { records } from "./viewer/links";
 import { howMany } from "./viewer/markers";
 import {
@@ -296,12 +303,24 @@ export function App() {
   const dismissSidebar = () => {
     if (compactWindow()) setSidebar(false);
   };
+  let aside!: HTMLElement;
+  // In a narrow window it covers the code.
+  createEffect(() => {
+    if (!view() || !compact() || !sidebar()) return;
+    register(aside, () => {
+      dismissSidebar();
+      focusReader();
+    });
+  });
   const [hidden, setHidden] = starting("viewer.hide_read");
-  const [summary, setSummary] = createSignal<boolean | "revisions" | "note">(
-    false,
-  );
-  const summing = () => !!summary() && summary() !== "note";
-  const [expanded, setExpanded] = createSignal(false);
+  const [summary, setSummary] = createSignal<boolean | "revisions">(false);
+  // Until a person opens or closes the note of an entry, it is open if its card leaves
+  // the lines of the entry in view.
+  const [noteView, setNoteView] = createSignal<NoteView>();
+  const [noteRoom, setNoteRoom] = createSignal(false);
+  let noteCard: NoteCard | undefined;
+  // Whether the code of the entry is there.
+  let noteStands = false;
   const [panel, setPanel] = createSignal<Panel>();
   const [newOnly, setNewOnly] = createSignal(false);
   const [split, setSplit] = createSignal(false);
@@ -418,6 +437,28 @@ export function App() {
         : all,
     );
   });
+  function closeNote() {
+    setNoteView(false);
+    if (document.activeElement?.closest(".note")) focusReader();
+  }
+  function nextNote({ target }: Place) {
+    noteStands = false;
+    // Only lines of its own have to be there before it can open.
+    const lines = target?.lines?.length || target?.base_lines?.length;
+    setNoteRoom(!lines && !second.shown());
+    const opens = behaviour("viewer.expand_notes") && !search.open();
+    setNoteView(opens ? undefined : false);
+  }
+  function fitNote(landed = false) {
+    const first = landed && !noteStands;
+    noteStands ||= landed;
+    if (!noteStands || noteView() !== undefined) return;
+    const card = noteCard?.box();
+    if (!card) return;
+    const hidden = hides(card, display());
+    const room = hidden === undefined ? first || noteRoom() : !hidden;
+    setNoteRoom(room);
+  }
   function toggleIndexes() {
     setSummary(false);
     if (indexes()) {
@@ -427,18 +468,14 @@ export function App() {
   }
   function toggleSummary() {
     setIndexes();
-    setSummary(!summing());
-  }
-  function wholeNote() {
-    setIndexes();
-    setSummary("note");
+    setSummary(!summary());
   }
   const [offline, setOffline] = createSignal("");
   const [messages, setMessages] = createSignal<Message[]>([]);
   // Whether the reviews have been read at all.
   const [initialized, setInitialized] = createSignal(false);
   const [ready, setReady] = createSignal(false);
-  const [previousBase, setPreviousBase] = createSignal<string>();
+  const [comparedBase, setComparedBase] = createSignal<string>();
   const [touched, setTouched] = createSignal<{
     at: Comparison;
     ids: string[];
@@ -621,7 +658,6 @@ export function App() {
       setChanges(false);
     session.leave();
     search.arrive(next.match);
-    if (summary() === "note") setSummary(false);
     setPlace(next);
     if (next.opened) opened()[1](next.opened);
   }
@@ -1186,6 +1222,19 @@ export function App() {
       if (completed(updated.view.entry)) void afterAnswer();
     }
   }
+  // An agent's new list opens one of its entries a moment after it came. Then there
+  // is nothing to select again.
+  const listChanged = "The list changed. Select an item again to check it off.";
+  let telling = 0;
+  onCleanup(() => clearTimeout(telling));
+  createEffect(() => {
+    if (current())
+      setMessages((all) =>
+        all.some((m) => m.text === listChanged)
+          ? all.filter((m) => m.text !== listChanged)
+          : all,
+      );
+  });
   // An amendment that leaves the reader's range in place keeps the item. The
   // file stays open and only takes over the ranges.
   function amended(old: Item, range: Place["range"]) {
@@ -1198,7 +1247,11 @@ export function App() {
       target?.path !== old.target.path ||
       !lines?.some(([a, b]) => a === range.first && b === range.last)
     ) {
-      notify("The list changed. Select an item again to check it off.", false);
+      clearTimeout(telling);
+      telling = window.setTimeout(() => {
+        const said = messages().some((m) => m.text === listChanged);
+        if (!current() && !said) notify(listChanged, false);
+      }, 2000);
       return;
     }
     const next = {
@@ -1493,6 +1546,7 @@ export function App() {
     if (!next.item && item) next.reading = { id: item.id, target: item.target };
     // Filling in the explorer's default file must not cancel a pending open.
     if (!initial) {
+      reads();
       moveOn();
       session.cancelOpeningJump();
       save(from);
@@ -1501,7 +1555,7 @@ export function App() {
     focusNext = !initial;
     drawn = !hasRows(next);
     batch(() => {
-      setExpanded(behaviour("viewer.expand_notes"));
+      nextNote(next);
       setRendered(startRendered(next.target));
       setDisplay();
       setReady(false);
@@ -1842,6 +1896,8 @@ export function App() {
     // A file choice during reconnect cancels only the interrupted command.
     if (retry && retry.id !== navigation) return;
     follow.close();
+    // A newer version that comes by itself is no place that the reader goes to.
+    if (mode !== "replace") reads();
     // What came after the first delivery still does.
     const { id, asked } = retry
       ? goOn({ asked: loading?.asked }, begin)
@@ -2012,7 +2068,9 @@ export function App() {
         (lost && { path: route.target?.path ?? "" }) ||
         (route.item && !route.target?.checked && moved) ||
         route.target ||
-        (!route.review_id ? exploration?.target : undefined);
+        (!route.review_id && !(route.item && target)
+          ? exploration?.target
+          : undefined);
       const next: Place =
         keepFile ??
         (initial
@@ -2062,7 +2120,6 @@ export function App() {
       } else if (replace && !startup) update(next);
       else remember(next, startup);
       if (openSince.side <= asked) dismissSidebar();
-      setPreviousBase(undefined);
       focusNext = !place() || !replace || restore || focusInCode();
       drawn = !hasRows(next);
       batch(() => {
@@ -2083,7 +2140,7 @@ export function App() {
               ? false
               : startRendered(next.target)),
         );
-        setExpanded(behaviour("viewer.expand_notes"));
+        nextNote(next);
         setReady(false);
         if (seq === undefined) session.navigate(next);
         arrive(next);
@@ -2121,17 +2178,6 @@ export function App() {
           // Then nobody chose it.
           agent: startup && !!session.requested,
         }).catch(fail);
-      if (revision.revision > 1) {
-        request<View>("get_review", {
-          ...snapshot,
-          revision: revision.revision - 1,
-        })
-          .then((v) => {
-            if (navigation === id)
-              setPreviousBase(v.revision.payload.base?.commit ?? "");
-          })
-          .catch(fail);
-      }
     } catch (error) {
       if (navigation === id) {
         // Leave the show unacknowledged. The event stream backs off and
@@ -2533,7 +2579,7 @@ export function App() {
         !!panel(),
         launcher(),
         session.open(),
-        !!summary(),
+        summary(),
         !!indexes(),
       ],
       (now, before) => {
@@ -2702,6 +2748,14 @@ export function App() {
     },
     fail,
   );
+  // The card of the note would cover these.
+  for (const opens of [second.shown, search.open])
+    createEffect(
+      on(
+        () => !!opens(),
+        (open) => open && setNoteView(false),
+      ),
+    );
   const session = agents(
     snapshot,
     scope,
@@ -2713,7 +2767,7 @@ export function App() {
     explorer,
     locations,
     search.stop,
-    async ({ snapshot: shot, seq, compare, opening }, target) => {
+    async ({ snapshot: shot, seq, compare, opening, item }, target) => {
       const running = loading?.key;
       // Keys come after the comparison that the window opened with, and after
       // a show that is sent again.
@@ -2723,6 +2777,10 @@ export function App() {
         interrupted?.seq !== seq
       )
         drop();
+      if (item) {
+        await load({ ...shot, item, itemJump: true }, { show: seq });
+        return selectedId() === item;
+      }
       if (target) {
         setChanges(false);
         await load({ ...shot, target }, { show: seq });
@@ -2730,6 +2788,7 @@ export function App() {
         keepComparison(compared() ? snapshot() : undefined);
         await changeSnapshot(shot, { show: seq });
       }
+      return true;
     },
     fail,
     focusReader,
@@ -3444,6 +3503,11 @@ export function App() {
     return [
       ...comments.commands(),
       ...follow.commands(),
+      {
+        id: "close",
+        enabled: !!activeThing(),
+        run: () => activeThing()?.close(),
+      },
       ...session.commands(),
       ...search.commands(),
       ...second.commands(),
@@ -3481,7 +3545,7 @@ export function App() {
       {
         id: "changes_since",
         name: comparedSince()
-          ? "Back to the whole review"
+          ? wayBack()
           : num() > 1
             ? `What changed since revision ${lastSeen()}`
             : undefined,
@@ -3499,7 +3563,7 @@ export function App() {
       {
         id: "read_note",
         enabled: !!current()?.note,
-        run: () => (summary() === "note" ? setSummary(false) : wholeNote()),
+        run: () => noteCard?.toggle(),
       },
       {
         id: "settings",
@@ -3653,26 +3717,23 @@ export function App() {
     }
     if (!launcher() && !comments.visible() && search.key(e)) return;
     if (closes(e)) {
+      // Marked text goes before the pane, which stays open while a person reads.
+      const thing = activeThing();
+      const marks =
+        is(e, "clear_selection") && thing?.el.matches(".secondPane")
+          ? [viewer(), second.viewer()].find((v) => v?.marks())
+          : undefined;
+      const clear = marks?.commands().find((c) => c.id === "clear_selection");
+      // The launcher covers the rest, and a jump on its way was asked for last.
       const close =
         launcher() && view()
           ? closeLauncher
-          : comments.visible()
-            ? comments.close
-            : indexes()
-              ? toggleIndexes
-              : summary()
-                ? () => setSummary(false)
-                : undefined;
+          : follow.jumps()
+            ? follow.close
+            : (clear?.run ?? thing?.close);
       if (close) {
         e.preventDefault();
         close();
-        return;
-      }
-      if (compactWindow() && sidebar()) {
-        // It covers the code, and a list there takes the next press.
-        e.preventDefault();
-        dismissSidebar();
-        focusReader();
         return;
       }
       // The key still does what it does without one.
@@ -3680,18 +3741,7 @@ export function App() {
       if (leaves(e) && document.activeElement?.matches("input,select,textarea"))
         focusReader();
     }
-    // The browser scrolls a long note, and a box over the code, while the focus is on
-    // something inside. A few
-    // pixels are only rounding.
-    const note =
-      e.target instanceof Element &&
-      e.target.closest(".note.expanded, .summary:not(.indexes) .contents");
-    if (
-      note &&
-      note.scrollHeight > note.clientHeight + 4 &&
-      /^(Arrow(Up|Down)|Page(Up|Down)|Home|End)$/.test(pressed(e))
-    )
-      return;
+    if (!launcher() && moves(e)) return;
     // A held key does not go on once it is let go.
     if (e.repeat && keys().length) return;
     if (launcher() || !view()) return;
@@ -3911,7 +3961,13 @@ export function App() {
     const seen = view()?.answered?.revision ?? 0;
     return seen && seen < num() ? seen : num() - 1;
   };
-  const comparedSince = () => (shot() ? undefined : place()?.base_revision);
+  // Whether the code is that of the revision, whatever it is compared with.
+  const ownCode = () => {
+    const head = shot()?.revision.payload.head;
+    if (!head) return true;
+    return !head.live && head.tree === rev()?.payload.head.tree;
+  };
+  const comparedSince = () => (ownCode() ? place()?.base_revision : undefined);
   const whole = () => compareWith(submittedBase());
   const since = (n: number) =>
     compareWith({
@@ -3929,37 +3985,58 @@ export function App() {
       go(...to);
       focusReader();
     };
+  // The base of the revision that this one is compared with. A jump to a change or
+  // another file keeps it.
+  const against = createMemo(() => {
+    const { review_id, base_revision } = snapshot();
+    return base_revision ? `${review_id}/${base_revision}` : undefined;
+  });
+  createEffect(
+    on(against, (asked) => {
+      setComparedBase(undefined);
+      if (!asked) return;
+      const { review_id, base_revision: revision } = snapshot();
+      request<View>("get_review", { review_id, revision })
+        .then((v) => {
+          if (against() === asked)
+            setComparedBase(v.revision.payload.base?.commit ?? "");
+        })
+        .catch(fail);
+    }),
+  );
+  // Whether the revision is on screen as the agent sent it.
+  const asSent = () => !shot() && place()?.base_revision === undefined;
+  const wayBack = () =>
+    stale() ? `Back to revision ${num()}` : "Back to the whole review";
+  // The way to the newest revision, from an older one.
+  const toNewest = () => {
+    if (!stale()) return;
+    const news = !entry()?.opened;
+    return {
+      text: news
+        ? "The agent has sent changes"
+        : `Revision ${num()} of ${latest()}`,
+      short: news ? "New changes" : `Revision ${num()}`,
+      action: news ? "Open the new version" : "Back to the newest",
+      news,
+      run: () => switchTo(latest()),
+    };
+  };
   // What is on screen instead of the newest revision as the agent sent it, and
-  // the way there.
+  // the way back.
   const standing = createMemo(() => {
     if (!review()) return;
+    if (asSent()) return toNewest();
     const from = comparedSince();
-    if (stale()) {
-      const news = !entry()?.opened;
-      const run = () => switchTo(latest());
-      if (news)
-        return {
-          text: "The agent has sent changes",
-          short: "New changes",
-          action: "Open the new version",
-          news,
-          run,
-        };
-      return {
-        text: from
-          ? `What changed from revision ${from} to ${num()}`
-          : `Revision ${num()} of ${latest()}`,
-        short: `Revision ${num()}`,
-        action: "Back to the newest",
-        run,
-      };
-    }
-    if (!shot() && from === undefined) return;
     const other = compared() ? "Another comparison" : "No comparison";
+    const changes = stale()
+      ? `What changed from revision ${from} to ${num()}`
+      : `What changed since revision ${from}`;
     return {
-      text: from ? `What changed since revision ${from}` : other,
+      text: from ? changes : other,
       short: from ? `Since revision ${from}` : other,
-      action: "Back to the whole review",
+      action: wayBack(),
+      news: false,
       run: whole,
     };
   });
@@ -4038,6 +4115,22 @@ export function App() {
                     </button>
                   )}
                 </Show>
+                {/* Beside what is on screen, the newest has a short form. */}
+                <Show when={!asSent() && toNewest()}>
+                  {(to) => (
+                    <button
+                      type="button"
+                      class="newest"
+                      classList={{ warning: to().news }}
+                      aria-label={to().action}
+                      title={to().action}
+                      onClick={() => to().run()}
+                    >
+                      <span>{to().news ? to().short : "Newest"}</span>
+                      <Icon name="right" />
+                    </button>
+                  )}
+                </Show>
               </div>
               <button
                 type="button"
@@ -4062,7 +4155,7 @@ export function App() {
                       class="summaryToggle"
                       aria-label="Summary"
                       title="Summary"
-                      aria-expanded={summing()}
+                      aria-expanded={!!summary()}
                       onClick={toggleSummary}
                     >
                       <Icon name="summary" />
@@ -4094,6 +4187,7 @@ export function App() {
                         </Show>
                       }
                     >
+                      <span class="answerDivider" aria-hidden="true" />
                       <button
                         type="button"
                         class="respond"
@@ -4123,6 +4217,7 @@ export function App() {
                 onClick={dismissSidebar}
               />
               <aside
+                ref={aside}
                 data-area="side-panel"
                 hidden={!sidebar()}
                 inert={!sidebar()}
@@ -4238,10 +4333,7 @@ export function App() {
                 />
               </Show>
               <main>
-                <div
-                  class="readerHead"
-                  classList={{ noted: items().some((item) => item.note) }}
-                >
+                <div class="readerHead">
                   <div class="toolbar bar" data-area="toolbar">
                     <h1 class="cut" title={rev()?.title}>
                       {rev()?.title}
@@ -4347,49 +4439,27 @@ export function App() {
                             (compared() || ahead().on || awaits("layout")) &&
                             !documentMode()
                           }
+                          fallback={
+                            <button
+                              type="button"
+                              aria-label="Wrap lines"
+                              title={tip("Wrap lines", "wrap")}
+                              aria-pressed={wrap()}
+                              onClick={toggleWrap}
+                            >
+                              <Icon name="wrap" />
+                            </button>
+                          }
                         >
-                          <div class="segment" aria-busy={awaits("layout")}>
-                            <button
-                              type="button"
-                              aria-pressed={!ahead().newOnly && !ahead().split}
-                              onClick={() => showSplit(false)}
-                            >
-                              Unified
-                            </button>
-                            <button
-                              type="button"
-                              aria-pressed={!!splits(ahead())}
-                              onClick={() => showSplit(true)}
-                            >
-                              Split
-                            </button>
-                            <button
-                              type="button"
-                              aria-pressed={
-                                ahead().newOnly && !ahead().baseVisit
-                              }
-                              title={tip("New only", "new_side")}
-                              onClick={() => showNew(true)}
-                            >
-                              New only
-                            </button>
-                          </div>
-                          <div class="segment" aria-busy={awaits("layout")}>
-                            <button
-                              type="button"
-                              aria-pressed={!ahead().changes}
-                              onClick={() => showChanges(false)}
-                            >
-                              Whole file
-                            </button>
-                            <button
-                              type="button"
-                              aria-pressed={ahead().changes}
-                              onClick={() => showChanges(true)}
-                            >
-                              Changes only
-                            </button>
-                          </div>
+                          <ViewMenu
+                            now={ahead()}
+                            wrap={wrap()}
+                            busy={awaits("layout")}
+                            split={showSplit}
+                            newOnly={() => showNew(true)}
+                            changes={showChanges}
+                            toggleWrap={toggleWrap}
+                          />
                         </Show>
                         <button
                           type="button"
@@ -4410,33 +4480,42 @@ export function App() {
                         >
                           <Icon name="editor" />
                         </button>
-                        <button
-                          type="button"
-                          aria-label="Wrap lines"
-                          title="Wrap lines"
-                          aria-pressed={wrap()}
-                          onClick={toggleWrap}
-                        >
-                          <Icon name="wrap" />
-                        </button>
                       </div>
                     </div>
                   </div>
-                  <Show when={current()?.note} keyed>
-                    <Note
-                      text={current()?.note ?? ""}
-                      events={current()?.note_events}
-                      expanded={expanded()}
-                      expand={setExpanded}
-                      whole={wholeNote}
-                    />
+                  {/* It is there for an entry without a note too, so that the bar and
+                      the code are where they were for the one before. */}
+                  <Show when={items().some((item) => item.note)}>
+                    <div
+                      class="noteSlot"
+                      classList={{ opens: behaviour("viewer.expand_notes") }}
+                    >
+                      <Show when={current()?.note} keyed>
+                        <Note
+                          text={current()?.note ?? ""}
+                          events={current()?.note_events}
+                          view={noteView() ?? noteRoom()}
+                          unasked={noteView() === undefined}
+                          show={setNoteView}
+                          close={closeNote}
+                          bind={(card) => {
+                            noteCard = card;
+                          }}
+                          // The code is laid out at the end of the next frame.
+                          sized={() =>
+                            requestAnimationFrame(() =>
+                              requestAnimationFrame(() => fitNote()),
+                            )
+                          }
+                        />
+                      </Show>
+                    </div>
                   </Show>
                 </div>
                 <Show
                   when={
-                    previousBase() !== undefined &&
-                    place()?.base_revision === num() - 1 &&
-                    previousBase() !== (rev()?.payload.base?.commit ?? "")
+                    comparedBase() !== undefined &&
+                    comparedBase() !== (rev()?.payload.base?.commit ?? "")
                   }
                 >
                   <div class="banner">The submitted base also changed.</div>
@@ -4531,6 +4610,7 @@ export function App() {
                     drew();
                     afterLanding();
                     afterLanding = () => {};
+                    fitNote(true);
                     if (discussion?.id === navigation) discussion.show();
                     discussion = undefined;
                   }}
@@ -4550,30 +4630,14 @@ export function App() {
                   close={toggleIndexes}
                 />
               </Show>
-              <Show when={summary() === "note" && current()?.note} keyed>
-                {(text) => (
-                  <Box
-                    title={`Note · ${basename(path() ?? "")}`}
-                    label="Whole note"
-                    area="note"
-                    close={() => setSummary(false)}
-                    focus
-                  >
-                    {/* A refresh sends the same document again. */}
-                    <Markdown
-                      atOnce
-                      text={text}
-                      events={untrack(() => current()?.note_events)}
-                    />
-                  </Box>
-                )}
-              </Show>
-              <Show when={summing()}>
+              <Show when={summary()}>
                 <Summary
                   view={data() as View}
                   revisions={summary() === "revisions"}
                   since={lastSeen()}
                   shown={!!comparedSince()}
+                  asSent={asSent()}
+                  back={wayBack()}
                   whole={fromSummary(whole)}
                   changes={fromSummary(since)}
                   read={fromSummary(switchTo)}
@@ -4640,7 +4704,8 @@ export function App() {
               <span class="cut">
                 {/* In here it takes no room from the buttons, which could wrap. */}
                 <output>{building()}</output>
-                {named()} {standing() ? ` · Revision ${num()}` : ""}
+                {named()}{" "}
+                {standing() && ownCode() ? ` · Revision ${num()}` : ""}
               </span>
               <Show when={git()}>
                 <button

@@ -32,8 +32,8 @@ In fish, use `fish_add_path "$HOME/.local/bin"` on Linux or
 `fish_add_path "$HOME/Applications/bin"` on macOS.
 
 You can set `PREFIX` when running Make. Its `bin` directory contains a link to the app's
-own copy of `rvw`. Keep the app and that link together. On Linux, install `xdg-open` for browser
-pairing. The desktop app needs Electron's system libraries and permission to create
+own copy of `rvw`. Keep the app and that link together. On Linux, a browser instead of the app
+needs `xdg-open`. The desktop app needs Electron's system libraries and permission to create
 user namespaces for the Chromium sandbox. This local build has no distribution signing
 or automatic updates.
 
@@ -45,16 +45,15 @@ Highlighting and navigation need no compiler, project dependencies or language s
 ### Connect an agent
 
 You can skip this step to explore or use the CLI. For MCP, run `rvw install` once.
-It registers the local MCP server with the supported clients it finds and opens a
-browser for pairing. Restart the clients to pick up the change. Use
-`rvw install --dry-run` to preview the edits, or `rvw uninstall` to remove the entries.
-The preview names each file it would change for Codex, Claude Code, Antigravity and
+It registers the local MCP server with the supported clients it finds. Restart the clients
+to pick up the change. Use `rvw install --dry-run` to preview the edits, or `rvw uninstall` to remove
+the entries. The preview names each file it would change for Codex, Claude Code, Antigravity and
 Gemini CLI. If you manage those files with a dotfile manager, keep the entries in its
 source too.
 
 Ask an agent to submit the change with a short reading list, explain why each range matters
-and wait for feedback. An agent can also show a location, create a guided tour or leave
-annotations in the open viewer. The [agent reference](docs/agents.md) says which operations
+and wait for feedback. An agent can also show a location, explain a code base with a
+reading list or leave annotations in the open viewer. The [agent reference](docs/agents.md) says which operations
 MCP and the command line offer.
 
 ## Try it
@@ -69,7 +68,8 @@ rvw . --at HEAD --compare HEAD~1
 
 The first opens a file at line 1. The second compares the working tree with the current
 commit. The third compares the last commit with its parent. A plain directory opens too.
-Use `rvw open --browser` to pair a browser or open the queue there.
+Each starts the desktop app if it does not run. Use `rvw open --browser` to pair a browser and
+open the queue there.
 
 To try instant documentation on this project's own code, run
 `rvw client/src/viewer/render.ts`. Press `Ctrl-F`, search for `hover(rows`, press
@@ -104,7 +104,8 @@ the returned `url` in a paired browser.
   Expand **Resolved** in the launcher to reopen a review and use **Revision** to read an earlier submission.
 
 Closing the window leaves the local daemon running. Use `rvw stop` to stop it.
-For a browser-only build, `make build` produces `target/release/rvw` with the client embedded.
+For a browser-only build, `make build` produces `target/release/rvw` with the client embedded. Use it
+with `--browser`, or turn on **Use a browser instead of the app**.
 See [development and tests](AGENTS.md#development) and the
 [performance budgets](docs/budgets.md).
 

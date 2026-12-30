@@ -88,6 +88,17 @@ function roomAbove(pane: number, target: number) {
   if (place === "top") return 0;
   return Math.max(0, pane / (place === "center" ? 2 : 3) - target / 2);
 }
+// How far down a pane the card of a note can reach, if notes open by themselves. It is
+// the same for each note, and so is the place of the code that it is about. A low pane
+// keeps a good part for the code.
+export function underNote(pane: Element) {
+  const slot = document.querySelector(".noteSlot.opens");
+  if (!slot) return 0;
+  const { top } = slot.getBoundingClientRect();
+  const end = top + parseFloat(getComputedStyle(slot).maxHeight) + 12;
+  const reach = end - pane.getBoundingClientRect().top;
+  return Math.max(0, Math.min(reach, 0.6 * pane.clientHeight));
+}
 interface Options {
   pane: Pane;
   openingScale: number;
@@ -1041,6 +1052,16 @@ export function renderCode(
       scale = undefined;
     }
     const viewport = host.clientHeight;
+    // A drawing can come before the observer. The line keeps its place from the
+    // size before, which this would forget.
+    if (
+      readingRow === undefined &&
+      (height !== viewport ||
+        width !== host.clientWidth ||
+        paneAt() !== wasAt) &&
+      steady()
+    )
+      return beside();
     if (height !== viewport) {
       hint.clear();
       // Zoom can shrink the pane before the resize observer runs. Keep
@@ -1363,12 +1384,19 @@ export function renderCode(
       ? heights.top(active + 1)
       : heights.top(until ?? active) + heights.line;
     const pane = host.clientHeight;
+    // The card of a note hides what is behind it. A press on a line moves nothing.
+    const card =
+      !second && !near && mode !== "marker" && mode !== "extend"
+        ? document.querySelector(".note.expanded")
+        : null;
+    const { bottom = 0 } = card?.getBoundingClientRect() ?? {};
+    const hidden = Math.max(0, bottom - host.getBoundingClientRect().top);
     // The sums and the browser round. Less than a pixel hides no line.
-    const above = start < host.scrollTop - 1;
+    const above = start < host.scrollTop + hidden - 1;
     if (above || under > host.scrollTop + pane + 1) {
       const least = under - pane;
       const edge = above ? start : Math.min(start, least);
-      const top = standing(active);
+      const top = standing(active, active, !!card || mode === "open");
       host.scrollTop = near ? edge : least > start ? top : Math.max(top, least);
     }
     // A file that opens takes the focus only if it had it before.
@@ -1388,19 +1416,24 @@ export function renderCode(
   // Where the pane starts for a jump to these rows. The removed lines right above
   // them are what they replaced, so it starts at the first of those, if all fit
   // and leave half of the pane to the new code.
-  function standing(first: number, last = first) {
+  // A file that opens leaves the place of a note's card free, whether one is open or not.
+  function standing(first: number, last = first, free = true) {
     const [start, end] = [heights.top(first), heights.top(last + 1)];
     const pane = host.clientHeight;
-    const top = start - roomAbove(pane, end - start);
+    const above = Math.max(
+      roomAbove(pane, end - start),
+      free && !second ? underNote(host) : 0,
+    );
+    const top = start - above;
     let old = first;
     const removed = (row: number) => {
       const { base, head } = rows.data.get(row) ?? {};
       return base && !head;
     };
     if (!removed(first)) while (removed(old - 1)) old--;
-    const above = heights.top(old);
-    const fits = start - above <= pane / 2 && end - above <= pane;
-    return above < top && fits ? above : top;
+    const from = heights.top(old);
+    const fits = start - from <= pane / 2 && end - from <= pane;
+    return from < top && fits ? from : top;
   }
   // Bring the name, or the start of the line, into its pane.
   function revealAcross() {
@@ -2156,15 +2189,16 @@ export function renderCode(
     const to = host.scrollTop;
     lifted = { by: y - heights.top(row) + to, to };
   }
-  function layout(fontChanged = false) {
-    if (
-      !fontChanged &&
+  function steady() {
+    return (
       host.clientHeight &&
       scale === devicePixelRatio &&
       lineHeight(host) === heights.line &&
       document.querySelector(".panes[data-steady]")
-    )
-      return beside();
+    );
+  }
+  function layout(fontChanged = false) {
+    if (!fontChanged && steady()) return beside();
     let readingRow: number | undefined;
     if (scale !== devicePixelRatio) requestAnimationFrame(refreshPointer);
     const line = lineHeight(host);

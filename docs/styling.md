@@ -28,7 +28,7 @@ from one version to the next. Other class names can change.
 | Code view, and a rendered Markdown file | `[data-area="code-view"]`, `[data-area="document"]` |
 | Second pane, with a code view of its own | `[data-area="second-pane"]` |
 | Summary | `[data-area="summary"]` |
-| Note of a reading-list item, above the code or in full | `[data-area="note"]` |
+| Note of a reading-list item, in the bar or as a card over the code | `[data-area="note"]` |
 | Comments | `[data-area="comments"]` |
 | Status bar | `[data-area="status-bar"]` |
 | Notices | `[data-area="notices"]` |

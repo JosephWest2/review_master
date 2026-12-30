@@ -330,7 +330,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         0,
         0,
         85,
-        "Percentage of side panel height for the reading list (minimum 15), or 0 to fit its contents."
+        "Percentage of side panel height for the reading list, which always keeps a few rows, or 0 to fit its contents."
     );
     percentage!(
         "viewer.split_width",
@@ -616,6 +616,14 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
     );
     for (key, default, description, scope, repo, placement) in [
         (
+            "browser.open",
+            false,
+            "Open pages in your browser instead of the desktop app, also those that agents show.",
+            "global",
+            false,
+            Named("Use a browser instead of the app"),
+        ),
+        (
             "review.hold_comments",
             s.hold_comments,
             "Hold comments until the reader responds.",
@@ -695,7 +703,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
             "Leave out items you have checked off. Applies until you use the button on the reading list in a window.",
             "checked done unread filter"),
         ("viewer.expand_notes", OPENING, "Unfold notes", json!(true), switch(),
-            "Show the whole note above the code. Applies to the next item or file you open.", "collapse agent note"),
+            "Open the note of an item as a card over the code, where that leaves its lines in view. Applies to the next item or file you open.", "collapse agent note"),
         ("viewer.open_summary", OPENING, "Open the summary", json!(false), switch(),
             "Applies to the next review you open.", "description agent overview"),
         ("viewer.revisions_in_bar", "Reading", "Revisions above the code", json!(false), switch(),
@@ -715,6 +723,12 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         ("viewer.second_pane", POINTING, "Second pane", json!("auto"), json!(["auto", "right", "bottom"]),
             "Where v opens a definition. Auto puts it to the right of the code when both fit at a readable width, and at the bottom otherwise.",
             "beside below place right bottom"),
+        ("viewer.close_first", "Reading", "What closes first", json!("pointed"), json!(["pointed", "newest"]),
+            "With several things open, what the key that closes takes first. Pointed is what the pointer last rested on, or what you opened or used since. Newest is always what was opened last.",
+            "escape q dismiss order focus hover mouse"),
+        ("viewer.rest_ms", "Reading", "Moment to rest", json!(150), range(50, 2000),
+            "How long the pointer rests on something open before the keys that close, scroll and step are for it, in milliseconds.",
+            "hover delay hysteresis focus follows mouse"),
         ("viewer.earlier_lists", POINTING, "Earlier lists", json!(8), range(1, 50),
             "How many closed lists of definitions, uses and matches you can go back to.", "history recent results"),
         ("viewer.refresh_ms", "Reading", "Working tree check", json!(2500), range(500, 600_000),
@@ -931,7 +945,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
             "Height of an unfolded note",
             40,
             [10, 80],
-            "Share of the window that the note above the code may take before it scrolls. It takes less in a low window, above all with the second pane at the bottom.",
+            "Share of the window that the card of a note may take before it scrolls. The code it is about stands below that. It takes less in a low window, above all with the second pane at the bottom.",
             "agent reading expand",
             "global",
         ),
@@ -1254,7 +1268,11 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         GUIDELINES,
         Auto,
         TEXT,
-        json!(operations::GUIDANCE),
+        json!(format!(
+            "{} {}",
+            operations::GUIDANCE,
+            operations::EXPLAINING
+        )),
         json!("text"),
         "How to run the review loop.",
         "workflow",
@@ -1278,7 +1296,12 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         "guidance.instructions",
         Auto,
         TEXT,
-        json!(format!("{} {}", operations::SESSION, operations::INDEXING)),
+        json!(format!(
+            "{} {} {}",
+            operations::SESSION,
+            operations::EXPLAINING,
+            operations::INDEXING
+        )),
         json!("text"),
         "MCP server instructions and CLI help.",
         "",

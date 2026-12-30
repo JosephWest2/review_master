@@ -9,6 +9,7 @@ import {
   Show,
   untrack,
 } from "solid-js";
+import { opens } from "./active";
 import {
   basename,
   type Checks,
@@ -31,170 +32,171 @@ import { Heading } from "./Heading";
 import { Icon } from "./Icon";
 import { Markdown, type MarkdownEvent, noteEvents } from "./Markdown";
 import { nameTip } from "./nameTip";
-import { Overlay } from "./Overlay";
+import { Keys, Overlay } from "./Overlay";
 
-// A caret can snap to the end of a line even far into empty space.
-// Only a hit on the text itself can start a word selection.
-function onText({ clientX: x, clientY: y }: MouseEvent) {
-  const caret = document.caretPositionFromPoint(x, y);
-  if (!caret || !(caret.offsetNode instanceof Text)) return false;
-  const { offsetNode: text, offset } = caret;
-  const range = document.createRange();
-  range.setStart(text, Math.max(0, offset - 1));
-  range.setEnd(text, Math.min(text.length, offset + 1));
-  return Array.from(range.getClientRects()).some(
-    (r) => x >= r.left && x <= r.right && y >= r.top && y <= r.bottom,
-  );
+// Closed, a note has a place of fixed height in the bar. Open, it is a card that grows
+// from there over the code: true for a share of the window, "whole" for all of it.
+export type NoteView = boolean | "whole" | undefined;
+export interface NoteCard {
+  // What the key for the whole note does.
+  toggle: () => void;
+  // Where the card is, or would be. None for a note that fits its place in the bar.
+  box: () => DOMRect | undefined;
 }
-
 export function Note(props: {
   text: string;
   events?: MarkdownEvent[];
-  expanded: boolean;
-  expand: (value: boolean) => void;
-  // Shows it over the code, where it has more room.
-  whole: () => void;
+  view: NoteView;
+  // It is open without a person asking for it.
+  unasked: boolean;
+  show: (view: NoteView) => void;
+  // The code takes over the focus from the card.
+  close: () => void;
+  bind: (card?: NoteCard) => void;
+  // It has another size, or another place.
+  sized: () => void;
 }) {
-  let bar!: HTMLDivElement;
+  let card!: HTMLDivElement;
   // A refresh sends the same document again. Rebuilding it would drop a
   // selection in the note. A changed text mounts a new Note.
   const events = untrack(() => props.events ?? noteEvents(props.text));
   const [more, setMore] = createSignal(false);
   const [clipped, setClipped] = createSignal(false);
-  let pending: number | undefined;
-  const cancel = () => window.clearTimeout(pending);
-  const toggle = () => {
-    cancel();
-    props.expand(!props.expanded);
+  // The keys scroll what is shown whole.
+  const whole = () => {
+    props.show("whole");
+    card.focus({ preventScroll: true });
   };
+  createEffect(() => {
+    if (!props.view || !more()) return;
+    opens(card, props.close, { scrolls: ".note", unasked: props.unasked });
+  });
   onMount(() => {
-    function measure() {
-      const body = bar.querySelector<HTMLElement>(".markdown");
-      let first = body?.firstElementChild;
-      if (!first || !body) {
-        setMore(false);
-        return;
-      }
-      // Measure with the whole bar available. The control must never be the
-      // reason that an otherwise complete note needs another line. The text can be
-      // shorter meanwhile, which would leave the note scrolled less far.
-      const { scrollTop } = bar;
-      bar.classList.add("measuring");
-      // Quotes and lists can wrap a heading or a code block. Follow
-      // leading blocks only: a tight list item may start with bare text.
-      while (
-        first.matches("blockquote, ul, ol, li") &&
-        first.firstChild instanceof Element &&
-        getComputedStyle(first.firstChild).display !== "inline"
-      ) {
-        first = first.firstChild;
-      }
-      const style = getComputedStyle(first);
-      // A list marker shares the first line's baseline. A small heading
-      // can be shorter than the marker beside it.
-      const item = first.closest("li");
-      const line = Math.max(
-        item ? parseFloat(getComputedStyle(item).lineHeight) : 0,
-        parseFloat(style.lineHeight) +
-          parseFloat(style.paddingTop) +
-          parseFloat(style.paddingBottom) +
-          // A table's collapsed borders can each be more than one CSS
-          // pixel at fractional zoom, even with a single row.
-          parseFloat(style.borderTopWidth) +
-          parseFloat(style.borderBottomWidth),
-      );
-      bar.style.setProperty("--note-line", `${line}px`);
-      // At fractional zoom a monospace span can raise the line box by a
-      // pixel. Leave that line at its natural height, without a toggle.
-      const hidden =
-        body.scrollHeight > Math.ceil(line) + 1 ||
-        body.scrollWidth > body.clientWidth;
-      bar.classList.remove("measuring");
-      bar.scrollTop = scrollTop;
-      setMore(hidden);
-      if (!hidden) {
-        cancel();
-        props.expand(false);
-      }
-    }
-    const resize = new ResizeObserver(measure);
-    // A diagram arrives later. A few pixels are only rounding.
-    const room = new ResizeObserver(() =>
-      setClipped(bar.scrollHeight > bar.clientHeight + 4),
-    );
-    room.observe(bar);
-    if (bar.firstElementChild) room.observe(bar.firstElementChild);
-    // Expanding changes the bar's height. Observe the available space
-    // instead, so removing a redundant control cannot feed back into resize.
-    if (bar.parentElement) resize.observe(bar.parentElement);
-    // Code colours, and a long list's formatting, arrive later without a size change.
-    const content = new MutationObserver(() => {
-      cancel();
-      measure();
+    props.bind({
+      toggle() {
+        const all = props.view === "whole" || (props.view && !clipped());
+        if (more()) all ? props.close() : whole();
+      },
+      box() {
+        measure();
+        if (!more()) return;
+        const open = card.classList.contains("expanded");
+        card.classList.add("expanded");
+        const { x, y, width, height } = card.getBoundingClientRect();
+        // The buttons of the open card are wider, which can take one more line.
+        const { lineHeight, maxHeight } = getComputedStyle(card);
+        const most = Math.min(
+          height + parseFloat(lineHeight),
+          Math.max(height, parseFloat(maxHeight)),
+        );
+        if (!open) card.classList.remove("expanded");
+        return new DOMRect(x, y, width, open ? height : most);
+      },
     });
-    if (bar.firstElementChild)
-      content.observe(bar.firstElementChild, { childList: true });
-    function click(event: MouseEvent) {
+    const slot = card.parentElement as HTMLElement;
+    const body = card.firstElementChild as HTMLElement;
+    function measure() {
+      const { top } = slot.getBoundingClientRect();
+      const { paddingTop } = getComputedStyle(card);
+      const room = slot.clientHeight - 2 * parseFloat(paddingTop);
+      card.style.setProperty("--above", `${top}px`);
+      card.style.setProperty("--room", `${room}px`);
+      // The buttons must never be the reason that a note needs them. The text can be
+      // shorter meanwhile, which would leave the note scrolled less far.
+      const { scrollTop } = card;
+      card.classList.add("measuring");
+      const hidden =
+        !!body.querySelector("[data-diagram], .md-diagram") ||
+        body.scrollHeight > body.clientHeight + 1 ||
+        body.scrollWidth > body.clientWidth;
+      card.classList.remove("measuring");
+      card.scrollTop = scrollTop;
+      setMore(hidden);
+      // A narrower window does not open it then.
+      if (!hidden) props.show(false);
+    }
+    function sized() {
+      measure();
+      props.sized();
+    }
+    const resize = new ResizeObserver(sized);
+    resize.observe(slot);
+    window.addEventListener("resize", sized);
+    // A diagram arrives later. A few pixels are only rounding.
+    const fits = new ResizeObserver(() =>
+      setClipped(card.scrollHeight > card.clientHeight + 4),
+    );
+    fits.observe(card);
+    fits.observe(body);
+    // Code colours, and a long list's formatting, arrive later without a size change.
+    const content = new MutationObserver(sized);
+    content.observe(body, { childList: true });
+    // The text stays where it is, so a double click still marks a word.
+    // A drag marks text in the closed one too.
+    function click({ target, detail }: MouseEvent) {
       if (
-        !more() ||
-        event.defaultPrevented ||
-        !(event.target instanceof Element) ||
-        event.target.closest("button, a, .md-link") ||
-        !document.getSelection()?.isCollapsed
+        more() &&
+        !props.view &&
+        !(target as Element).closest("button, a, .md-link") &&
+        (detail > 1 || document.getSelection()?.isCollapsed)
       )
-        return;
-      // Keep the word under the pointer through a half-second double-click.
-      if (event.detail === 1 && onText(event)) {
-        pending = window.setTimeout(() => {
-          if (document.getSelection()?.isCollapsed) toggle();
-        }, 550);
-      } else if (event.detail < 2) toggle();
+        props.show(true);
     }
     // Tab can reach a link in a part of the note that is not shown. The browser has
-    // scrolled to it by the folded height, so the open note does that again.
+    // scrolled to it by the closed height, so the open note does that again.
     function focus({ target }: FocusEvent) {
       const link = target as Element;
-      if (!more() || props.expanded || !link.matches("a:focus-visible")) return;
-      cancel();
-      props.expand(true);
-      const [at, box] = [link, bar].map((el) => el.getBoundingClientRect());
-      bar.scrollTop += (at.top + at.bottom - box.top - box.bottom) / 2;
+      if (!more() || props.view || !link.matches("a:focus-visible")) return;
+      props.show(true);
+      const [at, box] = [link, card].map((el) => el.getBoundingClientRect());
+      card.scrollTop += (at.top + at.bottom - box.top - box.bottom) / 2;
     }
-    document.addEventListener("pointerdown", cancel, true);
-    bar.addEventListener("focusin", focus);
-    bar.addEventListener("click", click);
+    card.addEventListener("focusin", focus);
+    card.addEventListener("click", click);
     onCleanup(() => {
-      cancel();
-      document.removeEventListener("pointerdown", cancel, true);
+      props.bind();
+      window.removeEventListener("resize", sized);
       resize.disconnect();
-      room.disconnect();
+      fits.disconnect();
       content.disconnect();
-      bar.removeEventListener("focusin", focus);
-      bar.removeEventListener("click", click);
     });
   });
   return (
     <div
-      ref={bar}
+      ref={card}
       class="note"
       data-area="note"
+      tabindex="-1"
       classList={{
-        expanded: props.expanded && more(),
-        "expandable pressable": more(),
+        expanded: !!props.view && more(),
+        whole: props.view === "whole" && more(),
+        "expandable pressable": more() && !props.view,
       }}
     >
       <Markdown text={props.text} events={events} />
       <Show when={more()}>
         <span class="noteActions">
-          <button type="button" aria-expanded={props.expanded} onClick={toggle}>
+          <button
+            type="button"
+            aria-expanded={!!props.view}
+            title={
+              props.view
+                ? tip("Back to the bar", "close")
+                : tip("Show the whole note", "read_note")
+            }
+            onClick={() => props.show(!props.view)}
+          >
+            <Show when={!props.view}>
+              <Keys id="read_note" first />
+            </Show>
             <Icon name="down" />
-            {props.expanded ? "Collapse" : "Expand"}
+            {props.view ? "Collapse" : "Expand"}
           </button>
-          <Show when={props.expanded && clipped()}>
+          <Show when={props.view === true && clipped()}>
             <button
               type="button"
               title={tip("Show the whole note", "read_note")}
-              onClick={props.whole}
+              onClick={whole}
             >
               Show all
             </button>
