@@ -569,6 +569,14 @@ export async function readReview(page, root, env, rvw) {
   await button("Collapse").waitFor();
   const [stood, card] = await stands();
   assert.ok(stood >= card, `the line at ${stood} px, and the card down to ${card} px`);
+  // A step to a line that is behind the card brings it out.
+  await page.locator(".code").evaluate((el) => {
+    el.scrollTop = 88 * el.querySelector(".row").offsetHeight;
+  });
+  await page.keyboard.press("Alt+ArrowDown");
+  await at("basket/count.txt", "measured");
+  const [step] = await stands();
+  assert.ok(step >= card, `the change at ${step} px, and the card down to ${card} px`);
   await page.keyboard.press("k");
   await at("store/count.txt", "line 60");
   assert.equal((await stands())[0], stood);

@@ -294,7 +294,6 @@ export async function readingContext(page, repo, agent, window) {
             [592, 603],
             [850, 850],
           ],
-          note: "Inspect the update.",
         },
         { id: "long", path, lines: [[180, 510]] },
         { id: "end", path, lines: [[998, 1000]] },

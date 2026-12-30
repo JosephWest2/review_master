@@ -1963,8 +1963,8 @@ Count all three.`,
     "rows.txt",
     "guide.md",
   ]);
-  await find(".expanded li").waitFor();
-  await button("Collapse").click();
+  // The focus leaves the side panel, which would stay open with it in a narrow window.
+  await find(".note li").first().click();
   // Summary is a view toggle. A divider separates it from the offered
   // answers, including the single Respond control on narrow screens.
   const checkHeader = async (control) => {

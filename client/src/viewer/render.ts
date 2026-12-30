@@ -1374,8 +1374,15 @@ export function renderCode(
       ? heights.top(active + 1)
       : heights.top(until ?? active) + heights.line;
     const pane = host.clientHeight;
+    // The card of a note hides what is behind it. A press on a line moves nothing.
+    const card =
+      !second && !near && mode !== "marker" && mode !== "extend"
+        ? document.querySelector(".note.expanded")
+        : null;
+    const { bottom = 0 } = card?.getBoundingClientRect() ?? {};
+    const hidden = Math.max(0, bottom - host.getBoundingClientRect().top);
     // The sums and the browser round. Less than a pixel hides no line.
-    const above = start < host.scrollTop - 1;
+    const above = start < host.scrollTop + hidden - 1;
     if (above || under > host.scrollTop + pane + 1) {
       const least = under - pane;
       const edge = above ? start : Math.min(start, least);
