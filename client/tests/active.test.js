@@ -181,6 +181,9 @@ test("the keys that move go to the active one until the code is used", () => {
   assert.ok(press());
   move(code);
   assert.ok(!press());
+  // Closing something leads back to the code, if that was before it.
+  open("bar").close();
+  assert.ok(!press());
   // What opens without being asked for leaves them there.
   open("shown", { step: (delta) => steps.push(delta), unasked: true });
   assert.ok(!press());

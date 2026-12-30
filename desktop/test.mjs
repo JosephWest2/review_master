@@ -18,7 +18,6 @@ import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { _electron, chromium } from "playwright-core";
-import { closesWhatIsPointedAt } from "./active.mjs";
 import {
   checkedRanges,
   desktopOverlap,
@@ -33,6 +32,7 @@ import {
   viewerComparison,
   viewerWindows,
 } from "./actions.mjs";
+import { closesWhatIsPointedAt } from "./active.mjs";
 import { behaviourSettings } from "./behaviour.mjs";
 import { exerciseClient, reviewSettings } from "./client.mjs";
 import {

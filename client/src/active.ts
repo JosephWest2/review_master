@@ -20,12 +20,12 @@ interface Thing extends Keys {
 }
 type Spot = Thing | "code" | undefined;
 
-// In the order they opened, and in the order they were last active.
+// In the order they opened, and in the order the reader last turned to them. The code
+// is one of those. It cannot be closed, so the last thing before it is, but the keys
+// that move are for the code.
 let opened: Thing[] = [];
-let used: Thing[] = [];
-// The reader turned to the code since. The active thing is still the one to close,
-// but the keys that move are for the code.
-let reading = true;
+let used: (Thing | "code")[] = [];
+const things = () => used.filter((t) => t !== "code");
 
 // The innermost one. A list can be inside the second pane.
 const thingAt = (target: Element) =>
@@ -39,9 +39,9 @@ const spotAt = (target: Element): Spot =>
   thingAt(target) ?? (target.closest(".readingSurface") ? "code" : undefined);
 
 // A list whose name is out of sight comes after everything that shows.
-const last = (things: Thing[]) =>
-  things.filter(({ el }) => !el.inert && el.checkVisibility()).at(-1) ??
-  things.at(-1);
+const last = (some: Thing[]) =>
+  some.filter(({ el }) => !el.inert && el.checkVisibility()).at(-1) ??
+  some.at(-1);
 
 // What a closing key closes. While text is being written, that is what the field
 // belongs to, wherever the pointer is.
@@ -49,11 +49,13 @@ export function activeThing() {
   const field = document.activeElement;
   const writing = field && writable(field) ? thingAt(field) : undefined;
   const newest = behaviour("viewer.close_first") === "newest";
-  return writing ?? last(newest ? opened : used);
+  return writing ?? last(newest ? opened : things());
 }
 // The one of these elements that was active last.
 export const lastOf = (els: (HTMLElement | undefined)[]) =>
-  used.filter(({ el }) => els.includes(el)).at(-1)?.el;
+  things()
+    .filter(({ el }) => els.includes(el))
+    .at(-1)?.el;
 
 // Only where there is a choice. What opens is on the page a moment later.
 let marked: HTMLElement | undefined;
@@ -65,10 +67,9 @@ function remark() {
   if (next) next.dataset.foremost = "";
   marked = next;
 }
-function turnTo(spot: Spot, moves = true) {
+function turnTo(spot: Spot) {
   if (!spot) return;
-  reading = spot === "code" || !moves;
-  if (spot !== "code") used = [...used.filter((t) => t !== spot), spot];
+  used = [...used.filter((t) => t !== spot), spot];
   mark();
 }
 
@@ -178,7 +179,8 @@ export function reopens(el?: HTMLElement) {
   opened = [...opened.filter((t) => t !== thing), thing];
   leave();
   still = { x, y };
-  turnTo(thing, !thing.unasked);
+  turnTo(thing);
+  if (thing.unasked) turnTo("code");
 }
 
 // Runs the command of a key. One that opens nothing is for the code, and so are the
@@ -186,12 +188,12 @@ export function reopens(el?: HTMLElement) {
 export function forCode(e: KeyboardEvent, run: () => void) {
   const before = opened;
   run();
-  if (e.defaultPrevented && opened === before) reading = true;
+  if (e.defaultPrevented && opened === before) turnTo("code");
 }
 
 // Whether the active thing takes a key that steps or scrolls.
 export function moves(e: KeyboardEvent) {
-  const thing = reading ? undefined : last(used);
+  const thing = used.at(-1) === "code" ? undefined : last(things());
   const { target } = e;
   if (!thing || !(target instanceof Element)) return false;
   if (target.matches("input,select,textarea")) return false;
