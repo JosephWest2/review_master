@@ -11,7 +11,9 @@ import {
 import {
   by,
   type Comparison,
+  called,
   type Interval,
+  type Item,
   request,
   type Side,
   type Target,
@@ -92,8 +94,8 @@ export function agents(
   snapshot: () => Comparison,
   scope: () => string,
   path: () => string | undefined,
-  checkedId: () => string | undefined,
-  itemNote: () => string | undefined,
+  // The entry of the reading list that is open.
+  item: () => Item | undefined,
   viewer: () => Viewer | undefined,
   source: () => Page | undefined,
   explorer: () => ExplorerActions | undefined,
@@ -150,10 +152,17 @@ export function agents(
     lastContext = undefined;
   }
   function context() {
+    const open = item();
     return {
       snapshot: snapshot(),
       file: path() ?? null,
-      note: itemNote() ?? null,
+      note: open?.note ?? null,
+      entry: open && {
+        id: open.id,
+        path: open.target.path,
+        lines: open.target.lines,
+        base_lines: open.target.base_lines,
+      },
       files: explorer()?.filters() ?? {},
       visible: null,
       target: null,
@@ -360,8 +369,6 @@ export function agents(
       const came = await change(action, target);
       if (!came || action.visit !== visit || !same(action.snapshot, snapshot()))
         return false;
-      // A reader can cancel the jump without leaving the snapshot or even the file.
-      if (target && checkedId() !== target.checked?.id) return false;
     }
     batch(() => {
       if (action.filter) explorer()?.patch(action.files);
@@ -401,7 +408,7 @@ export function agents(
       schedule();
     }
     const run = () => void go().catch(fail);
-    offer(session, `${agent} wants to show ${what}`, run, ends);
+    offer(session, `${called(agent)} wants to show ${what}`, run, ends);
   }
   async function receive(
     action: ShowAction | undefined,
@@ -584,12 +591,18 @@ export function agents(
       </Show>
     </Show>
   );
+  // A place that an agent says nothing about has no bar.
+  const said = () => {
+    const action = notice();
+    const [place] = action?.locations ?? [];
+    return !place || place.reason?.trim() ? action : undefined;
+  };
   const Banner = () => (
-    <Show when={notice()}>
+    <Show when={said()}>
       {(action) => (
         <div class="agentBanner bar">
           <span>
-            {by(action())}
+            {called(action().agent)}
             {action().locations.length ? "" : " · View updated"}
           </span>
           <Markdown

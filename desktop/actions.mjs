@@ -3381,6 +3381,44 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
   const { opening, offered, not_shown } = list("set", input);
   assert.deepEqual([opening, offered, not_shown], [false, undefined, undefined]);
   await first.waitFor();
+  // Lines in the open entry are marked there. Its note stays, and a place that nothing is
+  // said about has no bar. The agent has no name.
+  const why = { id: "why", path, lines: [[100, 110]], note: "Why these lines" };
+  assert.match(list("set", { ...input, items: [why, ...input.items] }).next, /on screen/);
+  const explained = page.locator(".note").getByText(why.note);
+  await explained.waitFor();
+  const unnamed = { ...env, RVW_SESSION: "" };
+  const point = (a, b, more) => {
+    const locations = JSON.stringify([{ path, lines: [a, b], ...more }]);
+    const args = ["show", "--repo", repo, "--locations", locations];
+    return JSON.parse(execFileSync(rvw, args, { env: unnamed, cwd: repo }));
+  };
+  const pointed = (a, b) =>
+    page.waitForFunction(
+      (lines) =>
+        [...document.querySelectorAll(".code .currentRange .source")]
+          .map((el) => el.textContent.replace("stable ", ""))
+          .join() === lines,
+      [a, b].join(),
+    );
+  const bar = page.locator(".agentBanner");
+  const said = point(103, 104);
+  assert.deepEqual([said.file, said.note, said.entry.id], [path, why.note, why.id]);
+  await pointed(103, 104);
+  await page.locator('[data-item="why"].current').waitFor();
+  assert.ok(await explained.isVisible());
+  assert.equal(await bar.count(), 0);
+  point(106, 107, { reason: "Look here" });
+  await pointed(106, 107);
+  await bar.getByText("Look here").waitFor();
+  await bar.getByText("An agent", { exact: true }).waitFor();
+  assert.ok(await explained.isVisible());
+  // Outside its lines the entry is left, and the reply says that too.
+  assert.equal(point(200, 200).note, null);
+  await explained.waitFor({ state: "detached" });
+  await bar.waitFor({ state: "detached" });
+  list("set", input);
+  await first.waitFor();
   // Entries that are added open at the first of them.
   const extra = { repo, items: [{ id: "more", path, lines: [[300, 300]], section: "More" }] };
   assert.equal(agent("add-items", extra).not_shown, undefined);

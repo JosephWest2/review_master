@@ -54,6 +54,47 @@ fn apply_filters(next: &mut Value, patch: &Value) {
     }
 }
 
+/// What a show leaves on screen, as the window reports it.
+fn arrives(context: &Value, input: &Value, checked: &[Value]) -> Option<Value> {
+    let mut next = json!({"visible":null,"selection":null,"target":null});
+    if let Some(item) = input.get("item") {
+        next["file"] = item["path"].clone();
+        next["note"] = item["note"].clone();
+        next["entry"] = item.clone();
+        let entry = next["entry"].as_object_mut()?;
+        entry.retain(|name, value| name != "note" && !value.is_null());
+        return Some(next);
+    }
+    // Several places, or one with a title, only come up as a list.
+    let [place] = checked else { return None };
+    if place["status"] == "unverified" || input["title"].as_str().is_some_and(|t| !t.is_empty()) {
+        return None;
+    }
+    next["file"] = place["path"].clone();
+    let entry = &context["entry"];
+    let ranges = |side: &str| entry[side].as_array().into_iter().flatten();
+    let own = if place["side"] == "base" {
+        "base_lines"
+    } else {
+        "lines"
+    };
+    let [first, last] = [0, 1].map(|i| place["lines"][i].as_u64());
+    let inside = |r: &Value| r[0].as_u64() <= first && last <= r[1].as_u64();
+    let whole = ranges("lines").chain(ranges("base_lines")).next().is_none();
+    // The window keeps the entry open then, with its note.
+    if entry["path"] != place["path"] || !(whole || ranges(own).any(inside)) {
+        next["note"] = Value::Null;
+        next["entry"] = Value::Null;
+    }
+    Some(next)
+}
+
+fn put(context: &mut Value, fields: &Value) {
+    for (key, value) in fields.as_object().into_iter().flatten() {
+        context[key] = value.clone();
+    }
+}
+
 fn reference(value: &Value) -> Value {
     if value == "working-tree" {
         json!("WORKTREE")
@@ -217,7 +258,8 @@ impl Api {
     ) {
         let Some(item) = item else { return };
         let input = json!({"repo":repo,"title":title,
-            "item":{"id":item.id,"path":item.target["path"]}});
+            "item":{"id":item.id,"path":item.target["path"],"note":item.note,
+                "lines":item.target["lines"],"base_lines":item.target["base_lines"]}});
         match self.viewer_action(Action::Show, session, input).await {
             Ok(shown) => {
                 for key in ["view", "opening", "offered"] {
@@ -333,6 +375,7 @@ impl Api {
             .map_err(|_| Error::Panic)??;
         }
         let mut command = None;
+        let mut arriving = None;
         let agent = v["agent"].as_str().unwrap_or(&session).to_owned();
         if agent.trim().is_empty() {
             return Err(invalid("Give an agent name or omit it to use the session"));
@@ -359,6 +402,10 @@ impl Api {
                 result["offered"] = json!(true);
             }
             let checked = self.check_places(repo.clone(), rev, list).await?;
+            if result["offered"] != true {
+                arriving = arrives(&result, &v, &checked);
+                put(&mut result, arriving.as_ref().unwrap_or(&Value::Null));
+            }
             result["locations"] = json!(checked);
             // viewer_start opens the first command's source. Start on the
             // checked comparison so cancelling just the jump leaves the
@@ -416,7 +463,8 @@ impl Api {
             result["set"] = json!(key);
             windows.notes_changed();
         }
-        result["files"] = windows.publish(window, opening, command, shot, files)?;
+        result["files"] =
+            windows.publish(window, opening, command.zip(Some(arriving)), shot, files)?;
         Ok(result)
     }
 }

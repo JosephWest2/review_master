@@ -28,8 +28,10 @@ import {
   basename,
   type Choice,
   type Comparison,
+  called,
   checked,
   checkItem,
+  covers,
   type Entry,
   type Inbox,
   type Interval,
@@ -1044,7 +1046,7 @@ export function App() {
       request<Who>("viewer_offered", { view }).then(
         ({ repo, agent, title: list }) => {
           const what = [title ?? basename(repo), list].filter(Boolean);
-          say(`${agent} wants to show ${what.join(" · ")}`);
+          say(`${called(agent)} wants to show ${what.join(" · ")}`);
         },
         () => {},
       );
@@ -1577,6 +1579,7 @@ export function App() {
     const offset = path ? stays(path, side, first, last) : undefined;
     return {
       range: { index, side, first, last },
+      pointed: undefined,
       changes: false,
       split: split(),
       baseVisit: undefined,
@@ -1587,6 +1590,30 @@ export function App() {
         active: { side, line: first, column: 1, offset },
       },
     };
+  }
+  // An agent points at lines of the entry that is open. It stays open with its note.
+  function pointAt({ path, checked, ...target }: Target) {
+    const here = place();
+    const item = current();
+    const side = checked?.side ?? "head";
+    const lines = (side === "base" ? target.base_lines : target.lines)?.[0];
+    if (!here || !item || !lines || item.target.path !== path) return false;
+    if (!onScreen(item, side) || !covers(item.target, side, lines))
+      return false;
+    const [first, last] = lines;
+    const pointed = { side, first, last };
+    const note = expanded();
+    batch(() => {
+      move({
+        ...here,
+        ...atRange({ index: 0, ...pointed }, path),
+        range: rangeWith(item, side, first),
+        pointed,
+      });
+      setRendered(false);
+      setExpanded(note);
+    });
+    return true;
   }
   function goRange(item: Item, range: ItemRange) {
     if (range.gone) return go(item);
@@ -1636,7 +1663,8 @@ export function App() {
     const file = files.find((f) => f.previous === old);
     if (!file) return;
     const { path } = file;
-    return { path, open: () => move({ ...here, target: { path } }) };
+    const next = { ...here, target: { path }, pointed: undefined };
+    return { path, open: () => move(next) };
   }
   // Without a value, these turn it on or off.
   function showSplit(on?: boolean) {
@@ -2713,8 +2741,7 @@ export function App() {
     snapshot,
     scope,
     path,
-    checkedId,
-    () => current()?.note,
+    current,
     viewer,
     source,
     explorer,
@@ -2735,9 +2762,13 @@ export function App() {
         return selectedId() === item;
       }
       if (target) {
+        if (!loading && same(shot, snapshot()) && pointAt(target)) return true;
         setChanges(false);
         await load({ ...shot, target }, { show: seq });
-      } else if (running || !same(shot, snapshot())) {
+        // A reader can cancel the jump without leaving the snapshot or even the file.
+        return checkedId() === target.checked?.id;
+      }
+      if (running || !same(shot, snapshot())) {
         keepComparison(compared() ? snapshot() : undefined);
         await changeSnapshot(shot, { show: seq });
       }
