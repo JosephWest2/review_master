@@ -23,7 +23,8 @@ status on the hosting service: it ties a local tool to a service and to credenti
 
 **Decision.** The submitting agent sets the options: each has an id, a label and an optional line
 saying what the agent will do with it. A response is one option or none, plus a note. Without one it is
-stored so, and approves nothing. Nothing is fixed as accept or reject, and there is no verdict on each item: a check-off is a reading aid.
+stored so, and approves nothing. Nothing is fixed as accept or reject, and there is no verdict on each
+item: a check-off is a reading aid.
 
 **Status.** Accepted as built.
 
