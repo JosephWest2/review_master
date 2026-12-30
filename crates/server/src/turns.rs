@@ -2,41 +2,57 @@
 //! that have no answer once more, in one request, when it goes away. So requests can
 //! overtake each other, and an older one can come after the choice that replaced it.
 use std::{
-    collections::VecDeque,
+    collections::{BTreeMap, VecDeque},
     sync::{Arc, Mutex},
 };
 
 /// The choice of one page.
-#[derive(serde::Deserialize)]
+#[derive(Clone, serde::Deserialize)]
 pub(crate) struct Turn {
     page: String,
     n: u64,
 }
 
-/// The last choice taken up of each page that chose something on one list.
+/// Each page that chose something on one list, with its last choice and why some failed.
 #[derive(Default)]
-pub(crate) struct Taken(VecDeque<(String, u64)>);
+pub(crate) struct Taken(VecDeque<(String, u64, BTreeMap<u64, String>)>);
 
 // A late request is seconds late, so the last few are enough.
 const KEPT: usize = 64;
 
 impl Taken {
-    /// Whether to act on it. A number says nothing about another page's choices, nor
-    /// about those without one.
-    pub fn take(&mut self, turn: Option<Turn>) -> bool {
+    /// What became of a choice that has come before, or that a later one of its page
+    /// replaced. Without it, the choice counts, as do those without a number.
+    pub fn outcome(&self, turn: Option<&Turn>) -> Option<Result<(), String>> {
+        let Turn { page, n } = turn?;
+        let (_, last, failed) = self.0.iter().find(|(known, ..)| known == page)?;
+        match failed.get(n) {
+            // One that failed still replaces those before it: the person had changed their
+            // mind, and hears of the error. Only the newest is tried again.
+            Some(why) if n < last => Some(Err(why.clone())),
+            None if n <= last => Some(Ok(())),
+            _ => None,
+        }
+    }
+    /// Once the choice is stored, or was refused.
+    pub fn note(&mut self, turn: Option<Turn>, error: Option<String>) {
         let Some(Turn { page, n }) = turn else {
-            return true;
+            return;
         };
-        if let Some((_, last)) = self.0.iter_mut().find(|(known, _)| *known == page) {
-            let newer = n > *last;
-            *last = n.max(*last);
-            return newer;
-        }
-        self.0.push_back((page, n));
-        if self.0.len() > KEPT {
-            self.0.pop_front();
-        }
-        true
+        let at = self.0.iter().position(|(known, ..)| *known == page);
+        let at = at.unwrap_or_else(|| {
+            if self.0.len() == KEPT {
+                self.0.pop_front();
+            }
+            self.0.push_back((page, n, BTreeMap::new()));
+            self.0.len() - 1
+        });
+        let (_, last, failed) = &mut self.0[at];
+        *last = n.max(*last);
+        match error {
+            Some(why) => failed.insert(n, why),
+            None => failed.remove(&n),
+        };
     }
 }
 
@@ -68,17 +84,31 @@ impl Turns {
 }
 
 #[test]
-fn only_an_older_choice_of_the_same_page_is_left_out() {
+fn a_choice_counts_unless_it_is_stored_or_a_later_one_of_its_page_came() {
     let mut taken = Taken::default();
-    let mut take = |page: &str, n| {
+    let turn = |page: &str, n| {
         let page = page.to_owned();
-        taken.take(Some(Turn { page, n }))
+        Some(Turn { page, n })
     };
-    assert!(take("a", 2));
-    assert!(!take("a", 1) && !take("a", 2));
+    let failed = || Some("no Git".to_owned());
+    taken.note(turn("a", 2), None);
+    assert_eq!(taken.outcome(turn("a", 1).as_ref()), Some(Ok(())));
+    assert_eq!(taken.outcome(turn("a", 2).as_ref()), Some(Ok(())));
+    assert_eq!(taken.outcome(turn("a", 3).as_ref()), None);
     // Another window counts for itself.
-    assert!(take("b", 1) && take("a", 3));
-    assert!(taken.take(None));
+    assert_eq!(taken.outcome(turn("b", 1).as_ref()), None);
+    assert_eq!(taken.outcome(None), None);
+    // One that failed is tried again, but not after a later one.
+    taken.note(turn("a", 4), failed());
+    assert_eq!(taken.outcome(turn("a", 3).as_ref()), Some(Ok(())));
+    assert_eq!(taken.outcome(turn("a", 4).as_ref()), None);
+    taken.note(turn("a", 5), failed());
+    assert_eq!(
+        taken.outcome(turn("a", 4).as_ref()),
+        Some(Err(failed().unwrap()))
+    );
+    taken.note(turn("a", 5), None);
+    assert_eq!(taken.outcome(turn("a", 5).as_ref()), Some(Ok(())));
 }
 
 /// Asking Git first would let a quick choice overtake a slow one.

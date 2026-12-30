@@ -282,6 +282,23 @@ fn a_late_choice_does_not_undo_the_one_after_it() {
         home.owner("check_range", of("a", 3, false));
         assert_eq!(list.state().1, ticked);
     }
+    // One that failed is not answered as saved when it comes again. It is stored then.
+    let list = List {
+        home: &home,
+        at: json!({"repo":repo}),
+    };
+    list.tick("head", 0, false);
+    let mut request = list.request("head", 0, true);
+    request["turn"] = json!({"page":"c","n":1});
+    let away = repo.with_extension("away");
+    std::fs::rename(&repo, &away).unwrap();
+    let again = json!({"choices":[{"action":"check_range","input":request}]});
+    for _ in 0..2 {
+        assert!(home.owner("choices", again.clone())[0]["error"].is_string());
+    }
+    std::fs::rename(&away, &repo).unwrap();
+    assert!(home.owner("choices", again)[0]["answer"].is_object());
+    assert_eq!(list.state().1, json!([{"side":"head","index":0}]));
     let mark = |n: u32, read: bool| {
         home.owner(
             "read_files",

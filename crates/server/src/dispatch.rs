@@ -2,6 +2,7 @@
 use crate::{
     Api,
     operations::{self, Action, Operation},
+    turns::Turn,
 };
 use rvw_core::{self as core, Error, Id, Result, Target};
 
@@ -929,19 +930,26 @@ impl Api {
     /// longer for it than for the one after it.
     pub(crate) async fn take_choice(&self, action: &str, mut v: Value) -> Result<Value> {
         let turn = v.as_object_mut().and_then(|fields| fields.remove("turn"));
-        let turn = decode(turn.unwrap_or_default())?;
+        let turn: Option<Turn> = decode(turn.unwrap_or_default())?;
         let mut line = self.turns.line(line_of(action, &v)).await;
-        let newest = line.take(turn);
-        if action == "read_files" {
-            if !newest {
+        let marks = action == "read_files";
+        match line.outcome(turn.as_ref()) {
+            Some(Err(why)) => return Err(invalid(why)),
+            Some(Ok(())) if marks => {
                 v["mark"].take();
+                return self.read_files(v).await;
             }
-            return self.read_files(v).await;
+            Some(Ok(())) => return Ok(json!({"received":true})),
+            None => {}
         }
-        if newest {
-            self.tick(action, v).await?;
-        }
-        Ok(json!({"received":true}))
+        let done = if marks {
+            self.read_files(v).await
+        } else {
+            let ticked = self.tick(action, v).await;
+            ticked.map(|()| json!({"received":true}))
+        };
+        line.note(turn, done.as_ref().err().map(ToString::to_string));
+        done
     }
 
     async fn tick(&self, action: &str, mut v: Value) -> Result<()> {

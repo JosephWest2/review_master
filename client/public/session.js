@@ -26,6 +26,13 @@ export async function pair() {
   location.replace(path + (search ?? ""));
 }
 
+// How much the browser lets outlive a page, all such requests together.
+const most = 65_536;
+let underWay = 0;
+export const bytes = (text) => new TextEncoder().encode(text).length;
+/** What still fits. It leaves some for `viewer_close`. */
+export const room = () => most - 512 - underWay;
+
 export async function owner(action, input, signal) {
   const session = localStorage.getItem(storageKey);
   if (!session) throw Error(unpaired);
@@ -34,20 +41,24 @@ export async function owner(action, input, signal) {
     ? `inbox/${encodeURIComponent(input.after)}`
     : encodeURIComponent(action);
   const body = inbox ? undefined : JSON.stringify(input);
-  // These are for the daemon also when the page goes away. The browser takes 64 KiB of
-  // such requests together.
+  // These are for the daemon also when the page goes away.
   const outlives =
     /^(viewer_close|check_item|check_range|choices)$/.test(action) ||
     input?.mark;
+  const size = outlives ? bytes(body) : 0;
+  const keepalive = !!outlives && underWay + size <= most;
+  if (keepalive) underWay += size;
   const response = await fetch(`/owner/${path}`, {
     signal,
-    keepalive: !!outlives && body.length < 20_000,
+    keepalive,
     method: inbox ? "GET" : "POST",
     mode: "same-origin",
     credentials: "omit",
     redirect: "error",
     headers: { "X-Rvw-Browser": session, "Content-Type": "application/json" },
     body,
+  }).finally(() => {
+    if (keepalive) underWay -= size;
   });
   if (response.status === 401 && localStorage.getItem(storageKey) === session)
     localStorage.removeItem(storageKey);

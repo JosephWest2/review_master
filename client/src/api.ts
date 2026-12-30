@@ -1,5 +1,5 @@
 // Keep browser pairing and request policy in the same module used by handoff.js.
-import { owner, unpaired } from "../public/session.js";
+import { bytes, owner, room, unpaired } from "../public/session.js";
 import type { Thread } from "./comments/model";
 import type { MarkdownEvent } from "./Markdown";
 
@@ -50,39 +50,85 @@ export async function response(
   return response;
 }
 type Outcome = { answer: unknown } | { error: string };
+interface Unanswered {
+  action: string;
+  input: Record<string, unknown>;
+  // Its part of the answer to all of them.
+  left?: Promise<unknown>;
+}
+const plain = ({ action, input }: Unanswered) => ({ action, input });
+/** What a choice is about, whatever was chosen. */
+function subject({ input }: Unanswered) {
+  const { repo, review_id, revision, base_revision, exploration_id } = input;
+  const mark = input.mark as { path: string } | undefined;
+  return JSON.stringify(
+    mark
+      ? [review_id, revision, base_revision, exploration_id, mark.path]
+      : [repo, review_id, revision, input.item],
+  );
+}
+/**
+ * The choices to send with a page that goes away, each with the one that speaks for it:
+ * itself, or a later one that replaces it. If the browser does not take them all, those
+ * with little to send go first, as most are saved that way. For one entry the newest go
+ * first, and nothing older than one that has to stay behind.
+ */
+function fitting(all: Unanswered[], left: number) {
+  const subjects = new Map<string, Unanswered[]>();
+  for (const choice of [...all].reverse()) {
+    const about = subject(choice);
+    subjects.set(about, [...(subjects.get(about) ?? []), choice]);
+  }
+  const size = (choice: Unanswered) => bytes(JSON.stringify(plain(choice))) + 1;
+  const speaks = new Map<Unanswered, Unanswered>();
+  for (const choices of [...subjects.values()].sort(
+    ([a], [b]) => size(a) - size(b),
+  )) {
+    let whole: Unanswered | undefined;
+    for (const choice of choices) {
+      if (!whole) {
+        const needs = size(choice);
+        if (needs > left) break;
+        left -= needs;
+        if (!choice.input.range) whole = choice;
+      }
+      speaks.set(choice, whole ?? choice);
+    }
+  }
+  return speaks;
+}
 // What a person ticks off goes out one after another, with a number of this page. When
-// the page goes away, all that has no answer goes out together, in order. The daemon
-// leaves out what then comes late.
+// the page goes away, all that has no answer goes out together, in order. It is one
+// request, as the browser has six connections, and the daemon leaves out what comes late.
 export function inTurn() {
   const page = crypto.randomUUID();
   let n = 0;
   let last: Promise<unknown> = Promise.resolve();
-  interface Choice {
-    action: string;
-    input: object;
-    // Its part of the answer to all of them.
-    left?: Promise<unknown>;
-  }
-  const open = new Set<Choice>();
+  const open = new Set<Unanswered>();
   window.addEventListener("pagehide", () => {
     const all = [...open];
     if (all.every(({ left }) => left)) return;
-    const choices = all.map(({ action, input }) => ({ action, input }));
-    const answers = request<Outcome[]>("choices", { choices });
-    all.forEach((choice, i) => {
-      choice.left = answers.then((all) => {
-        const one = all[i];
+    const speaks = fitting(all, room() - '{"choices":[]}'.length);
+    const sent = all.filter((choice) => speaks.get(choice) === choice);
+    const answers = request<Outcome[]>("choices", {
+      choices: sent.map(plain),
+    });
+    for (const choice of all) {
+      const by = speaks.get(choice);
+      choice.left = answers.then((outcomes) => {
+        if (!by) throw Error("The page closed before this was saved.");
+        const one = outcomes[sent.indexOf(by)];
         if ("error" in one) throw Error(one.error);
         return one.answer;
       });
       // Nobody asks for it if the choice gets an answer of its own.
       choice.left.catch(() => {});
-    });
+    }
   });
   return {
     send<T>(action: string, input: object) {
       const turn = { page, n: ++n };
-      const choice: Choice = { action, input: { ...input, turn } };
+      const choice: Unanswered = { action, input: { ...input, turn } };
       open.add(choice);
       const go = () =>
         choice.left ??

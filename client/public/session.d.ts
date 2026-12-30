@@ -6,3 +6,5 @@ export function owner(
   input: object,
   signal?: AbortSignal,
 ): Promise<Response>;
+export function bytes(text: string): number;
+export function room(): number;

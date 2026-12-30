@@ -2553,9 +2553,10 @@ export async function pagesBroughtBack(open, root, env, rvw, { agent }) {
 }
 
 // A page that closes sends all that it has no answer to, and the last choice counts. The
-// daemon does nothing meanwhile, as on a busy machine.
+// daemon does nothing meanwhile, as on a busy machine. The window has a process of its
+// own, which ends with it. One that lives on would send all requests to the end.
 async function lastChoice(page, env, rvw, repo, path) {
-  const items = [1, 2, 3, 4, 5, 6].map((n) => ({ id: `n${n}`, path, lines: [[n, n]] }));
+  const items = Array.from({ length: 100 }, (_, i) => ({ id: `n${i + 1}`, path, lines: [[1, 1]] }));
   const list = (command, value) => {
     const args = ["reading-list", command, "--session", "author", "--input", "-", "--json"];
     return JSON.parse(execFileSync(rvw, args, { env, cwd: repo, input: JSON.stringify(value) }));
@@ -2563,27 +2564,34 @@ async function lastChoice(page, env, rvw, repo, path) {
   list("set", { repo, title: "Last", items, quiet: true, replace: true });
   const daemon = execFileSync("pgrep", ["-f", `^${rvw} serve`], { encoding: "utf8" });
   const pause = (signal) => process.kill(Number(daemon.trim().split("\n")[0]), signal);
-  const opened = page.waitForEvent("popup");
-  await page.evaluate(() => void window.open(location.href));
-  const other = await opened;
-  const box = (n) => other.locator(`[data-item="n${n}"]`).getByRole("checkbox");
-  await box(6).waitFor();
+  const own = await page
+    .context()
+    .browser()
+    .newContext({ storageState: await page.context().storageState() });
+  const other = await own.newPage();
+  await other.goto(page.url());
+  await other.locator('[data-item="n100"]').waitFor();
   await other.locator(".code .source").first().waitFor();
   pause("SIGSTOP");
   try {
-    for (const { id } of items) {
-      const own = other.locator(`[data-item="${id}"]`).getByRole("checkbox");
-      await own.click();
-      await other.locator(`.read[data-item="${id}"]`).waitFor();
-      if (id !== "n6") await own.click();
-    }
+    // Each is ticked, and the first half unticked.
+    await other.evaluate(() => {
+      const press = (n) => document.querySelector(`[data-item="n${n}"] input`).click();
+      for (let n = 1; n <= 100; n++) press(n);
+      for (let n = 1; n <= 50; n++) press(n);
+    });
     await other.close();
   } finally {
     pause("SIGCONT");
   }
   await page.reload();
-  await page.locator('.item.read[data-item="n6"]').waitFor();
-  assert.equal(await page.locator(".item.read").count(), 1);
+  await page.locator('.item.read[data-item="n100"]').waitFor();
+  const read = page.locator(".item.read").evaluateAll((all) => all.map((i) => i.dataset.item));
+  assert.deepEqual(
+    await read,
+    items.slice(50).map(({ id }) => id),
+  );
+  await own.close();
   list("set", { repo, title: "Last", items: [], quiet: true });
 }
 
