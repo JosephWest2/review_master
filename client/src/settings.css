@@ -53,6 +53,7 @@
 .settingsGroups label:has(:checked) {
   --rest: var(--highlight);
   --over: color-mix(in srgb, var(--ink) 12%, var(--highlight));
+  --down: color-mix(in srgb, var(--ink) 24%, var(--highlight));
   color: var(--strong);
 }
 .settingsGroups label:has(:focus-visible) {
