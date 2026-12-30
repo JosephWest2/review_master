@@ -31,7 +31,7 @@
   height: var(--row-height);
 }
 .usageResults button.chosen {
-  box-shadow: inset 2px 0 var(--blue);
+  box-shadow: inset 2px 0 var(--mark);
 }
 .usagePanel .usageResults button small {
   font-family: var(--mono);

@@ -121,6 +121,13 @@ select {
   [type="color"],
   .pressable
 ):hover:not(:disabled) {
+  background-color: var(--over);
+  &:active {
+    background-color: var(--down);
+  }
+}
+/* Not a box, which has its fill from these. */
+:is(button, select, summary, .pressable):hover:not(:disabled) {
   --ink: var(--deep-ink);
   --muted: var(--deep-muted);
   --blue: var(--deep-blue);
@@ -128,10 +135,6 @@ select {
   --red: var(--deep-red);
   --amber: var(--deep-amber);
   --subtle: var(--deep-ink);
-  background-color: var(--over);
-  &:active {
-    background-color: var(--down);
-  }
 }
 :where(button, select, summary, .pressable):where(:hover:not(:disabled)) {
   color: var(--strong);
@@ -154,24 +157,31 @@ select {
   --hover-here: var(--hover);
   --press-here: var(--highlight);
 
-  /* The text of a control under the pointer or pressed. Its ground is darker there,
-     and in the light schemes these colours are not much darker than that. */
+  /* A bar beside or below what is current. It stays as it is under the pointer. */
+  --mark: var(--blue);
+
+  /* The text of a control under the pointer or pressed, and the second line of a
+     current or chosen row. Its ground is closer to these colours there. */
   --deep-ink: color-mix(in srgb, var(--strong) var(--deepen, 0%), var(--ink));
   --deep-muted: color-mix(
     in srgb,
-    var(--strong) var(--deepen, 0%),
+    var(--strong) var(--deepen, 65%),
     var(--muted)
   );
-  --deep-blue: color-mix(in srgb, var(--strong) var(--deepen, 0%), var(--blue));
+  --deep-blue: color-mix(
+    in srgb,
+    var(--strong) var(--deepen, 65%),
+    var(--blue)
+  );
   --deep-green: color-mix(
     in srgb,
-    var(--strong) var(--deepen, 0%),
+    var(--strong) var(--deepen, 65%),
     var(--green)
   );
-  --deep-red: color-mix(in srgb, var(--strong) var(--deepen, 0%), var(--red));
+  --deep-red: color-mix(in srgb, var(--strong) var(--deepen, 65%), var(--red));
   --deep-amber: color-mix(
     in srgb,
-    var(--strong) var(--deepen, 0%),
+    var(--strong) var(--deepen, 65%),
     var(--amber)
   );
 }
@@ -212,6 +222,8 @@ select {
 }
 :is(.current, .chosen) {
   color: var(--strong);
+  --muted: var(--deep-muted);
+  --red: var(--deep-red);
 }
 /* Colours ease, and nothing here lays the page out. */
 :where(button, select, input, textarea, summary, a, .md-link, .pressable) {
@@ -237,8 +249,9 @@ button {
 }
 /* A row with several controls lights up as a whole. Its first button is what the
    row is for. The others show on top of that, and leave the row as it is while
-   they are pressed. */
+   they are pressed. Only these and the label of a box take a click. */
 :where(.item, .rangeRow, .entry, .repository) {
+  cursor: auto;
   & :is(button, summary) {
     --over: color-mix(in srgb, var(--ink) 12%, transparent);
     --down: color-mix(in srgb, var(--ink) 24%, transparent);
@@ -261,7 +274,7 @@ button {
   transition: none;
 }
 [aria-pressed="true"],
-.btn[aria-expanded="true"] {
+:is(.btn, .filter)[aria-expanded="true"] {
   color: var(--strong);
 }
 :is(button, select, input):disabled {
@@ -468,7 +481,7 @@ kbd {
   background-color: var(--highlight);
 }
 .current {
-  box-shadow: inset 2px 0 var(--blue);
+  box-shadow: inset 2px 0 var(--mark);
   color: var(--strong);
 }
 .tree > div {
@@ -1126,7 +1139,7 @@ main {
   flex: none;
 }
 .segment button[aria-pressed="true"] {
-  box-shadow: inset 0 -2px var(--blue);
+  box-shadow: inset 0 -2px var(--mark);
 }
 .segment button {
   padding: 0.22rem 0.7rem;
@@ -2199,7 +2212,7 @@ textarea {
   min-width: 0;
 }
 .option[aria-pressed="true"] {
-  box-shadow: inset 2px 0 var(--blue);
+  box-shadow: inset 2px 0 var(--mark);
 }
 .option .markdown {
   font-size: 0.92rem;
@@ -2284,7 +2297,6 @@ textarea {
   flex-basis: 100%;
   min-width: 0;
   padding: 0 0.7rem 0.45rem;
-  cursor: auto;
 }
 .entry summary {
   color: var(--blue);

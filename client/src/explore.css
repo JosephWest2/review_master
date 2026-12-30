@@ -154,7 +154,7 @@ button.selector[aria-busy="true"] {
 }
 /* The row for Enter, beside one under the pointer. */
 .choices .chosen {
-  box-shadow: inset 2px 0 var(--blue);
+  box-shadow: inset 2px 0 var(--mark);
 }
 .choices :where(button) span {
   color: var(--blue);
