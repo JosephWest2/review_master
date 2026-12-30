@@ -1,7 +1,7 @@
 .marker.annotation {
   --note: var(--annotation);
 }
-.sign-of.annotation {
+.sign-of[data-kind="annotation"] {
   --note: var(--annotation);
   width: var(--sign-height);
   border-radius: 50%;

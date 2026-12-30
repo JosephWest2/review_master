@@ -153,10 +153,10 @@ export function markerLayer(
       mark.ariaLabel = group.map((m) => m.title).join("\n");
       if (top !== undefined) mark.style.top = `${top}px`;
       else {
-        const sign = mark.firstElementChild ?? element("i", "");
-        sign.className = `sign-of ${first.kind}`;
+        const sign =
+          mark.querySelector("i") ?? mark.appendChild(element("i", "sign-of"));
+        sign.dataset.kind = first.kind;
         sign.textContent = group.length > 1 ? String(group.length) : "";
-        if (!sign.parentNode) mark.append(sign);
       }
       return mark;
     });

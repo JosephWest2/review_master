@@ -37,17 +37,17 @@
   }
 }
 /* Most of them only say that they are there. */
-.sign-of.comment {
+.sign-of[data-kind="comment"] {
   --fill: color-mix(in srgb, var(--note) 75%, var(--code-paper));
 }
-.sign-of:is(.draft, .held, .push) {
+.sign-of:is([data-kind="draft"], [data-kind="held"], [data-kind="push"]) {
   color: var(--note);
   background: var(--panel);
 }
-.sign-of.draft {
+.sign-of[data-kind="draft"] {
   border-style: dashed;
 }
-.sign-of.held::before {
+.sign-of[data-kind="held"]::before {
   clip-path: polygon(
     8% 5%,
     38% 5%,
@@ -59,7 +59,7 @@
     8% 95%
   );
 }
-.sign-of:is(.push, .heard)::before {
+.sign-of:is([data-kind="push"], [data-kind="heard"])::before {
   clip-path: polygon(
     50% 0,
     100% 52%,
@@ -70,7 +70,7 @@
     0 52%
   );
 }
-.sign-of.taken::before {
+.sign-of[data-kind="taken"]::before {
   width: 0.72rem;
   height: 0.18rem;
   clip-path: none;
@@ -78,7 +78,7 @@
     radial-gradient(circle closest-side, currentcolor 92%, #0000) 0 / 33.33%
     100%;
 }
-.sign-of.answered {
+.sign-of[data-kind="answered"] {
   --note: var(--green);
   border-radius: 0.3rem 0.3rem 0 0.3rem;
   &::before {
@@ -102,7 +102,7 @@
     border-top-color: var(--note);
   }
 }
-.sign-of.resolved {
+.sign-of[data-kind="resolved"] {
   --note: var(--muted);
   &::before {
     clip-path: polygon(12% 42%, 0 57%, 38% 94%, 100% 22%, 86% 8%, 36% 65%);
