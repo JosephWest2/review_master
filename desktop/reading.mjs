@@ -630,12 +630,13 @@ export async function readReview(page, root, env, rvw) {
     await noteButton("Collapse").waitFor();
   }
   assert.equal(await page.evaluate(() => window.covered), undefined);
-  // It gives way when the window or the layout leaves no room beside the lines.
+  // It gives way when the window leaves no room beside the lines, and comes back with it.
   await page.keyboard.press("j");
   await noteButton("Collapse").waitFor();
-  await page.setViewportSize({ width: 1000, height: 700 });
   await button("Split").click();
+  await page.setViewportSize({ width: 1000, height: 700 });
   await noteButton("Expand").waitFor();
+  await page.setViewportSize({ width: 1280, height: 720 });
   await button("Unified").click();
   await noteButton("Collapse").waitFor();
   await page.setViewportSize({ width: 700, height: 800 });
