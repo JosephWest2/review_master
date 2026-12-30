@@ -1687,6 +1687,19 @@ export async function whoHasIt(page, { agent, path }) {
   await page.locator(".reply").filter({ hasText: "Please look" }).waitFor();
   await page.keyboard.press("Escape");
 
+  // So does the command that opens the comment on a line.
+  const settled = await comment("head", 9, "Settled");
+  const next = await comment("head", 9, "Not settled");
+  agent("reply", { thread_id: settled, state: "resolved" });
+  agent("reply", { thread_id: next, body: "Your turn" });
+  await code.locator(".marker.answered").nth(1).waitFor();
+  await code.locator(".source").filter({ hasText: "label 5" }).first().hover();
+  await page.keyboard.press("Control+Shift+p");
+  await page.getByLabel("Find a command").fill("Open thread");
+  await page.keyboard.press("Enter");
+  await page.locator(".reply").filter({ hasText: "Your turn" }).waitFor();
+  await page.keyboard.press("Escape");
+
   // Nobody works on it once the review has ended.
   agent("withdraw", { review_id });
   await page.locator(".feedbackButton").click();

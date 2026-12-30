@@ -107,6 +107,7 @@ setting does stands beside it in Settings. What is decided but not built is in [
   them until you publish them or your answer goes out. A held comment can still be changed or discarded.
 - `p` opens the same box with **Push** on. **Send now** (`Ctrl-Enter`) then sends that code and your
   question at once to an agent that listens. The box says whether one does. If not, the next one gets it.
+  The comment then names the agent that received it, and the one that has taken it to answer.
 - `Esc` keeps what you wrote as a draft, and the mark beside the line opens it again. An answer does not
   send drafts. **Closing a browser tab loses its drafts**; the app keeps them.
 - `t` opens **Feedback**: drafts and discussions, those that need you first. **Outdated** means that the
