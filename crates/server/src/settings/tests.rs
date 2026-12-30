@@ -487,6 +487,31 @@ fn each_color_of_the_client_has_one_setting() {
 }
 
 #[tokio::test]
+async fn a_dragged_size_can_have_decimals_and_a_saved_whole_number_stays() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = "viewer.list_height";
+    let input = json!({"keys": [key]});
+    let load = || manager_with_vault(dir.path(), Arc::new(MemoryVault::default()));
+    for value in [json!(37), json!(37.42)] {
+        let change = json!({"changes": [{"key": key, "value": value}]});
+        let set = load().await;
+        set.execute(Action::Change, "browser:1".into(), None, change)
+            .await
+            .unwrap();
+        drop(set);
+        let found = load()
+            .await
+            .execute(Action::Find, "browser:1".into(), None, input.clone())
+            .await
+            .unwrap();
+        assert_eq!(found["settings"][0]["value"], value);
+    }
+    for value in [json!(85.01), json!(-0.5), json!("37")] {
+        assert!(REGISTRY[key].check(&value).is_err(), "{value}");
+    }
+}
+
+#[tokio::test]
 async fn reader_appearance_uses_global_defaults_and_undo() {
     let dir = tempfile::tempdir().unwrap();
     let manager = manager_with_vault(dir.path(), Arc::new(MemoryVault::default())).await;
