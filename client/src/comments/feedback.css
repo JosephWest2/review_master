@@ -1,49 +1,152 @@
-.code .marker,
-.threadMarks .marker {
-  --rest: var(--note);
-  position: absolute;
-  padding: 0;
-  z-index: 1;
+/* Where a comment stands, at its line, in its box and in the list. One that nobody has
+   yet is hollow. The shape in it says the rest, so that no colour is needed. */
+.sign-of {
+  position: relative;
+  display: grid;
+  place-items: center;
+  flex: none;
+  box-sizing: border-box;
+  width: var(--sign-width, 1.2rem);
+  height: var(--sign-height, 1.08rem);
   color: var(--paper);
+  background: var(--note);
+  border: 1px solid var(--note);
+  border-radius: 0.3rem 0.3rem 0.3rem 0;
   font:
     700 0.78rem / 1 system-ui,
     sans-serif;
+  &::before {
+    content: "";
+    width: 0.62rem;
+    height: 0.62rem;
+    background: currentcolor;
+    clip-path: polygon(0 0);
+  }
+  &:not(:empty)::before {
+    content: none;
+  }
+  /* The tail, towards who speaks. */
+  &::after {
+    content: "";
+    position: absolute;
+    top: 90%;
+    left: -1px;
+    border: 0.17rem solid transparent;
+    border-left-color: var(--note);
+    border-top-color: var(--note);
+  }
 }
-.code .marker {
-  left: var(--mark-left);
-  top: max(0px, var(--code-line) / 2 - 0.52rem);
-  height: min(0.96rem, var(--code-line));
-  min-width: min(1.06rem, var(--mark-room));
-  border-radius: 0.3rem 0.3rem 0.3rem 0;
+.sign-of:is(.draft, .held, .push) {
+  color: var(--note);
+  background: var(--panel);
 }
-.code .marker::after {
-  content: "";
+.sign-of.draft {
+  border-style: dashed;
+}
+.sign-of.held::before {
+  clip-path: polygon(
+    8% 5%,
+    38% 5%,
+    38% 95%,
+    62% 95%,
+    62% 5%,
+    92% 5%,
+    92% 95%,
+    8% 95%
+  );
+}
+.sign-of:is(.push, .heard)::before {
+  clip-path: polygon(
+    50% 0,
+    100% 52%,
+    66% 52%,
+    66% 100%,
+    34% 100%,
+    34% 52%,
+    0 52%
+  );
+}
+.sign-of.taken::before {
+  width: 0.72rem;
+  height: 0.18rem;
+  clip-path: none;
+  background:
+    radial-gradient(circle closest-side, currentcolor 92%, #0000) 0 / 33.33%
+    100%;
+}
+.sign-of.answered {
+  --note: var(--green);
+  border-radius: 0.3rem 0.3rem 0 0.3rem;
+  &::before {
+    height: 0.52rem;
+    clip-path: polygon(
+      0 0,
+      100% 0,
+      100% 32%,
+      0 32%,
+      0 68%,
+      62% 68%,
+      62% 100%,
+      0 100%
+    );
+  }
+  &::after {
+    left: auto;
+    right: -1px;
+    border-color: transparent;
+    border-right-color: var(--note);
+    border-top-color: var(--note);
+  }
+}
+.sign-of.resolved {
+  --note: var(--muted);
+  &::before {
+    clip-path: polygon(12% 42%, 0 57%, 38% 94%, 100% 22%, 86% 8%, 36% 65%);
+  }
+}
+.code .marker,
+.threadMarks .marker {
   position: absolute;
-  top: 90%;
+  padding: 0;
+  z-index: 1;
+}
+/* The whole margin before the number opens it. The sign is only what shows. */
+.code .marker {
+  --rest: transparent;
+  --sign-width: min(1.2rem, var(--mark-room));
+  --sign-height: min(1.08rem, var(--code-line));
+  inset-block: 0;
   left: 0;
-  border: 0.19rem solid transparent;
-  border-left-color: var(--note);
-  border-top-color: var(--note);
+  width: calc(var(--mark-left) + var(--mark-room));
+  padding: max(0px, (var(--code-line) - var(--sign-height)) / 2) 0 0
+    var(--mark-left);
+  align-items: start;
+  justify-content: start;
+  cursor: pointer;
 }
 .code .number:first-child {
   width: var(--first-gutter);
 }
 .threadMarks .marker {
+  --rest: var(--note);
   /* Leave the amber range at pixels 5–9 clickable. Split the rest with notes. */
   left: 11px;
   width: calc(50% - 6px);
   height: 5px;
   transform: translateY(-50%);
+  &:hover {
+    outline: 2px solid var(--strong);
+  }
 }
-.code .marker:hover,
-.threadMarks .marker:hover {
-  outline: 2px solid var(--strong);
-}
-.code .marker.draft,
-.threadMarks .marker.draft {
+.threadMarks .marker:is(.draft, .held, .push) {
   --rest: var(--panel);
-  border: 1px dashed var(--note);
-  color: var(--note);
+  border: 1px solid var(--note);
+}
+.threadMarks .marker.draft {
+  border-style: dashed;
+}
+.threadMarks .marker.answered {
+  --note: var(--green);
 }
 /* A comment is on one of the lines that the count stands for. */
 .sign .removed[data-comments] {
@@ -61,7 +164,8 @@
 .marker.resolved {
   --note: var(--muted);
 }
-.marker.unread {
+.marker.unread > .sign-of,
+.threadMarks .marker.unread {
   box-shadow: 0 0 0 2px var(--blue);
 }
 .markPreview,
@@ -152,25 +256,6 @@
   height: 2.2rem;
   padding: 0 0.65rem;
 }
-.listening {
-  display: grid;
-  color: var(--muted);
-  font-size: 0.91rem;
-  span {
-    grid-area: 1 / 1;
-    visibility: hidden;
-  }
-  span.shown {
-    visibility: visible;
-  }
-  span::before {
-    content: "○ ";
-  }
-  span:first-child::before {
-    content: "● ";
-    color: var(--green);
-  }
-}
 .blurb textarea {
   resize: vertical;
   /* As high as the text, which then ignores the number of rows. */
@@ -194,8 +279,8 @@
   overflow-wrap: anywhere;
 }
 .threadState strong {
-  color: var(--blue);
-  text-transform: capitalize;
+  color: var(--strong);
+  font-weight: 570;
 }
 .threadState button {
   color: var(--strong);
@@ -286,7 +371,7 @@
   border-radius: 0;
 }
 .feedbackRows button div {
-  grid-column: 1 / -1;
+  grid-column: 2 / -1;
   color: var(--strong);
 }
 .feedbackRows strong {
@@ -294,12 +379,6 @@
   color: var(--muted);
   font-weight: 550;
 }
-.feedbackRows .waitingPush :is(b, strong) {
-  color: var(--amber);
-}
-.feedbackRows .answered strong {
+.feedbackRows strong.answered {
   color: var(--green);
-}
-.feedbackRows .waitingPush strong::before {
-  content: "● ";
 }
