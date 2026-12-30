@@ -74,7 +74,7 @@ export interface Viewer {
   markers(marks: Marker[]): void;
   oldLines(row: number): number[];
   // Shows other listed ranges in the same rows.
-  ranges(marks: Page["marks"], current?: Place["range"]): void;
+  ranges(marks: Page["marks"], current?: Place["pointed"]): void;
   matches(hits: Hit[], selected?: Hit): void;
   commands(): Command[];
   target(hover?: boolean, button?: boolean): CodeTarget | undefined;

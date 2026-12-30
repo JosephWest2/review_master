@@ -11,7 +11,9 @@ import {
 import {
   by,
   type Comparison,
+  called,
   type Interval,
+  type Item,
   request,
   type Side,
   type Target,
@@ -92,8 +94,9 @@ export function agents(
   snapshot: () => Comparison,
   scope: () => string,
   path: () => string | undefined,
-  checkedId: () => string | undefined,
-  itemNote: () => string | undefined,
+  // The entry of the reading list that is open, and the sides that show the version
+  // its lines are from.
+  item: () => (Item & { sides: Side[] }) | undefined,
   viewer: () => Viewer | undefined,
   source: () => Page | undefined,
   explorer: () => ExplorerActions | undefined,
@@ -162,10 +165,18 @@ export function agents(
     lastContext = undefined;
   }
   function context() {
+    const open = item();
     return {
       snapshot: snapshot(),
       file: path() ?? null,
-      note: itemNote() ?? null,
+      note: open?.note ?? null,
+      entry: open && {
+        id: open.id,
+        path: open.target.path,
+        lines: open.target.lines,
+        base_lines: open.target.base_lines,
+        sides: open.sides,
+      },
       files: explorer()?.filters() ?? {},
       visible: null,
       target: null,
@@ -372,8 +383,6 @@ export function agents(
       const came = await change(action, target);
       if (!came || action.visit !== visit || !same(action.snapshot, snapshot()))
         return false;
-      // A reader can cancel the jump without leaving the snapshot or even the file.
-      if (target && checkedId() !== target.checked?.id) return false;
     }
     batch(() => {
       if (action.filter) explorer()?.patch(action.files);
@@ -385,11 +394,21 @@ export function agents(
             snapshot: snapshot(),
             title: action.title || "Locations",
             titleEvents: action.title_events,
-            by: by(action),
+            // The name of a session that was made up says nothing.
+            by:
+              called(action.session) === action.session
+                ? by(action)
+                : called(action.agent),
             locations: list,
           });
       }
-      setNotice(single || !(list.length || action.item) ? action : undefined);
+      // The lines of an open entry need no word. Any other place says who opened it.
+      const quiet = single && !!item() && !list[0].reason?.trim();
+      setNotice(
+        !quiet && (single || !(list.length || action.item))
+          ? action
+          : undefined,
+      );
     });
     return true;
   }
@@ -414,7 +433,7 @@ export function agents(
       schedule();
     }
     const run = () => void go().catch(fail);
-    offer(session, `${agent} wants to show ${what}`, run, ends);
+    offer(session, `${called(agent)} wants to show ${what}`, run, ends);
   }
   function missedShow(action: ShowAction, at: string[], waits: boolean) {
     const { seq, session, repo, agent, title } = action;
@@ -614,8 +633,12 @@ export function agents(
       {(action) => (
         <div class="agentBanner bar">
           <span>
-            {by(action())}
-            {action().locations.length ? "" : " · View updated"}
+            {called(action().agent)}
+            {!action().locations.length
+              ? " · View updated"
+              : action().locations[0].reason?.trim()
+                ? ""
+                : " opened this"}
           </span>
           <Markdown
             text={action().locations[0]?.reason ?? ""}

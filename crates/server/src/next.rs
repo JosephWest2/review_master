@@ -35,6 +35,14 @@ fn own_show(caller: &Caller, result: &mut Value) {
 impl Api {
     pub(crate) async fn next(&self, action: Action, caller: &Caller, result: &mut Value) {
         own_show(caller, result);
+        if matches!(action, Action::SetList | Action::Add) {
+            let next = self.settings();
+            let next = next.text("guidance.next.list");
+            if result["view"].is_string() && result["offered"] != true && !next.trim().is_empty() {
+                result["next"] = json!(next.trim());
+            }
+            return;
+        }
         let id = match action {
             Action::Submit | Action::Amend | Action::Revise => &result["review_id"],
             Action::Status => &result["review"]["id"],

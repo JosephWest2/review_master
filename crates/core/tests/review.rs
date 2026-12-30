@@ -575,7 +575,7 @@ async fn two_revisions_step_by_step() {
     assert!(!old.checks["it_2"].carried);
     assert_eq!(old.threads[0].anchor.summary, "session.rs 61-64");
     assert!(!old.threads[0].outdated);
-    assert_eq!(old.response.unwrap().option.id, "approve");
+    assert_eq!(old.response.unwrap().option.unwrap().id, "approve");
 }
 
 #[tokio::test]
@@ -587,7 +587,7 @@ async fn flags_follow_delivered_reviews_and_stay_private() {
     assert!(db.inbox().await.unwrap().0[0].flagged);
     db.set_flag(id, false).await.unwrap();
     let answer = || ReaderAnswer {
-        option: "approve".into(),
+        option: Some("approve".into()),
         displayed: None,
         note: None,
         flag: Some(true),
@@ -884,7 +884,14 @@ async fn undo_replacement_and_drafts() {
         ["thread.created", "comment.added", "response.set"]
     );
     assert_eq!(
-        page.reviews[&id].response.as_ref().unwrap().option.id,
+        page.reviews[&id]
+            .response
+            .as_ref()
+            .unwrap()
+            .option
+            .as_ref()
+            .unwrap()
+            .id,
         "reject"
     );
     assert!(matches!(
@@ -930,7 +937,7 @@ async fn agent_decision_checks_the_revision_choice_and_reading_policy_before_clo
     close.option = None;
     assert!(matches!(
         attempt(close.clone()).await,
-        Err(Error::Invalid(_))
+        Err(Error::Precondition(Precondition::ReadAllItems))
     ));
     assert!(matches!(
         attempt(ReviewDecision {
@@ -1390,6 +1397,41 @@ async fn gate_matches_the_named_answer_only_on_that_review_and_latest_revision()
     clock.advance(15000);
     assert!(!matches_answer(&db, "tree", a, 1, "keep").await);
     assert!(matches_answer(&db, "tree", a, 2, "keep").await);
+}
+
+#[tokio::test]
+async fn a_response_without_an_option_reaches_the_agent_and_approves_nothing() {
+    let clock = Clock::default();
+    let db = clock.memory().await;
+    let id = submit(&db, "tree").await;
+    let answer = |note: Option<&str>| ReaderAnswer {
+        option: None,
+        displayed: None,
+        note: note.map(str::to_owned),
+        flag: None,
+    };
+    let respond = |note| db.respond_from(None, id, 1, answer(note), Value::Null);
+    respond(Some("Undone")).await.unwrap();
+    db.undo(id).await.unwrap();
+    respond(None).await.unwrap();
+    assert!(poll(&db, id, Until::Response).await.timed_out);
+    clock.advance(15000);
+    let page = poll(&db, id, Until::Response).await;
+    assert_eq!(names(&page), ["response.set"]);
+    let event = json!(page.events[0]);
+    assert_eq!(event["option"], Value::Null);
+    assert_eq!(event["note"], Value::Null);
+    assert!(event.as_object().unwrap().contains_key("option"));
+    let review = db.get(id).await.unwrap();
+    assert_eq!(review.status, Status::Responded);
+    assert!(review.response.unwrap().option.is_none());
+    for option in ["approve", "reject", "null", ""] {
+        assert!(!matches_answer(&db, "tree", id, 1, option).await);
+    }
+    assert!(matches!(
+        respond(None).await,
+        Err(Error::Conflict(Conflict::Answered))
+    ));
 }
 
 #[tokio::test]
@@ -2687,7 +2729,14 @@ async fn deadline_beats_withdrawal_and_gate_checks_scope_and_answer_separately()
         ["response.set", "review.withdrawn"]
     );
     assert_eq!(
-        db.get(id).await.unwrap().response.unwrap().option.id,
+        db.get(id)
+            .await
+            .unwrap()
+            .response
+            .unwrap()
+            .option
+            .unwrap()
+            .id,
         "approve"
     );
     assert!(
@@ -4173,7 +4222,7 @@ async fn review_additions_are_attributed_keyed_and_independent_of_the_answer() {
     let view = db.view(id, None).await.unwrap();
     assert_eq!(view.entry.review.status, Status::Responded);
     assert_eq!(view.entry.review.items.unread, 4);
-    assert_eq!(view.response.unwrap().option.id, "approve");
+    assert_eq!(view.response.unwrap().option.unwrap().id, "approve");
     assert_eq!(
         json!(view.revision.items[0].added_by),
         json!({"by":"agent","session":"s"})
@@ -5885,15 +5934,13 @@ async fn listening_store() -> Store {
 async fn only_waits_that_would_return_a_push_are_listening() {
     let db = listening_store().await;
     let id = submit(&db, "first").await;
-    // A finished wait would still count, so this also shows that none was registered.
     let answer = poll(&db, id, Until::Response).await;
     assert!(answer.timed_out);
     assert_eq!(db.listening(), Listening::new());
     // Read past the opening event so each wait below is held.
     let cursor = poll(&db, id, Until::Any).await.cursor;
-    tokio::time::pause();
-    tokio::time::advance(LISTENING_GAP).await;
-    tokio::time::resume();
+    // Nobody knows whether an agent waits again.
+    assert_eq!(db.listening(), Listening::new());
     let one = |watch, name: String| Listening::from([(watch, name)]);
     let here = one("review", review_id::format(id));
     for (watch, until, expected) in [
@@ -5936,46 +5983,93 @@ async fn only_waits_that_would_return_a_push_are_listening() {
     }
 }
 
-// Nothing here is held, so the paused clock moves only when told to.
-#[tokio::test(start_paused = true)]
-async fn a_wait_that_ended_well_is_listening_for_a_while() {
-    let db = listening_store().await;
+#[tokio::test]
+async fn a_push_says_which_agent_received_it() {
+    let file = DbFile::new().unwrap();
+    let clock = Clock::default();
+    let db = clock.open(file.path()).await;
     let id = submit(&db, "first").await;
-    let here = Listening::from([("review", review_id::format(id))]);
-    let fail = async |session: &str, ids, cursor: Option<&str>| {
-        let watch = Watch::Reviews(ids);
-        let cursor = cursor.map(str::to_owned);
-        db.wait(session.into(), watch, cursor, Until::Push, Duration::ZERO)
-            .await
-            .unwrap_err()
+    let thread = db
+        .comment(on_review(id), json!("line"), "Why?".into(), false, true)
+        .await
+        .unwrap();
+    let seen = async |db: &Store| {
+        let t = db.view(id, None).await.unwrap().threads.remove(0);
+        (t.received_by, t.claimed_by)
     };
-    fail("s", vec![id], Some("bad")).await;
-    assert_eq!(db.listening(), Listening::new());
-    fail("s", vec![id, id + 1], None).await;
-    assert_eq!(db.listening(), Listening::new());
+    let who = |name: &str| Some(name.to_owned());
+    let wait = async |db: &Store, session: &str, cursor, until| {
+        let watch = Watch::Reviews(vec![id]);
+        db.wait(session.into(), watch, cursor, until, Duration::ZERO)
+            .await
+            .unwrap()
+    };
+    let claim = |claim| Reply {
+        thread,
+        claim,
+        release: !claim,
+        body: None,
+        state: None,
+    };
+    // One that waits for the answer only does not get it.
+    wait(&db, "deaf", None, Until::Response).await;
+    assert_eq!(seen(&db).await, (None, None));
+    let version = async |db: &Store| {
+        db.owner_events(None, None, Duration::ZERO).await.unwrap()["version"].clone()
+    };
+    let before = version(&db).await;
+    let cursor = wait(&db, "first", None, Until::Push).await.cursor;
+    assert_eq!(seen(&db).await, (who("first"), None));
+    // Windows hear of it, and agents are not told.
+    assert_ne!(version(&db).await, before);
+    assert_eq!(db.threads(id).await.unwrap()[0].received_by, None);
+    // It has the push while it waits for more, however long it thinks.
+    assert!(wait(&db, "first", cursor, Until::Push).await.timed_out);
+    clock.advance(3_600_000);
+    assert_eq!(seen(&db).await, (who("first"), None));
+    drop(db);
+    let db = clock.open(file.path()).await;
+    assert_eq!(seen(&db).await, (who("first"), None));
+    // The last one counts, whichever way it waits.
+    wait(&db, "second", None, Until::Actionable).await;
+    assert_eq!(seen(&db).await, (who("second"), None));
+    // An agent that gives its claim back, or lets it run out, does not have it.
+    db.reply("second".into(), None, claim(true)).await.unwrap();
+    wait(&db, "second", None, Until::Any).await;
+    assert_eq!(seen(&db).await, (who("first"), who("second")));
+    db.reply("second".into(), None, claim(false)).await.unwrap();
+    assert_eq!(seen(&db).await, (who("first"), None));
+    db.reply("first".into(), None, claim(true)).await.unwrap();
+    clock.advance(i64::from(Settings::default().claim_ms));
+    assert_eq!(seen(&db).await, (None, None));
+    // One that got it while another had claimed it still has it afterwards.
+    db.reply("first".into(), None, claim(true)).await.unwrap();
+    wait(&db, "third", None, Until::Any).await;
+    db.reply("first".into(), None, claim(false)).await.unwrap();
+    assert_eq!(seen(&db).await, (who("third"), None));
+}
 
-    let mut changes = db.listening_changes();
-    assert!(poll(&db, id, Until::Push).await.timed_out);
-    assert_eq!(db.listening(), here);
-    assert!(changes.has_changed().unwrap());
-    changes.mark_unchanged();
-    assert!(poll(&db, id, Until::Push).await.timed_out);
-    assert!(
-        !changes.has_changed().unwrap(),
-        "waiting again changes nothing"
+#[tokio::test]
+async fn a_push_reaches_its_agent_when_the_note_of_that_fails() {
+    let file = DbFile::new().unwrap();
+    let db = Clock::default().open(file.path()).await;
+    let id = submit(&db, "first").await;
+    db.comment(on_review(id), json!("line"), "Why?".into(), false, true)
+        .await
+        .unwrap();
+    rusqlite::Connection::open(file.path())
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER fail_note BEFORE INSERT ON receivers
+             BEGIN SELECT RAISE(ABORT,'injected fault'); END;",
+        )
+        .unwrap();
+    let result = poll(&db, id, Until::Push).await;
+    assert_eq!(names(&result), ["thread.created"]);
+    assert_eq!(
+        db.view(id, None).await.unwrap().threads[0].received_by,
+        None
     );
-    // The session's next wait takes over from the ended ones, and another's does not.
-    fail("other", vec![id], Some("bad")).await;
-    assert_eq!(db.listening(), here);
-    fail("s", vec![id], Some("bad")).await;
-    assert_eq!(db.listening(), Listening::new());
-
-    assert!(poll(&db, id, Until::Push).await.timed_out);
-    let instant = Duration::from_millis(1);
-    tokio::time::advance(LISTENING_GAP - instant).await;
-    assert_eq!(db.listening(), here);
-    tokio::time::advance(instant).await;
-    assert_eq!(db.listening(), Listening::new());
 }
 
 #[tokio::test]

@@ -49,6 +49,8 @@ export interface Place extends Comparison {
   // was chosen. Opening the file again could otherwise take another of its
   // ranges for theirs.
   kept?: Place["range"];
+  // The lines in the entry that an agent points at. The entry stays open.
+  pointed?: Omit<NonNullable<Place["range"]>, "index">;
   target?: Target;
   position?: Position;
   // Opens at this change of the file.
@@ -161,6 +163,7 @@ export function sound<T extends Partial<Place>>(place: T): T {
     match: (value) => has(value, { ...at, column: line }),
     range: (value) => has(value, { side, first: line, last: line }),
     kept: (value) => has(value, { side, first: line, last: line }),
+    pointed: (value) => has(value, { side, first: line, last: line }),
   };
   const fits = Object.entries(parts).every(([name, is]) =>
     maybe(rest[name as keyof typeof rest], is),

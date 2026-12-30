@@ -49,6 +49,31 @@ export async function response(
   }
   return response;
 }
+// What a person sets goes out one after another, so that the last choice counts. A page
+// that goes away sends at once what still waits for its turn, as nobody else would.
+export function inTurn() {
+  let last: Promise<unknown> = Promise.resolve();
+  const waiting = new Set<() => unknown>();
+  window.addEventListener("pagehide", () => {
+    for (const go of [...waiting]) go();
+  });
+  return {
+    send<T>(ask: () => Promise<T>) {
+      let sent: Promise<T> | undefined;
+      const go = () => {
+        waiting.delete(go);
+        sent ??= ask();
+        return sent;
+      };
+      waiting.add(go);
+      const answer = last.then(go);
+      last = answer.catch(() => {});
+      return answer;
+    },
+    /** When all of them have an answer. */
+    done: () => last,
+  };
+}
 export type Interval = [number, number];
 export type Side = "head" | "base";
 export interface Target {
@@ -62,6 +87,14 @@ export interface Target {
   // The ranges whose lines are not in this version, head ranges first. They have
   // their old numbers.
   gone?: number[];
+}
+/** Whether these lines are in the target. All of a file is in one without lines. */
+export function covers(target: Target, side: Side, [first, last]: Interval) {
+  const { lines = [], base_lines = [] } = target;
+  if (!lines.length && !base_lines.length) return true;
+  return (side === "base" ? base_lines : lines).some(
+    ([a, b]) => a <= first && last <= b,
+  );
 }
 export interface Item {
   id: string;
@@ -80,7 +113,8 @@ export interface Choice {
 export interface Answer {
   revision: number;
   agent_session?: string;
-  option: Choice;
+  // Null when the reader finished without choosing one.
+  option: Choice | null;
   note: string | null;
   answered_at: number;
 }
@@ -244,9 +278,13 @@ export function removeItem(destination: ListDestination, item: Item) {
     key: crypto.randomUUID(),
   });
 }
+// One without a name of its own gets a session of 32 random digits.
+const madeUp = /^session-[0-9a-f]{32}$/;
+/** An agent by its name, if it gave one. */
+export const called = (agent: string) =>
+  madeUp.test(agent) ? "An agent" : agent;
 /** An agent, and its session when that has another name. */
 export function by(author: { agent?: string; session?: string } = {}) {
-  // One without a name of its own gets a session of 32 random digits.
   const [agent, session] = [author.agent, author.session].map((name) =>
     name?.replace(/^(session-[0-9a-f]{8})[0-9a-f]{24}$/, "$1"),
   );

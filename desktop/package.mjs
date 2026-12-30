@@ -25,6 +25,8 @@ const copy = (from, to) => cpSync(from, to, { recursive: true, verbatimSymlinks:
 // command before replacing an existing bundle, including a dangling link.
 const bin = join(prefix, "bin");
 const command = join(bin, "rvw");
+// Whoever is only told of Review Master looks for this name.
+const alias = join(bin, "review-master");
 // Relative links start in the physical directory. Either bin or lib can
 // itself be a link. The bundle may not exist yet, so resolve its parent.
 const parent = dirname(bundle);
@@ -101,3 +103,5 @@ Terminal=false
   );
 }
 if (!previousCommand) symlinkSync(target, command);
+// Another program of that name stays, as nothing needs this one.
+if (!lstatSync(alias, { throwIfNoEntry: false })) symlinkSync(target, alias);

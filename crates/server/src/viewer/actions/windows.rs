@@ -15,7 +15,7 @@ pub(in crate::viewer) fn shot(names: &Value) -> Shot {
 }
 
 fn empty_context(shot: Value) -> Value {
-    json!({"snapshot":shot,"files":{},"file":null,"note":null,"visible":null,"selection":null,"target":null})
+    json!({"snapshot":shot,"files":{},"file":null,"note":null,"entry":null,"visible":null,"selection":null,"target":null})
 }
 
 // Picker and filter changes compose immediately. Only the viewer can supply
@@ -207,7 +207,8 @@ impl Windows {
         &self,
         window: Window,
         opening: bool,
-        command: Option<Value>,
+        // With what it leaves on screen.
+        command: Option<(Value, Option<Value>)>,
         shot: Value,
         mut files: Value,
     ) -> Result<Value> {
@@ -222,7 +223,7 @@ impl Windows {
         let w = entries
             .get_mut(&id)
             .ok_or_else(|| invalid("Window closed"))?;
-        if let Some(mut command) = command {
+        if let Some((mut command, arriving)) = command {
             if w.visit != window.visit || w.context["snapshot"] != window.context["snapshot"] {
                 return Err(invalid("Window moved. Check its context again"));
             }
@@ -243,6 +244,7 @@ impl Windows {
             command["opening"] = json!(opening);
             w.queue.push_back(Arc::new(command));
             update_context(&mut w.context, shot, files.clone());
+            put(&mut w.context, &arriving.unwrap_or_default());
             self.wake.send_modify(|_| {});
         }
         Ok(files)
@@ -600,7 +602,7 @@ mod tests {
         windows.entries().insert(returned.id.clone(), returned);
         assert!(
             windows
-                .publish(selected, false, Some(json!({})), shot, json!({}))
+                .publish(selected, false, Some((json!({}), None)), shot, json!({}))
                 .is_err()
         );
     }
@@ -638,9 +640,9 @@ mod tests {
             tokio::task::yield_now().await;
             let watch = rvw_core::Watch::Scope("/repo".into());
             let until = rvw_core::Until::Push;
-            api.store
-                .wait("s".into(), watch, None, until, Duration::ZERO)
-                .await
+            let store = api.store.clone();
+            let long = Duration::from_secs(3600);
+            tokio::spawn(async move { store.wait("s".into(), watch, None, until, long).await });
         };
         // The paused clock moves only when every task is idle. This one never is, so
         // a poll cannot reach its own end. The limit guards against a hang.
@@ -687,7 +689,13 @@ mod tests {
         let id = opening.id.clone();
         let start = opening.seen;
         windows
-            .publish(opening, true, Some(json!({})), shot.clone(), json!({}))
+            .publish(
+                opening,
+                true,
+                Some((json!({}), None)),
+                shot.clone(),
+                json!({}),
+            )
             .unwrap();
         // Time spent in the system opener counts toward the routing lifetime.
         tokio::time::advance(Duration::from_secs(1)).await;
@@ -847,7 +855,7 @@ mod tests {
             .publish(
                 selected,
                 false,
-                Some(command),
+                Some((command, None)),
                 shot,
                 json!({"include":"old","exclude":"new"}),
             )

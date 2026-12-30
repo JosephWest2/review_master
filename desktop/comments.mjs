@@ -288,39 +288,49 @@ export async function openWhileTyping(
   await page.locator(".source").filter({ hasText: "label 2" }).first().waitFor();
 }
 
-// With a push editor open, what it says follows a wait that starts and one that stops.
+// An open push editor says when an agent starts to wait. It goes on saying so between the
+// waits of an agent, until it is closed.
 export async function listeningLine(page, rvw, options, deaf, ...watches) {
   const box = page.locator(".blurb");
-  const yes = box.getByText("Push · agent waiting", { exact: true });
+  const yes = box.getByText("Push · an agent has been waiting", { exact: true });
   const no = box.getByText("Push · for the next agent", { exact: true });
   await no.waitFor();
   const size = await box.boundingBox();
   const start = (watch) =>
     spawn(rvw, ["wait", "--until", "push", ...watch], { ...options, stdio: "ignore" });
   // The window hears of waits on something else and still says no.
-  const told = page.waitForResponse(
-    async (r) =>
-      r.url().endsWith("/owner/events") && (await r.json()).listening.length === deaf.length,
-  );
+  const hears = (count) =>
+    page.waitForResponse(
+      async (r) => r.url().endsWith("/owner/events") && (await r.json()).listening.length === count,
+    );
+  const painted = () => page.evaluate(() => new Promise(requestAnimationFrame));
+  const told = hears(deaf.length);
   const others = deaf.map(start);
   try {
     await told;
-    await page.evaluate(() => new Promise(requestAnimationFrame));
+    await painted();
     assert.ok(await no.isVisible());
   } finally {
     for (const other of others) other.kill();
   }
   for (const watch of watches) {
     const wait = start(watch);
+    let ended;
     try {
       await yes.waitFor();
       assert.equal(await no.isVisible(), false);
       assert.deepEqual(await box.boundingBox(), size);
+      ended = hears(0);
     } finally {
       wait.kill();
     }
+    await ended;
+    await painted();
+    assert.ok(await yes.isVisible());
+    await page.keyboard.press("Escape");
+    await box.waitFor({ state: "detached" });
+    await page.keyboard.press("p");
     await no.waitFor();
-    assert.equal(await yes.isVisible(), false);
   }
   await box.getByRole("checkbox", { name: "Push" }).uncheck();
   assert.equal((await no.count()) + (await yes.count()), 0);
@@ -1617,4 +1627,120 @@ export async function feedbackList(page, root, { agent }) {
     agent("withdraw", { review_id });
     unlinkSync(file);
   }
+}
+
+// What the list, a mark and the box say of who has a push, from the agent that gets it
+// to the end of the review.
+export async function whoHasIt(page, { agent, path }) {
+  const { review_id, url } = agent("submit", {
+    repo: ".",
+    head: "HEAD",
+    base: "HEAD~1",
+    title: "Who has a push",
+    mode: "non_blocking",
+    items: [{ path }],
+  });
+  const comment = (side, line, body, push = false) =>
+    page.evaluate(
+      async (input) => {
+        const { owner } = await import("/session.js");
+        return (await (await owner("comment", input)).json()).thread_id;
+      },
+      { review_id, revision: 1, anchor: { path, side, lines: [line, line] }, body, push },
+    );
+  await page.goto(url);
+  const code = page.locator(".code");
+  await code.locator(".source").filter({ hasText: "label 2" }).first().waitFor();
+  const thread_id = await comment("head", 6, "Who reads this?", true);
+  await page.locator(".feedbackButton").click();
+  const row = page
+    .getByRole("listbox", { name: "Feedback" })
+    .getByRole("option")
+    .filter({ hasText: "Who reads this?" });
+  const stands = (text) => row.locator("strong").getByText(text, { exact: true }).waitFor();
+  const sign = () => row.locator(".sign-of").getAttribute("data-kind");
+  await stands("Push · for the next agent");
+  assert.equal(await sign(), "push");
+  // The agent has it from the moment its wait returns it.
+  const name = "a-session-with-a-name-of-more-than-fifty-characters";
+  agent("wait", { reviews: [review_id], until: "push" }, name);
+  await stands(`Push · received by ${name}`);
+  assert.equal(await sign(), "received");
+  await code.locator(".marker.received").waitFor();
+  // The name leaves the place its room, and can be read in full.
+  const wide = await row.evaluate((el) => {
+    const [place, state] = ["small", "strong"].map((s) => el.querySelector(s));
+    return [place.clientWidth / el.clientWidth, state.title];
+  });
+  assert.ok(wide[0] > 0.4, `the place has ${wide[0]} of the row`);
+  assert.equal(wide[1], `Push · received by ${name}`);
+  agent("reply", { thread_id, claim: true }, name);
+  await stands(`Taken by ${name}`);
+  await page.keyboard.press("Escape");
+
+  // A mark with a count shows where they stand, by its shape and whether it is filled.
+  const two = [await comment("head", 10, "One"), await comment("head", 10, "Two")];
+  const looks = [];
+  const look = async (kind) => {
+    const mark = code.locator(`.marker.${kind} > .sign-of`).filter({ hasText: "2" });
+    await mark.waitFor();
+    const [shape, fits] = await mark.evaluate((el) => {
+      const before = getComputedStyle(el, "::before");
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      const [box, count] = [el, range].map((at) => at.getBoundingClientRect());
+      const { content, clipPath, backgroundImage } = before;
+      const room = (Number.parseFloat(before.width) || 0) + count.width;
+      const fill = getComputedStyle(el).backgroundColor;
+      const drawn = content === "none" ? "" : clipPath + backgroundImage;
+      return [`${drawn} on ${fill}`, room < box.width];
+    });
+    assert.ok(fits, `the count and the shape of ${kind} are wider than the mark`);
+    looks.push(shape);
+  };
+  await look("comment");
+  two.push(await comment("head", 10, "Three", true), await comment("head", 11, "Four", true));
+  await code.locator(".marker.push").filter({ hasText: "3" }).waitFor();
+  two.push(await comment("head", 11, "Five", true));
+  await look("push");
+  agent("wait", { reviews: [review_id], until: "push" }, name);
+  await look("received");
+  agent("reply", { thread_id: two[3], claim: true }, name);
+  // One of them has more to wait for than the other.
+  await code.locator(".marker.received").filter({ hasText: "2" }).waitFor();
+  agent("reply", { thread_id: two[4], claim: true }, name);
+  await look("taken");
+  assert.equal(new Set(looks).size, 4, looks.join("\n"));
+
+  // An unchanged line in Unified has the comments of both sides, and the sign of the one
+  // that needs the person.
+  const old = await comment("base", 7, "On the old side");
+  const done = await comment("head", 7, "On the new side");
+  agent("reply", { thread_id: old, body: "Please look" });
+  agent("reply", { thread_id: done, state: "resolved" });
+  const both = code.locator(".marker.answered").filter({ hasText: "2" });
+  await both.waitFor();
+  await both.click();
+  await page.locator(".reply").filter({ hasText: "Please look" }).waitFor();
+  await page.keyboard.press("Escape");
+
+  // So does the command that opens the comment on a line.
+  const settled = await comment("head", 9, "Settled");
+  const next = await comment("head", 9, "Not settled");
+  agent("reply", { thread_id: settled, state: "resolved" });
+  agent("reply", { thread_id: next, body: "Your turn" });
+  await code.locator(".marker.answered").nth(1).waitFor();
+  await code.locator(".source").filter({ hasText: "label 5" }).first().hover();
+  await page.keyboard.press("Control+Shift+p");
+  await page.getByLabel("Find a command").fill("Open thread");
+  await page.keyboard.press("Enter");
+  await page.locator(".reply").filter({ hasText: "Your turn" }).waitFor();
+  await page.keyboard.press("Escape");
+
+  // Nobody works on it once the review has ended.
+  agent("withdraw", { review_id });
+  await page.locator(".feedbackButton").click();
+  await stands("Push");
+  assert.equal(await sign(), "push");
+  await page.keyboard.press("Escape");
 }

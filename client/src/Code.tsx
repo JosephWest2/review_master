@@ -722,7 +722,7 @@ export function Code(props: {
           : !pos
             ? firstSnippet(page, file.input)
             : undefined,
-        range: display.current,
+        range: place.pointed ?? display.current,
         checkedSide: place.target?.checked?.side,
         follow: props.follow,
         moved: props.moved,
@@ -824,7 +824,7 @@ export function Code(props: {
             if (!latest || !display) return;
             display = { ...display, ...listed(next, { ...page, marks }) };
             props.display(display);
-            viewer?.ranges(marks, display.current);
+            viewer?.ranges(marks, place.pointed ?? display.current);
           }
           amend().catch((e) => latest && props.fail(e));
         },
