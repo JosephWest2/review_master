@@ -27,7 +27,6 @@ export interface Location {
   group?: string;
   status?: "found" | "corrected" | "unverified";
   problem?: string;
-  narration?: string;
   events?: MarkdownEvent[];
 }
 
@@ -52,7 +51,6 @@ export interface LocationList {
   // Looks for the name as text, when the index does not know all files.
   search?: { run: () => void; side: Side };
   by?: string;
-  tour?: boolean;
   titleEvents?: MarkdownEvent[];
 }
 

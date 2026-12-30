@@ -205,6 +205,32 @@ impl Api {
         Ok(result)
     }
 
+    /// Puts a repository's list on screen, opened at one of its entries. The list is
+    /// saved by then, so a failure is part of the result.
+    pub(crate) async fn show_list(
+        &self,
+        session: String,
+        repo: String,
+        title: &str,
+        item: Option<&rvw_core::Item>,
+        result: &mut Value,
+    ) {
+        let Some(item) = item else { return };
+        let input = json!({"repo":repo,"title":title,
+            "item":{"id":item.id,"path":item.target["path"]}});
+        match self.viewer_action(Action::Show, session, input).await {
+            Ok(shown) => {
+                for key in ["view", "opening", "offered"] {
+                    if let Some(value) = shown.get(key) {
+                        result[key] = value.clone();
+                    }
+                }
+            }
+            Err(error) => result["not_shown"] = json!(error.to_string()),
+        }
+    }
+
+    /// `item` is not part of the public contract. It comes from `show_list`.
     pub(crate) async fn viewer_action(
         &self,
         action: Action,
@@ -223,8 +249,11 @@ impl Api {
         let windows = &self.viewer.actions;
         // Serialize producers so successive picker/filter patches compose
         // even before a renderer has acknowledged the first one.
+        // What an agent shows goes to the app. Context can also be about a browser that the
+        // person reads in.
+        let browsers = action == Action::Context || self.settings().in_browser();
         let (_write, existing) = windows
-            .reserve(&repo, review_id, v["view"].as_str())
+            .reserve(&repo, review_id, v["view"].as_str(), browsers)
             .await?;
         let opening = existing.is_none();
         let mut window = if let Some(w) = existing {
@@ -247,6 +276,7 @@ impl Api {
                 // Those come first. Filters are for all files.
                 if action == Action::Show && v.get("files").is_none() {
                     let shown = v["locations"].as_array().into_iter().flatten();
+                    let shown = shown.chain(v.get("item"));
                     let paths = shown.filter_map(|p| p["path"].as_str()).collect::<Vec<_>>();
                     input["files"] = json!(paths);
                 }
@@ -256,12 +286,17 @@ impl Api {
             Window::new(repo.clone(), shot)?
         };
         let from = &window.context["snapshot"];
+        // A review has a list of its own, so the repository's is outside it.
+        let leaves = v.get("item").is_some() && !from["review_id"].is_null();
         let shot = if opening && latest.is_none() {
             from.clone()
+        } else if leaves {
+            let input = json!({"repo":repo,"agent":true,"files":[v["item"]["path"]]});
+            json!({"exploration_id":self.explore(input).await?["exploration_id"]})
         } else {
             self.pick(from, &v).await?
         };
-        let (scope, rev) = if opening {
+        let (scope, rev) = if opening || leaves {
             let mut fields = shot.as_object().cloned().unwrap_or_default();
             self.shown_subject(&mut fields, true).await?
         } else {
@@ -275,7 +310,7 @@ impl Api {
         windows::update_context(&mut result, shot.clone(), files.clone());
         result["view"] = json!(window.id);
         result["opening"] = json!(opening);
-        if window.waits() {
+        if window.waits() || leaves {
             result["offered"] = json!(true);
         }
         result["repo"] = json!(repo);
@@ -306,23 +341,20 @@ impl Api {
         if action == Action::Show {
             // It is about the one before.
             result.as_object_mut().unwrap().remove("not_shown");
-            let tour = v["tour"] == true;
             let list = if let Some(input) = v.get("locations") {
-                places(input, false, tour)?
-            } else if !tour
-                && ["repo", "at", "compare", "files"]
-                    .iter()
-                    .any(|k| v.get(*k).is_some())
+                places(input, false)?
+            } else if ["repo", "at", "compare", "files"]
+                .iter()
+                .any(|k| v.get(*k).is_some())
             {
                 vec![]
-            } else if tour {
-                return Err(invalid(
-                    "A tour needs locations: its stops in order, each with path, lines, quote and narration",
-                ));
             } else {
                 return Err(invalid("Give locations or change the snapshot or filters"));
             };
-            let moves = !list.is_empty() || v.get("files").is_some() || shot != *from;
+            let moves = !list.is_empty()
+                || v.get("item").is_some()
+                || v.get("files").is_some()
+                || shot != *from;
             if window.writing && moves {
                 result["offered"] = json!(true);
             }
@@ -332,7 +364,7 @@ impl Api {
             // checked comparison so cancelling just the jump leaves the
             // reader and subsequent queued commands on the same snapshot.
             let from = if opening { &shot } else { from };
-            let mut message = json!({"repo":repo,"agent":agent,"session":session,"title":v["title"],"tour":tour,
+            let mut message = json!({"repo":repo,"agent":agent,"session":session,"title":v["title"],"item":v["item"]["id"],
                 "locations":checked,"from":from,"snapshot":shot,"files":v.get("files"),"filter":v.get("files").is_some(),
                 "compare":v.get("compare").is_some()});
             // Make the first screen one delivery. Later rows use the same
@@ -348,10 +380,7 @@ impl Api {
                         .iter_mut()
                         .take(48)
                     {
-                        if let Some(reason) = place["reason"]
-                            .as_str()
-                            .or_else(|| place["narration"].as_str())
-                        {
+                        if let Some(reason) = place["reason"].as_str() {
                             place["events"] = Value::Array(markdown::events(reason)?);
                         }
                     }
@@ -369,7 +398,7 @@ impl Api {
                 result["notes"] = json!([]);
                 None
             } else {
-                let notes = places(&v["notes"], true, false)?;
+                let notes = places(&v["notes"], true)?;
                 result["notes"] = json!(self.check_places(repo.clone(), rev, notes.clone()).await?);
                 let mut saved = shot.clone();
                 if let Some(id) = shot["exploration_id"].as_str() {

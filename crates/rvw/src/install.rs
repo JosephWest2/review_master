@@ -1,6 +1,6 @@
 //! Plan byte-range edits to user settings. The receipt records only our
 //! generated entry and which containers we created, never unrelated settings.
-use crate::{control, daemon, data};
+use crate::{app, control, daemon, data};
 use anyhow::{Context, Result, ensure};
 use rvw_server::Shown;
 use serde_json::{Value, json, value::RawValue};
@@ -74,18 +74,33 @@ impl Edit<'_> {
                         .collect::<BTreeMap<_, _>>()
                 );
             }
+            if let Some(names) = entry.get("env_vars").and_then(|v| v.as_array()) {
+                old["env_vars"] = names.iter().map(|name| name.as_str()).collect();
+            }
             if table.len() != old.as_object().unwrap().len()
                 || !self.managed(&old)
                 || (!self.remove && old == *self.server)
             {
                 return Ok(None);
             }
-            if !self.remove && old["env"] == self.server["env"] {
+            let passed = &self.server["env_vars"];
+            if !self.remove
+                && old["env"] == self.server["env"]
+                && (old["env_vars"].is_null() || old["env_vars"] == *passed)
+            {
                 let span = entry["command"].span().context("Missing command span")?;
-                next.replace_range(
-                    span,
-                    &toml_edit::Value::from(self.server["command"].as_str().unwrap()).to_string(),
-                );
+                let command = toml_edit::Value::from(self.server["command"].as_str().unwrap());
+                let mut edits = vec![(span, command.to_string())];
+                // An entry from before this had a list keeps its comments and its place.
+                if old["env_vars"].is_null() && !passed.is_null() {
+                    let end = entry["args"].span().context("Missing args span")?.end;
+                    let between = if inline.is_some() { ", " } else { "\n" };
+                    edits.push((end..end, format!("{between}env_vars = {passed}")));
+                }
+                edits.sort_by_key(|(span, _)| std::cmp::Reverse(span.start));
+                for (span, text) in edits {
+                    next.replace_range(span, &text);
+                }
                 return Ok(Some(next));
             }
             let span = entry.span().context("Missing server span")?;
@@ -137,12 +152,20 @@ impl Edit<'_> {
                 .map(|(k, v)| format!("{k} = {}", toml_edit::Value::from(v.as_str().unwrap())))
                 .collect::<Vec<_>>()
                 .join(", ");
+            let mut fields = vec![
+                format!("command = {command}"),
+                r#"args = ["mcp"]"#.to_owned(),
+                format!("env = {{ {vars} }}"),
+            ];
+            if let Some(names) = self.server.get("env_vars") {
+                fields.push(format!("env_vars = {names}"));
+            }
             if let Some(table) = inline {
                 let at = table.span().context("Missing inline table span")?.start + 1;
                 let comma = if table.is_empty() { "" } else { "," };
-                next.insert_str(at,&format!(r#"{NAME} = {{ command = {command}, args = ["mcp"], env = {{ {vars} }} }}{comma}"#));
+                next.insert_str(at, &format!("{NAME} = {{ {} }}{comma}", fields.join(", ")));
             } else {
-                next.push_str(&format!("\n[mcp_servers.{NAME}]\ncommand = {command}\nargs = [\"mcp\"]\nenv = {{ {vars} }}\n"));
+                next.push_str(&format!("\n[mcp_servers.{NAME}]\n{}\n", fields.join("\n")));
             }
         }
         toml_edit::Document::parse(next.as_str())
@@ -413,6 +436,11 @@ pub async fn install(dry: bool, remove: bool) -> Result<()> {
         if path.ends_with(".claude.json") {
             server["type"] = json!("stdio");
         }
+        // Codex gives a server only the variables that it is told to, and the server
+        // starts the app. The other clients pass on the display themselves.
+        if path.ends_with("config.toml") && !cfg!(target_os = "macos") {
+            server["env_vars"] = json!(rvw_server::DESKTOP_SESSION);
+        }
         let mut edit = Edit {
             server: &server,
             receipt: &mut receipt,
@@ -470,9 +498,6 @@ pub async fn install(dry: bool, remove: bool) -> Result<()> {
         say!("No supported MCP clients detected.");
     }
     if dry {
-        if !remove {
-            say!("Would start the daemon on demand and open the browser for pairing");
-        }
         ensure!(
             !crate::LOST.is_completed(),
             "Nothing was changed, and what would change was not shown"
@@ -499,11 +524,6 @@ pub async fn install(dry: bool, remove: bool) -> Result<()> {
     for (change, action) in changes.iter().zip(actions) {
         say!("{action} {NAME} in {}", change.path.display());
     }
-    if !remove {
-        open("", true).await.context(
-            "MCP configuration step completed. To finish browser pairing, run rvw open --browser",
-        )?;
-    }
     Ok(())
 }
 pub async fn open(target: &str, browser: bool) -> Result<()> {
@@ -513,12 +533,13 @@ pub async fn open(target: &str, browser: bool) -> Result<()> {
 pub enum Page {
     /// The file that pairs a browser and opens the target.
     Pair(PathBuf),
-    /// A running window took the target.
+    /// The desktop app took the target.
     Window(Shown),
 }
 pub fn in_window(shown: Shown) -> &'static str {
     match shown {
-        Shown::Opened => "Opened in the Review Master window.",
+        // One that is silent is an error before this.
+        Shown::Opened | Shown::Silent => "Opened in the Review Master window.",
         Shown::Offered => {
             "Someone is typing in the Review Master window, so the page is not open yet. A notice there offers it."
         }
@@ -527,13 +548,10 @@ pub fn in_window(shown: Shown) -> &'static str {
 pub async fn page(target: &str, browser: bool) -> Result<Page> {
     daemon::ensure_running().await?;
     let dir = data::directory()?;
-    let action = if browser { "pair" } else { "open" };
-    let file = control::endpoint(&dir, &format!("{action} {target}")).await?;
-    match file.as_str() {
-        "window" => return Ok(Page::Window(Shown::Opened)),
-        "offered" => return Ok(Page::Window(Shown::Offered)),
-        _ => {}
+    if !browser && !data::settings().in_browser() {
+        return app::show(&dir, target).await.map(Page::Window);
     }
+    let file = control::endpoint(&dir, &format!("pair {target}")).await?;
     ensure!(
         file.starts_with("pair-") && file.ends_with(".html") && !file.contains('/'),
         "Invalid pairing path"
@@ -598,6 +616,41 @@ mod tests {
                 .to_string()
                 .contains("private")
         );
+    }
+    #[test]
+    fn an_entry_from_before_codex_was_told_what_to_pass_on() {
+        let old = json!({"command":"/gone/rvw","args":["mcp"],"env":{"HOME":"/h"}});
+        let mut new = old.clone();
+        new["command"] = json!("/new/rvw");
+        new["env_vars"] = json!(["DISPLAY", "XAUTHORITY"]);
+        for (text, expected) in [
+            (
+                "[mcp_servers.review_master]\n# mine\ncommand = \"/gone/rvw\"\nargs = [\"mcp\"] # note\nenv = { HOME = \"/h\" }\n[z]\n",
+                "[mcp_servers.review_master]\n# mine\ncommand = \"/new/rvw\"\nargs = [\"mcp\"]\nenv_vars = [\"DISPLAY\",\"XAUTHORITY\"] # note\nenv = { HOME = \"/h\" }\n[z]\n",
+            ),
+            (
+                "mcp_servers = { review_master = { args = ['mcp'], command = '/gone/rvw', env = { HOME = '/h' } } }",
+                "mcp_servers = { review_master = { args = ['mcp'], env_vars = [\"DISPLAY\",\"XAUTHORITY\"], command = \"/new/rvw\", env = { HOME = '/h' } } }",
+            ),
+        ] {
+            let mut receipt = json!({"server":old});
+            let mut edit = Edit {
+                server: &new,
+                receipt: &mut receipt,
+                remove: false,
+            };
+            assert_eq!(edit.codex(text).unwrap().unwrap(), expected);
+            *edit.receipt = json!({"server":new});
+            assert!(edit.codex(expected).unwrap().is_none());
+            // Names that the person added stay, also when the entry is to go.
+            let own = expected.replace("\"DISPLAY\"", "\"DISPLAY\",\"MINE\"");
+            assert!(edit.codex(&own).unwrap().is_none());
+            edit.remove = true;
+            assert!(edit.codex(&own).unwrap().is_none());
+            if !text.contains('#') {
+                assert_eq!(edit.codex(expected).unwrap().unwrap(), "mcp_servers = {  }");
+            }
+        }
     }
     #[test]
     fn claude_verification_checks_the_published_entry() {

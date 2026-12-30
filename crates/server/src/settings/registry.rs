@@ -616,6 +616,14 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
     );
     for (key, default, description, scope, repo, placement) in [
         (
+            "browser.open",
+            false,
+            "Open pages in your browser instead of the desktop app, also those that agents show.",
+            "global",
+            false,
+            Named("Use a browser instead of the app"),
+        ),
+        (
             "review.hold_comments",
             s.hold_comments,
             "Hold comments until the reader responds.",
@@ -1251,7 +1259,11 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         GUIDELINES,
         Auto,
         TEXT,
-        json!(operations::GUIDANCE),
+        json!(format!(
+            "{} {}",
+            operations::GUIDANCE,
+            operations::EXPLAINING
+        )),
         json!("text"),
         "How to run the review loop.",
         "workflow",
@@ -1275,7 +1287,12 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         "guidance.instructions",
         Auto,
         TEXT,
-        json!(format!("{} {}", operations::SESSION, operations::INDEXING)),
+        json!(format!(
+            "{} {} {}",
+            operations::SESSION,
+            operations::EXPLAINING,
+            operations::INDEXING
+        )),
         json!("text"),
         "MCP server instructions and CLI help.",
         "",
