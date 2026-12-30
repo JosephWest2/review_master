@@ -6,7 +6,7 @@ import { is, pressed, writable } from "./commands";
 // With several of them open, the keys that close, scroll or step are for the
 // active one: what was opened or used last, or what the pointer rested on since.
 interface Keys {
-  // The part that the keys scroll, as a selector.
+  // The part that the keys scroll, as a selector. It can be the thing itself.
   scrolls?: string;
   // Goes to the next place in it, or the previous one.
   step?: (delta: number) => void;
@@ -238,7 +238,8 @@ export function moves(e: KeyboardEvent) {
     thing.step(up ? -1 : 1);
     return true;
   }
-  const box = thing.scrolls && thing.el.querySelector(thing.scrolls);
+  const { el, scrolls } = thing;
+  const box = scrolls && (el.matches(scrolls) ? el : el.querySelector(scrolls));
   // A few pixels are only rounding.
   if (!box || box.scrollHeight <= box.clientHeight + 4) return false;
   const page = box.clientHeight * 0.9;

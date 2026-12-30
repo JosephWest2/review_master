@@ -21,6 +21,7 @@ import { openRows } from "../Code";
 import { type Command, control, desktop, pressed } from "../commands";
 import { listening } from "../events";
 import type { Workspace } from "../explore";
+import { Icon } from "../Icon";
 import { listRow, rowsInView } from "../look";
 import { fades } from "../motion";
 import { Keys } from "../Overlay";
@@ -942,37 +943,70 @@ export function feedback(
   ];
   // In a rendered document there is no line to comment on. `instead` leads to one.
   const Controls = (props: { instead?: () => void }) => (
-    <>
-      <button
-        type="button"
-        disabled={
-          !props.instead && (!active() || !(viewer() ?? second.viewer()))
-        }
-        onClick={() =>
-          props.instead && !second.reading(true)
-            ? props.instead()
-            : comment(false, true)
-        }
-      >
-        <Keys id="comment" first />
-        Comment
-      </button>
-      <button
-        type="button"
-        class="feedbackButton"
-        classList={{ warning: hold() || threads().some(unread) }}
-        aria-expanded={menu()}
-        onClick={toggleMenu}
-      >
-        Feedback{hold() ? " · Holding" : ""}
-        {count() ? ` · ${count()} held` : ""}
-        {lost().length ? ` · ${lost().length} outdated draft` : ""}
-        {lost().length > 1 ? "s" : ""}
-      </button>
+    <button
+      type="button"
+      disabled={!props.instead && (!active() || !(viewer() ?? second.viewer()))}
+      onClick={() =>
+        props.instead && !second.reading(true)
+          ? props.instead()
+          : comment(false, true)
+      }
+    >
+      <Keys id="comment" first />
+      Comment
+    </button>
+  );
+  // How far the button ends from the right edge, for the menu under it.
+  const [edge, setEdge] = createSignal(0);
+  let opener!: HTMLButtonElement;
+  const says = () =>
+    [
+      hold() && "Holding",
+      count() && `${count()} held`,
+      lost().length &&
+        `${lost().length} outdated ${lost().length > 1 ? "drafts" : "draft"}`,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+  const Toggle = () => (
+    <button
+      type="button"
+      class="feedbackButton"
+      ref={opener}
+      classList={{ warning: hold() || threads().some(unread) }}
+      aria-label={["Feedback", says()].filter(Boolean).join(" · ")}
+      title="Feedback"
+      aria-expanded={menu()}
+      onClick={() => {
+        toggleMenu();
+        // Not every browser gives a button that is clicked the focus.
+        prior = opener;
+      }}
+    >
+      <Icon name="feedback" />
+      <span class="word">Feedback{says() ? " ·" : ""}</span>
+      <Show when={says()}>
+        <span class="says cut">{says()}</span>
+      </Show>
+    </button>
+  );
+  const Menu = () => {
+    createEffect(() => {
+      if (!menu()) return;
+      const place = () =>
+        setEdge(innerWidth - opener.getBoundingClientRect().right);
+      place();
+      const moves = new ResizeObserver(place);
+      for (const el of [opener, opener.parentElement])
+        if (el) moves.observe(el);
+      onCleanup(() => moves.disconnect());
+    });
+    return (
       <Show when={menu()}>
         <div
           class="feedbackMenu"
           data-area="comments"
+          style={{ "--edge-room": `${edge()}px` }}
           ref={(menu) => {
             fades(menu);
             opens(menu, closeMenu, { scrolls: ".feedbackRows" });
@@ -1118,8 +1152,8 @@ export function feedback(
           </Show>
         </div>
       </Show>
-    </>
-  );
+    );
+  };
   const Popup = () => (
     <Show when={open()} keyed>
       {(d) => (
@@ -1166,6 +1200,8 @@ export function feedback(
     secondMarks,
     commands,
     Controls,
+    Toggle,
+    Menu,
     Popup,
     close,
     unsent: () => unsent().length,

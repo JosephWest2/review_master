@@ -9,6 +9,7 @@ import {
   Show,
   untrack,
 } from "solid-js";
+import { opens } from "./active";
 import {
   basename,
   type Checks,
@@ -46,6 +47,8 @@ export function Note(props: {
   text: string;
   events?: MarkdownEvent[];
   view: NoteView;
+  // It is open without a person asking for it.
+  unasked: boolean;
   show: (view: NoteView) => void;
   // The code takes over the focus from the card.
   close: () => void;
@@ -64,6 +67,10 @@ export function Note(props: {
     props.show("whole");
     card.focus({ preventScroll: true });
   };
+  createEffect(() => {
+    if (!props.view || !more()) return;
+    opens(card, props.close, { scrolls: ".note", unasked: props.unasked });
+  });
   onMount(() => {
     props.bind({
       toggle() {

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { point } from "./navigation.mjs";
+import { since } from "./responses.mjs";
 
 export function noteReview({ agent }, repo) {
   return agent("submit", {
@@ -438,7 +439,7 @@ export async function noteFromAnotherComparison(page, repo, { agent }) {
   const note = (text) => page.locator(".note").getByText(text).waitFor();
   await page.goto(url);
   await note("New lines");
-  await page.getByRole("button", { name: "Previous revision", exact: true }).click();
+  await since(page, 1);
   await compared.getByText("Revision 1").waitFor();
   await page.locator(".code .source").first().waitFor();
   const release = Promise.withResolvers();

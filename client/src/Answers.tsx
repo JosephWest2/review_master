@@ -91,6 +91,8 @@ export function AnswerGroup(props: {
 }
 export function Hold(props: {
   entry: Entry;
+  // Whether to say which revision the answer is to.
+  named: boolean;
   undo: () => void;
   children?: JSX.Element;
 }) {
@@ -110,7 +112,9 @@ export function Hold(props: {
                 <span class="heldLabel" title={h().response.option.label}>
                   {h().response.option.label}
                 </span>
-                <span> · Revision {h().response.revision}</span>
+                <Show when={props.named}>
+                  <span> · Revision {h().response.revision}</span>
+                </Show>
               </>
             )}
           </Show>
@@ -397,8 +401,93 @@ export const summaryTexts = ({
   response?.note ?? "",
 ];
 
+// Two different things: what changed since a revision, and a revision itself.
+function Revisions(props: {
+  view: View;
+  unfold: boolean;
+  since: number;
+  shown: boolean;
+  // Whether the revision is on screen as the agent sent it.
+  asSent: boolean;
+  back: string;
+  whole: () => void;
+  changes: (since: number) => void;
+  read: (revision: number) => void;
+}) {
+  const now = () => props.view.revision.revision;
+  const latest = () => props.view.entry.review.latest_revision;
+  let list!: HTMLDetailsElement;
+  createEffect(() => {
+    if (!props.unfold) return;
+    list.open = true;
+    list.querySelector("summary")?.focus();
+  });
+  return (
+    <div class="revisions">
+      <Show when={now() > 1}>
+        <button
+          type="button"
+          class="btn"
+          onClick={() =>
+            props.shown ? props.whole() : props.changes(props.since)
+          }
+        >
+          {props.shown
+            ? props.back
+            : `What changed since revision ${props.since}`}
+        </button>
+      </Show>
+      <details ref={list}>
+        <summary>All {latest()} revisions</summary>
+        <ul>
+          <For each={Array.from({ length: latest() }, (_, i) => latest() - i)}>
+            {(n) => (
+              <li>
+                <span class="spacer">
+                  Revision {n}
+                  {n === latest() ? " · Newest" : ""}
+                  {n === now() && props.asSent ? " · On screen" : ""}
+                </span>
+                <Show when={n < now()}>
+                  <button
+                    type="button"
+                    class="link"
+                    aria-label={`What changed since revision ${n}`}
+                    onClick={() => props.changes(n)}
+                  >
+                    What changed since
+                  </button>
+                </Show>
+                <Show when={n !== now() || !props.asSent}>
+                  <button
+                    type="button"
+                    class="link"
+                    aria-label={`Open revision ${n}`}
+                    onClick={() => props.read(n)}
+                  >
+                    Open
+                  </button>
+                </Show>
+              </li>
+            )}
+          </For>
+        </ul>
+      </details>
+    </div>
+  );
+}
+
 export function Summary(props: {
   view: View;
+  revisions: boolean;
+  since: number;
+  shown: boolean;
+  // Whether the revision is on screen as the agent sent it.
+  asSent: boolean;
+  back: string;
+  whole: () => void;
+  changes: (since: number) => void;
+  read: (revision: number) => void;
   close: () => void;
   changeMode: (mode: ReviewMode) => Promise<void>;
 }) {
@@ -463,6 +552,19 @@ export function Summary(props: {
             </Show>
           </Show>
         </div>
+      </Show>
+      <Show when={review().latest_revision > 1}>
+        <Revisions
+          view={props.view}
+          unfold={props.revisions}
+          since={props.since}
+          shown={props.shown}
+          asSent={props.asSent}
+          back={props.back}
+          whole={props.whole}
+          changes={props.changes}
+          read={props.read}
+        />
       </Show>
       <Show when={revision().revision > 1}>
         <Show when={props.view.answered}>
