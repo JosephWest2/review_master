@@ -1257,6 +1257,10 @@ export async function viewerComparison(page, root, env, rvw, { agent, path }) {
     asks(() => agent("show", { review_id, view, compare: 1, title: "Both", locations: both })),
   );
   await stays("Revision 1", 2);
+  // The bar says so when an agent has chosen it, too.
+  await page
+    .getByRole("button", { name: "What changed since revision 1 · Back to the whole review" })
+    .waitFor();
   await press("d");
   await stays("None", 2);
   await during("d", asks(pick("1")));

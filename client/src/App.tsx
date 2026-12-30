@@ -3909,7 +3909,13 @@ export function App() {
     const seen = view()?.answered?.revision ?? 0;
     return seen && seen < num() ? seen : num() - 1;
   };
-  const comparedSince = () => (shot() ? undefined : place()?.base_revision);
+  // Whether the code is that of the revision, whatever it is compared with.
+  const ownCode = () => {
+    const head = shot()?.revision.payload.head;
+    if (!head) return true;
+    return !head.live && head.tree === rev()?.payload.head.tree;
+  };
+  const comparedSince = () => (ownCode() ? place()?.base_revision : undefined);
   const whole = () => compareWith(submittedBase());
   const since = (n: number) =>
     compareWith({
@@ -4679,7 +4685,8 @@ export function App() {
               <span class="cut">
                 {/* In here it takes no room from the buttons, which could wrap. */}
                 <output>{building()}</output>
-                {named()} {standing() && !shot() ? ` · Revision ${num()}` : ""}
+                {named()}{" "}
+                {standing() && ownCode() ? ` · Revision ${num()}` : ""}
               </span>
               <Show when={git()}>
                 <button
