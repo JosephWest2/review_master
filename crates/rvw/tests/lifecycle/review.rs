@@ -400,7 +400,7 @@ fn run(stdio: bool) {
     fs::write(home.root.path().join("repo/crates/rvwt_parser.rs"), "").unwrap();
     let list = agent.call(
         "set_reading_list",
-        json!({"repo":repo,"title":"Tour rvwb_","items":[{"path":"crates/rvwt_parser.rs","priority":"high"}]}),
+        json!({"repo":repo,"quiet":true,"title":"Tour rvwb_","items":[{"path":"crates/rvwt_parser.rs","priority":"high"}]}),
     );
     assert_eq!(
         Path::new(list["repo"].as_str().unwrap()),
@@ -415,7 +415,7 @@ fn run(stdio: bool) {
             .any(|e| e["type"] == "reading_list.set")
     );
     assert_eq!(list, agent.call("get_reading_list", json!({"repo":repo})));
-    agent.call("add_items", json!({"repo":repo,"items":items}));
+    agent.call("add_items", json!({"repo":repo,"quiet":true,"items":items}));
     assert_eq!(
         agent.call("get_reading_list", json!({"repo":repo}))["items"]
             .as_array()
@@ -2290,7 +2290,15 @@ fn repository_scope_and_errors() {
     assert!(String::from_utf8_lossy(&refused.stdout).contains("home directory"));
     success(call(
         &plain,
-        &["reading-list", "set", "--title", "Explore", "--items", "[]"],
+        &[
+            "reading-list",
+            "set",
+            "--quiet",
+            "--title",
+            "Explore",
+            "--items",
+            "[]",
+        ],
     ));
     let error = call(&root, &["submit", "--head", "absent"]);
     let message = String::from_utf8(error.stdout).unwrap();
@@ -2377,7 +2385,15 @@ fn a_nested_repository_is_never_taken_for_the_outer_one() {
     assert_eq!(listed(&repo), json!([]));
 
     // The bare repository still opens as itself.
-    let list = ["reading-list", "set", "--title", "Bare", "--items", "[]"];
+    let list = [
+        "reading-list",
+        "set",
+        "--quiet",
+        "--title",
+        "Bare",
+        "--items",
+        "[]",
+    ];
     let list = parse(&success(call(&repo.join("inner.git"), &list)));
     assert_eq!(list["repo"], repo.join("inner.git").to_str().unwrap());
 
@@ -5565,7 +5581,7 @@ fn check_item_after_list_replacement() {
     let mut replace = |item: Value| {
         agent.call(
             "set_reading_list",
-            json!({"repo":repo,"title":"Explore","items":[item]}),
+            json!({"repo":repo,"quiet":true,"title":"Explore","items":[item]}),
         );
     };
     let view = || home.owner("get_reading_list", json!({"repo":repo}));
@@ -5681,13 +5697,13 @@ fn sections_through_cli_and_mcp() {
         }
         let blank = agent.call(
             "set_reading_list",
-            json!({"repo":repo,"title":"Blank","items":[]}),
+            json!({"repo":repo,"quiet":true,"title":"Blank","items":[]}),
         );
         assert_eq!(blank["items"], json!([]));
         assert_eq!(agent.call("get_reading_list", json!({"repo":repo})), blank);
         let list = agent.call(
             "set_reading_list",
-            json!({"repo":repo,"title":"Explore","items":items}),
+            json!({"repo":repo,"quiet":true,"title":"Explore","items":items}),
         );
         check(&list["items"]);
         assert_eq!(agent.call("get_reading_list", json!({"repo":repo})), list);
@@ -5704,7 +5720,7 @@ fn sections_through_cli_and_mcp() {
         }
         agent.call(
             "add_items",
-            json!({"repo":repo,"items":[
+            json!({"repo":repo,"quiet":true,"items":[
                 {"path":"f","id":"end"},
                 {"path":"f","id":"named","section":"low"}
             ]}),
@@ -5715,7 +5731,7 @@ fn sections_through_cli_and_mcp() {
         assert_eq!(appended["items"][7]["id"], "end");
         let updated = agent.call(
             "set_reading_list",
-            json!({"repo":repo,"title":"Again","items":[{"id":"a","path":"f","section":"Other"}]}),
+            json!({"repo":repo,"quiet":true,"title":"Again","items":[{"id":"a","path":"f","section":"Other"}]}),
         );
         assert_eq!(updated["items"][1]["id"], "mine");
         let owner = home.owner("get_reading_list", json!({"repo":repo}));
@@ -5728,7 +5744,7 @@ fn sections_through_cli_and_mcp() {
         );
         let kept = agent.call(
             "set_reading_list",
-            json!({"repo":repo,"title":"Empty","items":[]}),
+            json!({"repo":repo,"quiet":true,"title":"Empty","items":[]}),
         );
         assert_eq!(kept["items"].as_array().unwrap().len(), 1);
         assert_eq!(kept["items"][0]["id"], "mine");
@@ -5752,7 +5768,7 @@ fn owner_inbox_actions_and_removal_on_both_lists() {
     let id = &review["review_id"];
     agent.call(
         "set_reading_list",
-        json!({"repo":repo,"title":"List","items":items}),
+        json!({"repo":repo,"quiet":true,"title":"List","items":items}),
     );
     let inbox = || home.owner("inbox", json!({}));
     assert_eq!(inbox()["queue"][0]["review"]["id"], *id);

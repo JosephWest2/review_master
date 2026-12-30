@@ -53,8 +53,8 @@ Gemini CLI. If you manage those files with a dotfile manager, keep the entries i
 source too.
 
 Ask an agent to submit the change with a short reading list, explain why each range matters
-and wait for feedback. An agent can also show a location, create a guided tour or leave
-annotations in the open viewer. The [agent reference](docs/agents.md) says which operations
+and wait for feedback. An agent can also show a location, explain a code base with a
+reading list or leave annotations in the open viewer. The [agent reference](docs/agents.md) says which operations
 MCP and the command line offer.
 
 ## Try it
