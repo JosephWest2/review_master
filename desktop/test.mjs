@@ -7,6 +7,7 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   rmSync,
   writeFileSync,
@@ -15,6 +16,7 @@ import { createServer as createPages } from "node:http";
 import { connect, createServer } from "node:net";
 import { join } from "node:path";
 import { test } from "node:test";
+import { setTimeout as wait } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { _electron, chromium } from "playwright-core";
@@ -326,6 +328,88 @@ function troublePage(when) {
       limit();
     }),
   );
+}
+
+// Two installations of the settings and data side by side, as a trial copy has them.
+async function startedByCommand(root, env, rvw) {
+  const homes = ["one", "two"].map((name) => {
+    const home = join(root, name);
+    const own = { ...env, AGENT_KEY: "hidden" };
+    for (const key of ["HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_RUNTIME_DIR"]) {
+      own[key] = join(home, key);
+      mkdirSync(own[key], { recursive: true, mode: 0o700 });
+    }
+    const folder = join(home, "folder");
+    mkdirSync(folder);
+    writeFileSync(join(folder, `${name}.txt`), "First\nSecond\n");
+    const options = { env: own, cwd: folder, encoding: "utf8", timeout: 40_000 };
+    const run = async (...args) => (await promisify(execFile)(rvw, args, options)).stdout;
+    const place = [{ path: `${name}.txt`, lines: [2, 2], quote: "Second" }];
+    const show = async () => JSON.parse(await run("show", "--locations", JSON.stringify(place)));
+    return { name, run, show, launch: join(own.HOME, "launch") };
+  });
+  const until = async (what, check) => {
+    const end = Date.now() + 15_000;
+    for (;;) {
+      const found = await check();
+      if (found) return found;
+      assert.ok(Date.now() < end, `Waited for ${what}`);
+      await wait(50);
+    }
+  };
+  const lock = (home) => join(home.data, "desktop/SingletonLock");
+  const pid = (home) => {
+    try {
+      return Number(readlinkSync(lock(home)).split("-").at(-1));
+    } catch {}
+  };
+  const alive = (id) => {
+    try {
+      return process.kill(id, 0);
+    } catch {}
+  };
+  const close = async (id) => {
+    process.kill(id);
+    await until("the app to close", () => !alive(id));
+  };
+  // The page itself says what is on screen.
+  const reads = ({ name, run }, view) =>
+    until(`${name}.txt on screen`, async () => {
+      const context = JSON.parse(await run("context", "--view", view));
+      return context.file === `${name}.txt` && context.visible;
+    });
+  try {
+    const shown = await Promise.all(
+      homes.flatMap((home) => [home.show(), home.run("open"), home.run("open", "rv_1")]),
+    );
+    for (const home of homes) {
+      home.data = JSON.parse(await home.run("desktop"));
+      assert.ok(alive(pid(home)));
+    }
+    assert.notEqual(pid(homes[0]), pid(homes[1]));
+    assert.equal(shown.filter((text) => /in the Review Master window/.test(text)).length, 4);
+    const [first] = homes;
+    const id = pid(first);
+    await reads(first, (await first.show()).view);
+    assert.equal(pid(first), id);
+    if (!mac) assert.doesNotMatch(readFileSync(`/proc/${id}/environ`, "utf8"), /AGENT_KEY/);
+    await close(id);
+    // The next page gets a new window at once.
+    const started = performance.now();
+    const { view } = await first.show();
+    const took = performance.now() - started;
+    assert.notEqual(pid(first), id);
+    await reads(first, view);
+    for (const home of homes) assert.ok(!existsSync(home.launch), "a browser opened");
+    return took;
+  } finally {
+    for (const home of homes) {
+      home.data ??= JSON.parse(await home.run("desktop"));
+      const id = pid(home);
+      if (id && alive(id)) await close(id);
+      await home.run("stop");
+    }
+  }
 }
 
 // A person who starts the app from an icon sees only the box. The stand-in for it
@@ -1077,6 +1161,7 @@ async function installed(t, part, pages, phase) {
   };
   if (part === "2") {
     await openTab();
+    cli("config", "set", "browser.open=true");
     cli("open", "--browser");
     await pairBrowser();
     await tab.locator(".launcher .queue h2").waitFor();
@@ -1646,6 +1731,7 @@ async function installed(t, part, pages, phase) {
     await page.waitForTimeout(3000);
     const runs = [await placementProbe(page, code.review, window, phase, "desktop")];
     // With the window closed, links open in the browser.
+    cli("config", "set", "browser.open=true");
     await app.close();
     app = null;
     installMain(original);
@@ -2239,7 +2325,8 @@ async function installed(t, part, pages, phase) {
   await updatedWhileOpen(phase, relaunch, { root, env, rvw, data, origin, folder: plain, left });
   app = null;
   phase("browser review");
-  // With the window closed the link and the CLI work in the browser alone.
+  cli("config", "set", "browser.open=true");
+  // With the window closed and the setting on, the link and the CLI work in the browser alone.
   await tab.clearPageErrors();
   await clickedNames(tab, code.review);
   await tab.goto(code.review.items[0].url);
@@ -2272,6 +2359,7 @@ async function installed(t, part, pages, phase) {
   code.withdraw();
   const before = sessions().length;
   phase("desktop relaunch and revocation");
+  cli("config", "set", "browser.open=false");
   env.RVW_PORT = "invalid"; // a running daemon's reported origin is authoritative
   // Only the first zoom keys come from this file.
   rmSync(join(resources, "app/shortcuts.json"));
@@ -2298,6 +2386,14 @@ async function installed(t, part, pages, phase) {
   app = null;
   assert.deepEqual(outside, [], "the app connected to other machines");
   env.RVW_PORT = "0";
+  phase("app started by a command");
+  installMain(
+    `for (const [name, value] of [["password-store", "basic"], ["use-mock-keychain"]])
+       require("electron").app.commandLine.appendSwitch(name, value);
+     ${original}`,
+  );
+  const took = await startedByCommand(root, env, rvw);
+  t.diagnostic(`Command to the page in an app that it starts ${took.toFixed(0)} ms`);
   phase("desktop refused start");
   await refusedStart(t, root, env, executablePath, (rvw) =>
     installMain(
@@ -2308,7 +2404,7 @@ async function installed(t, part, pages, phase) {
   );
 }
 
-// No window has been open here, so links and the command use the browser alone.
+// No window has been open here and the setting is on, so links and the command use the browser alone.
 async function reviewsInBrowser(
   t,
   phase,

@@ -43,7 +43,11 @@ pub fn directory() -> Result<PathBuf> {
 }
 
 pub fn startup_lock(dir: &Path) -> Result<File> {
-    let path = dir.join("startup.lock");
+    lock(dir, "startup.lock")
+}
+
+pub fn lock(dir: &Path, name: &str) -> Result<File> {
+    let path = dir.join(name);
     let mut options = File::options();
     options.create(true).truncate(false).write(true);
     let lock = using("open", &path, options.open(&path))?;

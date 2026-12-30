@@ -18,6 +18,7 @@ macro_rules! note {
     }};
 }
 
+mod app;
 mod client;
 mod control;
 mod daemon;
@@ -287,7 +288,7 @@ fn cli() -> Command {
         .arg(
             flag("browser")
                 .requires("path")
-                .help("Open the path in a browser"),
+                .help("Open the path in a browser instead of the app"),
         )
         .subcommand(Command::new("stop").about("Stop the local daemon"))
         .subcommand(Command::new("mcp").about("Serve review tools over stdio"))
@@ -298,19 +299,26 @@ fn cli() -> Command {
         )
         .subcommand(
             Command::new("install")
-                .about("Add the MCP server to detected clients and pair the browser")
+                .about("Add the MCP server to detected clients")
                 .arg(flag("dry-run")),
         )
         .subcommand(
             Command::new("open")
-                .about("Open the queue or a review in the running window or browser")
-                .arg(flag("browser").help("Always pair and open the browser"))
+                .about("Open the queue or a review in the desktop app")
+                .arg(flag("browser").help("Pair and open a browser instead"))
                 .arg(flag("without-stylesheet").help("Leave out your own CSS in this window"))
                 .arg(Arg::new("review")),
         );
     let mut list = Command::new("reading-list")
         .subcommand_required(true)
-        .about("Manage the repository reading list");
+        // In the overview it stands for the whole group.
+        .about(
+            OPERATIONS
+                .iter()
+                .find(|op| op.action == Action::SetList)
+                .map(|op| settings.description(op))
+                .unwrap_or_default(),
+        );
     let mut index = Command::new("index")
         .subcommand_required(true)
         .about("Build, attach or remove precise navigation indexes")
@@ -427,7 +435,8 @@ fn arguments(op: &Operation, m: &ArgMatches) -> Result<Value> {
                 | "claim"
                 | "release"
                 | "modified"
-                | "tour"
+                | "replace"
+                | "quiet"
                 | "clear"
                 | "discard"
                 | "close"
@@ -595,6 +604,13 @@ async fn run() -> Result<ExitCode> {
             && takes_input()
         {
             let tip = "to read the request from a file, use '--input <file>'";
+            e.insert(
+                ContextKind::Suggested,
+                ContextValue::StyledStrs(vec![tip.into()]),
+            );
+        }
+        if e.get(ContextKind::InvalidArg) == Some(&ContextValue::String("--tour".into())) {
+            let tip = rvw_server::operations::TOUR;
             e.insert(
                 ContextKind::Suggested,
                 ContextValue::StyledStrs(vec![tip.into()]),

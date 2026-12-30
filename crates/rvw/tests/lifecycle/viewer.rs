@@ -1446,7 +1446,15 @@ fn index_build_fetches_the_indexer_and_attaches_through_both_interfaces() {
     });
     fs::write(&opener, "#!/bin/sh\nexit 0\n").unwrap();
     fs::set_permissions(&opener, fs::Permissions::from_mode(0o755)).unwrap();
-    let open = || success(h.agent().env("PATH", &git).arg(".").output().unwrap());
+    let open = || {
+        success(
+            h.agent()
+                .env("PATH", &git)
+                .args([".", "--browser"])
+                .output()
+                .unwrap(),
+        )
+    };
     let text = open();
     assert!(text.contains("Precise index attached."), "{text}");
     assert!(!text.contains("rustup"));
@@ -1510,7 +1518,13 @@ fn index_build_fetches_the_indexer_and_attaches_through_both_interfaces() {
     let stale = open();
     assert!(stale.contains("Missing cargo"), "{stale}");
     let with = std::env::join_paths([&git, &h.root.path().join("bin")]).unwrap();
-    let stale = success(h.agent().env("PATH", with).arg(".").output().unwrap());
+    let stale = success(
+        h.agent()
+            .env("PATH", with)
+            .args([".", "--browser"])
+            .output()
+            .unwrap(),
+    );
     assert!(stale.contains("rvw index build"), "{stale}");
     assert!(
         stale.contains("navigation: Index out of date. g e n erated.rs changed. Def"),

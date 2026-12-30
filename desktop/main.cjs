@@ -53,8 +53,11 @@ async function ask(contents, script) {
 
 const stopped = () => new Reason(`rvw serve stopped. See ${log} and try again.`);
 
-// The data directory, once the daemon runs.
+// The data directory, once the daemon runs. A command that starts the app has a daemon
+// already and names its directory.
 function start() {
+  const given = app.commandLine.getSwitchValue("rvw-data");
+  if (given) return given;
   const rvw = join(process.resourcesPath, "rvw");
   try {
     return JSON.parse(execFileSync(rvw, ["desktop"], { encoding: "utf8", stdio: "pipe" }));
@@ -87,9 +90,9 @@ async function greet(data) {
   const { value: build } = await lines.next();
   const { value, done } = await lines.next();
   if (done) return null;
-  const { origin, ticket } = JSON.parse(value);
+  const { origin, ticket, asked } = JSON.parse(value);
   if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(origin)) throw Error();
-  return { socket, closed, lines, build, origin, ticket };
+  return { socket, closed, lines, build, origin, ticket, asked };
 }
 
 // The daemon that takes the place of one that ended. `rvw` leaves a mark when it
@@ -138,8 +141,8 @@ function restrict(contents, origin, connected, ready) {
     }
     answer({ cancel: !own || !connected() });
   });
-  session.webRequest.onBeforeSendHeaders(({ requestHeaders, resourceType }, answer) => {
-    if (resourceType === "mainFrame") requestHeaders["X-Rvw-Window"] = "1";
+  session.webRequest.onBeforeSendHeaders(({ requestHeaders }, answer) => {
+    requestHeaders["X-Rvw-Window"] = "1";
     answer({ requestHeaders });
   });
   const external = (url) => {
@@ -440,6 +443,8 @@ async function run() {
   }
 
   let last;
+  // The page that a command waits for. It opens first.
+  let asked;
   // Queue launches even while the first window is still pairing.
   const initialized = Promise.withResolvers();
   let queue = initialized.promise;
@@ -452,7 +457,7 @@ async function run() {
       ) {
         path = url.pathname;
       }
-      if (first) path ??= last.path ?? "/";
+      if (first) path = asked ?? path ?? last.path ?? "/";
       let how;
       if (path) {
         const page = webURL(origin + path);
@@ -477,7 +482,11 @@ async function run() {
   const opened = show({ link, first: true });
   app.on("second-instance", (_event, _argv, _cwd, data) => show({ link: data.link }).catch(fail));
   app.on("activate", () => show().catch(fail));
-  app.on("window-all-closed", () => app.quit());
+  app.on("window-all-closed", () => {
+    // Another start that comes now finds no window, and is not told of an error.
+    leaving = true;
+    app.quit();
+  });
 
   let started = false;
   let connected = false;
@@ -505,6 +514,7 @@ async function run() {
   if (!first) throw stopped();
   follow(first);
   const { origin } = first;
+  if (first.asked) asked = (await first.lines.next()).value;
 
   await app.whenReady();
   Menu.setApplicationMenu(null);
@@ -624,6 +634,7 @@ async function run() {
   let news;
   const tell = () => news && !window.isDestroyed() && window.webContents.send(...news);
   window.webContents.on("did-finish-load", tell);
+  if (asked) first.socket.write("+");
   for (let next = first; next; ) {
     for await (const path of next.lines) {
       // This load can wait for the next daemon, which is looked for below.
