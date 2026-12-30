@@ -1104,7 +1104,7 @@ export async function repositoryIndexes(page, fixture) {
   // The shared fixture's policy and index pin notices can cover panel buttons.
   const dismiss = page
     .locator(".messages > div")
-    .filter({ hasText: /Policy warning|index\.rust/ })
+    .filter({ hasText: /Policy warning|changed \S+ release/ })
     .getByRole("button", { name: "Dismiss" })
     .first();
   try {
