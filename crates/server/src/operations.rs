@@ -533,6 +533,7 @@ impl Operation {
                 "opening",
                 "offered",
                 "not_shown",
+                "next",
                 "standing_instructions",
             ],
             Action::Context | Action::Show | Action::Annotate => &[
@@ -547,6 +548,7 @@ impl Operation {
                 "files",
                 "file",
                 "note",
+                "entry",
                 "visible",
                 "selection",
                 "target",
@@ -565,7 +567,7 @@ impl Operation {
                 ("compare", _) => json!(["string", "integer"]),
                 ("file" | "head_commit" | "base_commit", _) => json!(["string", "null"]),
                 ("note", _) if self.viewer() => json!(["string", "null"]),
-                ("visible" | "selection" | "target", _) => json!(["object", "null"]),
+                ("entry" | "visible" | "selection" | "target", _) => json!(["object", "null"]),
                 ("undo_of", _) => json!(["integer", "null"]),
                 ("id" | "documents" | "occurrences" | "skipped" | "retry_after_ms", _) => {
                     json!("integer")
@@ -604,6 +606,10 @@ impl Operation {
             schema["properties"]["offered"]["description"] = json!(
                 "The person is typing in the window, or has a review open and this is a repository's reading list, so this is not on screen yet. A notice there offers it. With opening, the view ends if the notice goes and nobody opened it. Otherwise get_context says in not_shown whether it still waits."
             );
+        }
+        if self.viewer() {
+            schema["properties"]["entry"]["description"] =
+                json!("The reading list's entry that is open, with its note in note.");
         }
         if matches!(self.action, Action::SetList | Action::Add) {
             schema["properties"]["not_shown"]["description"] =

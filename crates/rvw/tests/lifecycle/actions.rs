@@ -419,16 +419,20 @@ fn a_reading_list_opens_at_its_first_entry() {
     // Nothing is open, and nothing has to be.
     let quiet = call(&[&set[..], &["--quiet"]].concat());
     assert_eq!(quiet["view"], Value::Null);
+    assert_eq!(quiet["next"], Value::Null);
     assert!(!opened.exists());
     // The list is saved, whatever becomes of the window.
     fs::write(root.join("fails"), "").unwrap();
     let failed = call(&set);
     assert!(failed["not_shown"].is_string(), "{failed}");
     assert_eq!(failed["opening"], Value::Null);
+    assert_eq!(failed["next"], Value::Null);
     assert_eq!(call(&["reading-list", "get"])["title"], "Key files");
     fs::remove_file(root.join("fails")).unwrap();
     let list = call(&set);
     assert_eq!(list["opening"], true, "{list}");
+    let next = "This is on screen now";
+    assert!(list["next"].as_str().unwrap().starts_with(next), "{list}");
     assert_eq!(list["view"], launch_handle(&opened));
     // The next one goes to the window that is there.
     let more = json!([{"path":"f","id":"more","section":"Later"}]).to_string();
@@ -443,6 +447,7 @@ fn a_reading_list_opens_at_its_first_entry() {
         (&added["view"], &added["opening"]),
         (&list["view"], &json!(false))
     );
+    assert!(added["next"].as_str().unwrap().starts_with(next), "{added}");
     // In a review it would have nowhere to go.
     let review = call(&["submit", "--head", "HEAD", "--items", &items]);
     let id = review["review_id"].as_str().unwrap();
@@ -460,6 +465,90 @@ fn a_reading_list_opens_at_its_first_entry() {
         error["message"].as_str().unwrap().contains("quiet"),
         "{error}"
     );
+}
+
+/// The reply is about the screen after the show, and not before it.
+#[test]
+fn a_show_in_the_open_entry_keeps_it_and_the_reply_says_so() {
+    let h = launch_fixture("exit 0");
+    fs::write(h.root.path().join("repo/g"), "one\ntwo\nthree\n").unwrap();
+    let call = |args: &[&str]| {
+        let path = h.root.path();
+        parse(&success(
+            h.agent().env("PATH", path).args(args).output().unwrap(),
+        ))
+    };
+    let items = r#"[{"path":"g","id":"a","lines":[[1,2]],"note":"Why"}]"#;
+    let set = [
+        "reading-list",
+        "set",
+        "--title",
+        "Key files",
+        "--items",
+        items,
+    ];
+    let list = call(&set);
+    let shot = h.owner("viewer_start", json!({"view":list["view"]}));
+    let entry = json!({"id":"a","path":"g","lines":[[1,2]]});
+    let report = |n: u32, ack: u32, writing: bool| {
+        h.owner(
+            "viewer_state",
+            json!({"view":list["view"],"report":n,"ack":ack,"active":true,"writing":writing,
+                "context":{"snapshot":shot,"files":{},"file":"g","note":"Why","entry":entry,
+                    "visible":{"lines":[1,3]}}}),
+        );
+    };
+    let show = |path: &str, line: u32| {
+        let at = json!([{"path":path,"lines":[line,line]}]).to_string();
+        call(&["show", "--locations", &at])
+    };
+    report(1, 1, false);
+    let inside = show("g", 2);
+    assert_eq!(
+        json!([
+            inside["file"],
+            inside["note"],
+            inside["entry"],
+            inside["visible"]
+        ]),
+        json!(["g", "Why", entry, null])
+    );
+    // It is right also while the window has not answered the last one.
+    for (path, line) in [("g", 3), ("f", 1)] {
+        let away = show(path, line);
+        assert_eq!(
+            json!([away["file"], away["note"], away["entry"]]),
+            json!([path, null, null])
+        );
+    }
+    // Whoever writes stays where they are.
+    report(2, 4, true);
+    let offered = show("f", 1);
+    assert_eq!(
+        json!([offered["offered"], offered["file"], offered["note"]]),
+        json!([true, "g", "Why"])
+    );
+}
+
+/// Without a name the call fails, so the help says it first.
+#[test]
+fn help_says_which_commands_need_a_session_name() {
+    let h = Home::repo();
+    let needs = |args: &[&str]| {
+        let help = success(h.command().args(args).arg("--help").output().unwrap());
+        help.contains("Needed here, or in RVW_SESSION")
+    };
+    for args in [
+        &["reading-list", "set"][..],
+        &["add-items"],
+        &["wait"],
+        &["reply"],
+    ] {
+        assert!(needs(args), "{args:?}");
+    }
+    for args in [&["show"][..], &["submit"], &["reading-list", "get"]] {
+        assert!(!needs(args), "{args:?}");
+    }
 }
 
 #[test]
