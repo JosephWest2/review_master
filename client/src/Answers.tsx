@@ -468,6 +468,13 @@ export const summaryTexts = ({
   response?.note ?? "",
 ];
 
+// Whether the agent says anything there of why the change is needed.
+export const explains = ({ revision: r, since }: View) =>
+  [
+    ...[r.why, r.summary, r.notes_why, r.notes],
+    ...since.flatMap((sent) => [sent.why, sent.notes]),
+  ].some((text) => text.trim());
+
 // Two different things: what changed since a revision, and a revision itself.
 function Revisions(props: {
   view: View;
