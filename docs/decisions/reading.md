@@ -28,7 +28,7 @@ these.
 target. A selection or a clicked name overrides the pointer until you click away or press Esc. After a
 jump the arrow keys move the target, so the viewer can be used without a mouse.
 
-**Status.** Accepted 2026-12-19. Built except the symbols list.
+**Status.** Accepted 2026-12-19. Built. The symbols list is the box of D42.
 
 **Reason.** Nothing is typed into the code here, so a cursor would only be a second pointer to move to
 where the eyes already are.
@@ -198,3 +198,21 @@ feature had to be built again and differed a little.
 **Alternatives.** Letting Peek stay open: a second renderer to keep equal. A selected name that keeps the
 keys across panes: `v` in the second pane would open the clicked name again. Layouts in the second pane:
 a definition has one side.
+
+## D42: A name is found in the parser's index
+
+**Decision.** One box finds functions, classes, methods, types and constants in all files or in the open
+one. The daemon searches its parser index for each key that is typed, and keeps no other list of names.
+While files are still to come it says so, and an empty answer says which files it is about.
+
+**Status.** From the owner 2026-12-30 ([#1235](https://github.com/JosephWest2/review_master/issues/1235)):
+one box for both. The rest is built and proposed.
+
+**Reason.** A large project has 800,000 such names. The index holds them already, and reading them all
+takes less than a tenth of a second ([budgets.md](../budgets.md)).
+
+**What would change it.** Projects where typing gets slow.
+
+**Alternatives.** All names in the page, as *Find a file* has all paths: tens of megabytes to send and to
+keep. A sorted copy in the daemon: more memory for each project. A precise index: it has no better kinds,
+and only some projects have one. A list in a side panel: the owner chose the box.
