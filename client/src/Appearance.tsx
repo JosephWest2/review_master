@@ -33,16 +33,16 @@ export function appearance(
 
   // A repository can have its own. Without one, or if it is gone, the
   // window's value counts.
-  async function own(setting: string, repo: string) {
-    if (!repo) return;
+  async function own(repo: string) {
+    if (!repo) return [];
     try {
       const { settings } = await request<{ settings: Setting[] }>(
-        "get_setting",
-        { setting, repo },
+        "find_settings",
+        { keys: ["viewer.tab_width", GLOW], repo },
       );
-      return settings[0];
+      return settings;
     } catch {
-      return;
+      return [];
     }
   }
 
@@ -51,12 +51,11 @@ export function appearance(
     const id = ++version;
     const initial = id === 1 ? readSizes() : undefined;
     try {
-      const [{ settings: rows, ...file }, tab, glow] = await Promise.all([
+      const [{ settings: rows, ...file }, ours] = await Promise.all([
         request<{ settings: Setting[] } & FileState>("find_settings", {
           query: "appearance",
         }),
-        own("viewer.tab_width", repo()),
-        own(GLOW, repo()),
+        own(repo()),
       ]);
       initial?.(rows);
       if (id !== version) return;
@@ -66,7 +65,9 @@ export function appearance(
           .filter((s) => previewed.includes(s.group) && s.control)
           .map((s) => [s.key, s]),
       );
-      const setting = (key: string) => current.get(key)?.value;
+      const here = (key: string) =>
+        ours.find((s) => s.key === key) ?? current.get(key);
+      const setting = (key: string) => here(key)?.value;
       const scheme = (key: string, light: boolean): Scheme => ({
         theme: String(setting(key)),
         colors: {
@@ -77,7 +78,7 @@ export function appearance(
               .map((s) => [(s.accepted as Colors).property, cssColor(s)]),
           ),
           // One for both schemes.
-          glow: cssColor(glow ?? current.get(GLOW)),
+          glow: cssColor(here(GLOW)),
         },
       });
       holdMotion();
@@ -124,7 +125,7 @@ export function appearance(
           // 0 is the whole width of the pane. Less than 40 reads as 40.
           "document-width": columns ? `${Math.max(40, columns)}ch` : "100cqw",
           "card-lines": String(setting("viewer.card_lines")),
-          "tab-width": String(tab?.value ?? setting("viewer.tab_width")),
+          "tab-width": String(setting("viewer.tab_width")),
           "interface-font": font("viewer.interface_font"),
           "code-font": font("viewer.code_font"),
         },
