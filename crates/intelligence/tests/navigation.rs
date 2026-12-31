@@ -6208,3 +6208,175 @@ fn the_names_of_skipped_stylesheets_leave_room_for_those_of_code() {
         Answer::Matches { .. }
     ));
 }
+
+/// What a person can look for in each language, in the order of the file.
+#[test]
+fn the_names_of_a_file_are_its_functions_types_and_constants() {
+    for (path, source, names) in [
+        (
+            "a.rs",
+            "const LIMIT: u8 = 1;\nstruct Store { path: u8 }\nenum Shape { Round }\nimpl Store {\n fn load(&self) { let local = 1; fn nested() {} }\n}\nmacro_rules! mac { () => {} }\nmod inner { }\n",
+            "LIMIT constant, Store struct, Shape enum, Shape::Round constant, Store::load method, mac macro",
+        ),
+        (
+            "a.ts",
+            "const LIMIT = 1;\nexport const go = async (a: number) => { const inner = () => 1; };\nlet count = 0;\ninterface Shape {\n area(): number;\n}\nclass Store {\n path = 1;\n load(id: string) {}\n keep = () => 1;\n}\nfunction main<T>(a: T) {}\n",
+            "LIMIT constant, go function, Shape interface, Shape.area method, Store class, Store.load method, Store.keep function, main function",
+        ),
+        (
+            "a.py",
+            "LIMIT = 1\nlogger = get()\nclass Store:\n    def load(self, id):\n        self.x = 1\n        def nested(): pass\n",
+            "LIMIT constant, Store class, Store.load method",
+        ),
+        (
+            "a.go",
+            "package a\nconst Limit = 1\nvar count int\ntype Store struct { path string }\nfunc (s *Store) Load() { x := 1 }\nfunc main() {}\n",
+            "Limit constant, Store struct, Store.Load method, main function",
+        ),
+        (
+            "a.c",
+            "#define MAX 1\nstruct list { int v; };\nenum color { RED };\nint count;\nint outside(int a);\nstatic int load(int a) { int local; return 1; }\n",
+            "MAX macro, list struct, color enum, color.RED constant, outside declaration, load function",
+        ),
+        (
+            "a.cpp",
+            "class Store {\n  void load();\n  void (*back)(int);\n  int p;\n};\nvoid Store::load() {}\nint main() {}\n",
+            "Store class, Store::load method, main function",
+        ),
+        (
+            "A.java",
+            "class A {\n static final int LIMIT = 1;\n int p;\n void load(int a) { int l; }\n interface Shape { int area(); }\n}\n",
+            "A class, A.LIMIT constant, A.load method, A.Shape interface, Shape.area method",
+        ),
+        (
+            "a.cs",
+            "class Store {\n const int Limit = 1;\n int p;\n string Path { get; set; }\n void Load(int a) { int l; }\n}\nrecord Point(int X);\n",
+            "Store class, Store.Limit constant, Store.Load method, Point record",
+        ),
+        (
+            "a.php",
+            "<?php\nconst LIMIT = 1;\nfunction main($a) { $l = 1; }\ntrait Can {\n const K = 1;\n private $p;\n function go() {}\n}\n",
+            "LIMIT constant, main function, Can trait, Can::K constant, Can::go method",
+        ),
+        ("a.css", ".box { --main: 1px }", ""),
+    ] {
+        let mut index = Index::default();
+        add(&mut index, path, source, false);
+        let (found, total) = index.find("", Some(path), 100);
+        let found: Vec<_> = found
+            .iter()
+            .map(|f| format!("{} {}", f.name, f.kind))
+            .collect();
+        assert_eq!(found.join(", "), names, "{path}");
+        assert_eq!(total, found.len());
+        assert_eq!(index.reads(path), !names.is_empty());
+    }
+}
+
+/// As in *Find a file*, whose checks are in `client/tests/fuzzy.test.js`.
+#[test]
+fn names_match_by_words_in_any_order_and_the_best_come_first() {
+    let mut index = Index::default();
+    let sources = [
+        (
+            "a.py",
+            "class SessionMiddleware:\n    def load(self): pass\nclass Sessions: pass\n",
+        ),
+        (
+            "b.py",
+            "def session_load(): pass\ndef mission(): pass\ndef Load(): pass\n",
+        ),
+        ("c.py", "class SessionMiddleware: pass\ndef größe(): pass\n"),
+    ];
+    for (path, source) in sources {
+        add(&mut index, path, source, false);
+    }
+    let first = |query: &str| {
+        let (found, total) = index.find(query, None, 2);
+        let marks: String = found.first().map_or("".into(), |f| {
+            let marked = |(i, _): &(usize, char)| f.marks.contains(&(*i as u32));
+            f.name
+                .chars()
+                .enumerate()
+                .filter(marked)
+                .map(|(_, c)| c)
+                .collect()
+        });
+        let found: Vec<_> = found
+            .iter()
+            .map(|f| format!("{} {}", f.path, f.name))
+            .collect();
+        (found.join(", "), marks, total)
+    };
+    for (query, found, marks, total) in [
+        ("sessions", "a.py Sessions", "Sessions", 1),
+        (
+            "middle ses",
+            "a.py SessionMiddleware, c.py SessionMiddleware",
+            "SesMiddle",
+            3,
+        ),
+        (
+            "SM",
+            "a.py SessionMiddleware, c.py SessionMiddleware",
+            "SM",
+            3,
+        ),
+        (
+            "load middleware",
+            "a.py SessionMiddleware.load",
+            "Middlewareload",
+            1,
+        ),
+        ("Load", "b.py Load", "Load", 1),
+        ("load", "b.py Load, a.py SessionMiddleware.load", "Load", 3),
+        (
+            "sload",
+            "b.py session_load, a.py SessionMiddleware.load",
+            "sload",
+            2,
+        ),
+        ("GRÖ", "", "", 0),
+        ("grö", "c.py größe", "grö", 1),
+        ("nothing", "", "", 0),
+        ("'sload", "", "", 0),
+        ("^load", "b.py Load, a.py SessionMiddleware.load", "Load", 2),
+        ("ion$", "b.py mission", "ion", 1),
+        ("load !session", "b.py Load", "Load", 1),
+    ] {
+        assert_eq!(first(query), (found.into(), marks.into(), total), "{query}");
+    }
+}
+
+#[test]
+fn only_what_the_changed_files_no_longer_have_is_removed() {
+    let (mut head, mut base) = (Index::default(), Index::default());
+    add(
+        &mut base,
+        "a.py",
+        "def stays(): pass\ndef moves(): pass\ndef goes(): pass\n",
+        true,
+    );
+    add(
+        &mut base,
+        "old.py",
+        "class Named:\n    def deep(self): pass\n",
+        true,
+    );
+    add(&mut base, "same.py", "def goes(): pass\n", false);
+    add(&mut head, "a.py", "def stays(): pass\n", true);
+    add(&mut head, "b.py", "def moves(): pass\n", true);
+    add(
+        &mut head,
+        "new.py",
+        "class Named:\n    def deep(self): pass\n",
+        true,
+    );
+    add(&mut head, "same.py", "def goes(): pass\n", false);
+    let (found, total) = base.find_removed(&head, "", None, 10);
+    let found: Vec<_> = found
+        .iter()
+        .map(|f| (f.path, &*f.name, f.removed))
+        .collect();
+    assert_eq!((found, total), (vec![("a.py", "goes", true)], 1));
+}

@@ -1086,6 +1086,7 @@ impl Subject {
             "names": found,
             "total": total,
             "pending": pending,
+            "incomplete": head.incomplete && !pending,
             "unread": match path {
                 Some(path) => usize::from(head.left_out(path).is_some()),
                 None => head.unread_count(),
@@ -1532,6 +1533,34 @@ mod tests {
     const NEW: (&str, &[u8]) = ("new.ts", b"export const more = 1;\n");
     const LIB: (&str, &[u8]) = ("lib.ts", b"export function price() {}\n");
     const USE: (&str, &[u8]) = ("use.ts", b"import { price } from './lib';\nprice();\n");
+
+    #[test]
+    fn a_name_that_was_not_read_yet_is_not_said_to_be_missing() {
+        let large = "// long\n".repeat(200_000);
+        let files = [LIB, ("notes.txt", b"price"), ("large.ts", large.as_bytes())];
+        let mut reading = Reading::open(&files, Duration::from_secs(60), true);
+        let ask = |reading: &Reading, query: &str, path: Option<&str>| -> Value {
+            let names = json!({"query":query,"path":path});
+            let bytes = reading.job.symbols(&decode(names).unwrap()).unwrap();
+            serde_json::from_slice(&bytes).unwrap()
+        };
+        let early = ask(&reading, "price", None);
+        assert_eq!(json!([early["names"], early["pending"]]), json!([[], true]));
+        reading.step();
+        let found = ask(&reading, "price", None);
+        assert_eq!(found["names"][0]["path"], "lib.ts");
+        assert_eq!(
+            json!([found["total"], found["pending"], found["unread"]]),
+            json!([1, false, 1])
+        );
+        assert_eq!(ask(&reading, "", Some("lib.ts"))["reads"], true);
+        assert_eq!(ask(&reading, "", Some("notes.txt"))["reads"], false);
+        let left_out = ask(&reading, "", Some("large.ts"));
+        assert_eq!(
+            json!([left_out["reads"], left_out["unread"]]),
+            json!([true, 1])
+        );
+    }
 
     #[test]
     fn a_file_that_ran_out_of_time_says_so_and_comes_back() {

@@ -23,6 +23,8 @@ interface Reply {
   pending: boolean;
   // Files that a limit left out.
   unread: number;
+  // Not all files could be read, and nobody knows how many.
+  incomplete: boolean;
   // Whether the parser reads the names in the file.
   reads: boolean;
 }
@@ -124,7 +126,11 @@ export function Symbols(props: {
     if (here() && found.unread)
       return "The names in this file are not known. It is too large or took too long.";
     if (here()) return "No matching names in this file";
-    const left = found.unread ? ` ${found.unread} of them were not read.` : "";
+    const left = found.unread
+      ? ` ${found.unread} of them were not read.`
+      : found.incomplete
+        ? " Not all of them could be read."
+        : "";
     return `No matching names in the files of languages that the parser reads.${left}`;
   };
   const hint = () => {

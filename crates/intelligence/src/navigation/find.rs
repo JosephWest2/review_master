@@ -117,9 +117,40 @@ struct Term {
     // The same in bytes, for the first look at each name.
     bytes: Option<Vec<u8>>,
     sensitive: bool,
+    prefix: bool,
+    suffix: bool,
+    exclude: bool,
+    // Letter for letter.
+    literal: bool,
 }
 
 impl Term {
+    /// `'word`, `^word`, `word$` and `!word` mean what they do in *Find a file*.
+    fn new(raw: &str) -> Self {
+        let marked = |raw: &mut &str, mark: char| {
+            let rest = raw.strip_prefix(mark).filter(|rest| !rest.is_empty());
+            *raw = rest.unwrap_or(raw);
+            rest.is_some()
+        };
+        let mut word = raw;
+        let exclude = marked(&mut word, '!');
+        let prefix = marked(&mut word, '^');
+        let exact = !prefix && marked(&mut word, '\'');
+        let end = word
+            .strip_suffix('$')
+            .filter(|rest| !rest.is_empty() && !exact);
+        let suffix = end.is_some();
+        let word = end.unwrap_or(word);
+        Self {
+            word: word.chars().collect(),
+            bytes: word.is_ascii().then(|| word.into()),
+            sensitive: word.chars().any(|c| lower(c) != c),
+            prefix,
+            suffix,
+            exclude,
+            literal: prefix || suffix || exact || exclude,
+        }
+    }
     fn is(&self, c: char, wanted: char) -> bool {
         c == wanted || !self.sensitive && lower(c) == wanted
     }
@@ -162,12 +193,14 @@ struct Hit {
 const NONE: u32 = u32::MAX;
 
 /// Whether a word starts at a letter, which then counts for more.
-fn bonus(text: &[char], at: usize) -> i32 {
+fn bonus(text: &[char], base: usize, at: usize) -> i32 {
     let Some(before) = at.checked_sub(1).map(|i| text[i]) else {
         return 10;
     };
     let c = text[at];
-    if !before.is_alphanumeric() {
+    if at == base {
+        9
+    } else if !before.is_alphanumeric() {
         8
     } else if before.is_ascii_lowercase() && c.is_ascii_uppercase()
         || !before.is_ascii_digit() && c.is_ascii_digit()
@@ -189,7 +222,10 @@ fn best(text: &[char], base: usize, term: &Term, hits: &mut Vec<Hit>) -> Option<
         let (mut k, mut gap) = (row.start, None::<usize>);
         winner = None;
         for at in j..text.len() {
-            if !term.is(text[at], wanted) {
+            if !term.is(text[at], wanted)
+                || term.prefix && at != j && at != base + j
+                || term.suffix && at + term.word.len() != text.len() + j
+            {
                 continue;
             }
             while k < row.end && hits[k].at + 1 < at {
@@ -199,7 +235,7 @@ fn best(text: &[char], base: usize, term: &Term, hits: &mut Vec<Hit>) -> Option<
                 }
                 k += 1;
             }
-            let bonus = bonus(text, at);
+            let bonus = bonus(text, base, at);
             let mut hit = Hit {
                 at,
                 score: 16 + 2 * bonus + if at >= base { 4 } else { 0 },
@@ -208,7 +244,7 @@ fn best(text: &[char], base: usize, term: &Term, hits: &mut Vec<Hit>) -> Option<
             };
             if j > 0 {
                 hit.score = i32::MIN;
-                if let Some(g) = gap {
+                if let Some(g) = gap.filter(|_| !term.literal) {
                     hit.score = hits[g].score + 16 + bonus - 3 - (at - hits[g].at - 2) as i32;
                     hit.prev = g as u32;
                 }
@@ -250,13 +286,8 @@ struct Query {
 
 impl Query {
     fn new(text: &str) -> Self {
-        let terms = text.split_whitespace().map(|word| Term {
-            word: word.chars().collect(),
-            bytes: word.is_ascii().then(|| word.into()),
-            sensitive: word.chars().any(|c| lower(c) != c),
-        });
         Self {
-            terms: terms.collect(),
+            terms: text.split_whitespace().map(Term::new).collect(),
         }
     }
     /// Most names fail here, before anything is copied.
@@ -265,7 +296,7 @@ impl Query {
             Some(owner) if !owner.is_empty() => [owner, separator(grammar)],
             _ => ["", ""],
         };
-        (self.terms.iter()).all(|term| term.within([before[0], before[1], name]))
+        (self.terms.iter()).all(|term| term.exclude || term.within([before[0], before[1], name]))
     }
 }
 
@@ -348,9 +379,11 @@ impl Index {
         })
     }
 
-    /// Whether the parser reads the names in this file.
+    /// Whether the parser reads the names in this kind of file. A limit can still have
+    /// left this one out.
     pub fn reads(&self, path: &str) -> bool {
-        (self.paths.get(path)).is_some_and(|&id| self.files[id].symbols.grammar.navigable())
+        let read = |&id: &usize| self.files[id].symbols.grammar.navigable();
+        self.paths.get(path).is_some_and(read) || self.left_out.contains_key(path)
     }
 
     /// How many source files have no names here, because of a limit.
@@ -425,10 +458,16 @@ fn matching<'a>(
                     rank = -(d.pos.min(i32::MAX as u32) as i32);
                 } else {
                     let base = whole(&file.symbols, name, owner, &mut text);
-                    let worth = (query.terms.iter())
-                        .map(|term| Some(best(&text, base, term, &mut hits)?.score))
-                        .sum::<Option<i32>>();
-                    let Some(worth) = worth else { continue };
+                    let worth = query.terms.iter().map(|term| {
+                        let hit = best(&text, base, term, &mut hits);
+                        match term.exclude {
+                            true => hit.is_none().then_some(0),
+                            false => Some(hit?.score),
+                        }
+                    });
+                    let Some(worth) = worth.sum::<Option<i32>>() else {
+                        continue;
+                    };
                     rank += worth;
                 }
                 total += 1;
