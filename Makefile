@@ -11,7 +11,7 @@ lint: client
 	cargo fmt --all --check
 	cargo clippy --locked --workspace --all-targets -- -D warnings
 	npm --prefix client run lint
-	client/node_modules/.bin/biome check --error-on-warnings --indent-style=space --line-width=100 desktop/*.mjs desktop/*.cjs crates/server/src/handoff.js scripts/parser-support-counts.mjs scripts/check-docs.mjs
+	client/node_modules/.bin/biome check --error-on-warnings --indent-style=space --line-width=100 desktop/*.mjs desktop/demo/*.mjs desktop/*.cjs crates/server/src/handoff.js scripts/parser-support-counts.mjs scripts/check-docs.mjs
 	node scripts/parser-support-counts.mjs >/dev/null
 	node scripts/check-docs.mjs
 
@@ -67,3 +67,9 @@ desktop-test: build notices desktop/node_modules/.installed
 acceptance: export RVW_TEST_MAKE := $(MAKE)
 acceptance: desktop/node_modules/.installed
 	$(HEADLESS) node --test desktop/acceptance.mjs
+
+# REHEARSE=1 goes through the story in the app and writes nothing.
+.PHONY: demo
+demo: export REHEARSE := $(REHEARSE)
+demo: build desktop/node_modules/.installed
+	node desktop/demo/story.mjs
