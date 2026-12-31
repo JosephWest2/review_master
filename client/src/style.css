@@ -1247,6 +1247,11 @@ main {
   overflow: auto;
   max-height: 32%;
 }
+/* It wraps with its button. */
+.elsewhere {
+  display: inline-block;
+  white-space: pre;
+}
 /* Over the code, which stays where it is. */
 .otherFiles {
   position: relative;
@@ -2284,9 +2289,25 @@ pre {
   line-height: 1.6;
   margin: auto;
 }
+/* Outside the text, which stays where it is without the mark. */
+.document .md-range:not(tr) {
+  box-shadow:
+    -8px 0 var(--paper),
+    -12px 0 var(--range);
+}
+.document li.md-range {
+  box-shadow:
+    -2em 0 var(--paper),
+    calc(-2em - 4px) 0 var(--range);
+}
+.document tr.md-range > :first-child {
+  box-shadow: inset 4px 0 var(--range);
+}
 .document article > * {
   content-visibility: auto;
   contain-intrinsic-size: auto 2rem;
+  /* Room for the mark on the lines of an entry. */
+  overflow-clip-margin: 2em;
 }
 /* As high as above, where a block keeps the margins inside it. */
 .document article > .drawn {

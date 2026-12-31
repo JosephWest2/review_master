@@ -803,9 +803,9 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         ("notify.desktop_alerts", NOTICES, "Desktop alerts", json!(true), switch(),
             "Show these reviews as desktop notifications too, in a browser where you allow them for this page. The desktop window has none.",
             "alert system notification"),
-        ("viewer.markdown", OPENING, "Markdown files", json!("automatic"),
+        ("viewer.markdown", OPENING, "Markdown files", json!("rendered"),
             json!(["automatic", "rendered", "source"]),
-            "How they open, from the next review or repository on. Automatic shows the source in a comparison, except for added files, and the rendered page otherwise. Links to lines, and items with old lines, always open the source.",
+            "How they open, from the next review or repository on. Rendered shows the page, and the source where the page has none of the lines that are meant, such as old ones. Automatic shows the source for links to lines and in a comparison, except for added files, and the page otherwise.",
             "document preview md"),
     ];
     for (key, place, label, default, accepted, description, aliases) in behaviour {

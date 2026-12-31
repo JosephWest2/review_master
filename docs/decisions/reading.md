@@ -202,3 +202,23 @@ feature had to be built again and differed a little.
 **Alternatives.** Letting Peek stay open: a second renderer to keep equal. A selected name that keeps the
 keys across panes: `v` in the second pane would open the clicked name again. Layouts in the second pane:
 a definition has one side.
+
+## D42: Markdown opens as a page
+
+**Decision.** A Markdown file opens as a page wherever it is opened, also in a comparison and at lines.
+The source opens for old lines, a deleted file, a search match, a jump, a comment, a step to a change,
+and lines of which none has a place on the page, such as a comment. One line above the page says, each
+with a way there, that the file changed, which lines of the entry have text that the page lacks, such as
+HTML, and how many discussions are open. An entry with such lines goes to the source once before it is
+checked off. An entry for a whole file does not, because the line names all that the page lacks.
+
+**Status.** From the owner 2026-12-31 (#1236).
+
+**Reason.** Prose is written to be read as a page. A page must not hide that a file changed, and an
+entry must not be checked off when text of it was never on screen. In 24 READMEs of well-known projects
+11 of 123 entries with lines had such text, too many to do without that rule.
+
+**What would change it.** A page that marks what changed in it could take steps to changes too.
+
+**Alternatives.** The source in a comparison, as before; `viewer.markdown` still offers it. The source as
+soon as one line has no place: 36 of the 123 opened so, many only for definitions of links or comments.

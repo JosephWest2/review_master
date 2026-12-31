@@ -76,6 +76,7 @@ import {
   visibleDestinations,
 } from "./navigation.mjs";
 import { fileNotes, noteFromAnotherComparison, noteReview } from "./notes.mjs";
+import { markdownPages } from "./pages.mjs";
 import { resizePanes } from "./panes.mjs";
 import { parts } from "./parts.mjs";
 import { keepsThePlace } from "./place.mjs";
@@ -2458,6 +2459,8 @@ async function reviewsInBrowser(
   await lateColours(tab, root, env, rvw, pairBrowser);
   phase("keeping the place");
   await keepsThePlace(tab, root, env, rvw);
+  phase("Markdown pages");
+  await markdownPages(tab, root, env, rvw);
   phase("filtered files");
   await filteredFiles(tab, root, env, rvw, pairBrowser);
   await largeExplorer(tab, root, env, rvw, pairBrowser);

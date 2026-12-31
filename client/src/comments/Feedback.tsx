@@ -716,6 +716,16 @@ export function feedback(
 
   const onPage = (anchor: Anchor, page = source()) =>
     !!anchor && [page?.path, page?.previous].includes(anchor.path);
+  function openOn(page: Page) {
+    const line = (t: Thread) => t.anchor.data?.lines?.[0] ?? 0;
+    const all = threads()
+      .filter(
+        (t) =>
+          t.state !== "resolved" && !t.outdated && onPage(t.anchor.data, page),
+      )
+      .sort((a, b) => line(a) - line(b));
+    return { count: all.length, open: () => all[0] && select(all[0]) };
+  }
   // The marks of the file in a pane.
   function marksOf(page?: Page, v?: Viewer) {
     if (!page) return [];
@@ -1203,6 +1213,7 @@ export function feedback(
   return {
     marks,
     secondMarks,
+    openOn,
     commands,
     Controls,
     Toggle,
