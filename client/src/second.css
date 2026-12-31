@@ -33,9 +33,12 @@
   border-top: 1px solid var(--edge);
 }
 /* There the card of a note gives way too. In a higher window it keeps its height. */
-main:has(.panes[data-place="bottom"])
-  :is(.noteSlot, .note.expanded:not(.whole)) {
-  max-height: min(var(--note-height, 40vh), max(5rem, 100vh - 28rem));
+main:has(.panes[data-place="bottom"]) :is(.noteSlot, .note.expanded) {
+  --card-most: max(5rem, 100vh - 28rem);
+  max-height: var(
+    --card-height,
+    min(var(--note-height, 40vh), var(--card-most))
+  );
 }
 /* A list at one of its names makes room for itself in a low window. */
 .panes[data-place="bottom"] > .secondPane:has(.navigationResults) {

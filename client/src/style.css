@@ -1316,12 +1316,21 @@ main {
     max-width: none;
   }
 }
-.note {
+.noteFrame {
   position: absolute;
   inset: 0 0 auto;
   /* Over the marks and dividers of the code, and under what opens from it. */
   z-index: 3;
   min-height: 100%;
+  display: grid;
+}
+/* A width of its own goes over the bar too. */
+.noteFrame:has(> .expanded:not(.measuring)) {
+  left: auto;
+  width: var(--card-width, 100%);
+}
+.note {
+  min-width: 0;
   overflow: auto;
   align-items: start;
   padding: 0.65rem 1rem;
@@ -1330,19 +1339,23 @@ main {
   outline: none;
 }
 /* The slot has it too, to tell the code how far down a card can reach. A higher one
-   than usual leaves the bars and a few lines of code in a low window. */
+   than usual leaves the bars and a few lines of code in a low window. So does one
+   that was dragged, which can go down further. */
+.noteSlot {
+  --card-most: max(5rem, 100vh - var(--above, 5.5rem) - 6.6rem);
+}
 .noteSlot,
 .note.expanded {
-  max-height: min(var(--note-height, 40vh), max(40vh, 100vh - 13.5rem));
+  max-height: var(
+    --card-height,
+    min(var(--note-height, 40vh), max(40vh, 100vh - 13.5rem))
+  );
 }
 .note.expanded {
   border: solid var(--edge);
   border-width: 0 0 1px 1px;
   border-bottom-left-radius: 0.8rem;
   box-shadow: 0 16px 58px #0009;
-}
-.note.whole {
-  max-height: calc(100vh - var(--above) - 2.6rem);
 }
 .note.expandable {
   --rest: var(--raised);
@@ -1365,7 +1378,9 @@ main {
 .note button {
   font-size: 0.85rem;
   color: var(--muted);
-  padding: 0;
+  /* Room for the focus ring around the text. */
+  padding: 0.15rem 0.4rem;
+  margin: -0.15rem -0.4rem;
 }
 /* The last line in view fades while there are more below it, so that it is not
    cut in half. The fade takes no room: a note that grew while a key scrolls it
@@ -1376,7 +1391,7 @@ main {
 /* A diagram is drawn later, and must not make the card grow then. One from left to
    right gets the room of the lowest, because most are low. */
 .note.expanded:has([data-diagram="tall"]) {
-  height: var(--note-height, 40vh);
+  height: var(--card-height, var(--note-height, 40vh));
 }
 .note.expanded [data-diagram="wide"]:not(details > *) {
   min-height: 8.4rem;
@@ -1455,6 +1470,35 @@ main {
 }
 .listEdge:where(:hover, :focus-visible, :active) {
   background-size: 100% 3px;
+}
+/* The edges of an open note. They leave the scroll bars at the right alone. */
+.divider.noteEdge {
+  inset: 0 auto 0.8rem -4px;
+  background-image: none;
+}
+.divider.noteEdge.flat {
+  inset: auto 1rem -4px 0.8rem;
+  width: auto;
+  height: 8px;
+  cursor: row-resize;
+}
+.divider.noteEdge.corner {
+  inset: auto auto -4px -4px;
+  width: 1.1rem;
+  height: 1.1rem;
+  cursor: nesw-resize;
+}
+.divider.noteEdge:where(:hover, :focus-visible, :active) {
+  background-image: linear-gradient(var(--blue), var(--blue));
+}
+.divider.flat:where(:hover, :focus-visible, :active) {
+  background-size: 100% 3px;
+}
+.divider.corner:where(:hover, :active) {
+  background: none;
+  border: solid var(--blue);
+  border-width: 0 0 3px 3px;
+  border-bottom-left-radius: 0.8rem;
 }
 /* Compute the gutter once in the line-number font. Use the same pixel
    limit for the guide and both cells, leaving 5rem of text after padding. */
