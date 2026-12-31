@@ -635,7 +635,7 @@ export async function browserComments(
     releasePage.resolve();
     await page.unroute(route);
   }
-  const feedback = page.getByRole("button", { name: /^Feedback/ });
+  const feedback = page.getByRole("button", { name: /^Comments/ });
   await feedback.click();
   await page.getByLabel("Hold until I publish").click();
   await feedback.filter({ hasText: "Holding" }).waitFor();
@@ -1148,7 +1148,7 @@ export async function awayDrafts(page, root, { agent }) {
   await press("r");
   await page.getByText("4 drafts not sent.").waitFor();
   assert.ok(await page.getByRole("button", { name: "Record response" }).isVisible());
-  await button("Show in Feedback").click();
+  await button("Show in Comments").click();
   const listed = page.locator(".feedbackRows button").filter({ hasText: "Draft" });
   assert.equal(await listed.count(), 4);
   assert.equal(await listed.filter({ hasText: "Outdated" }).count(), 0);
@@ -1239,7 +1239,7 @@ export async function feedbackList(page, root, { agent }) {
   const { review_id, url } = review;
   const press = (key) => page.keyboard.press(key);
   const source = (text) => page.locator(".code .source").filter({ hasText: text }).first();
-  const list = page.getByRole("listbox", { name: "Feedback" });
+  const list = page.getByRole("listbox", { name: "Comments" });
   const rows = list.getByRole("option");
   const field = page.locator(".blurb textarea");
   const topic = page.locator(".blurbTitle");
@@ -1289,7 +1289,7 @@ export async function feedbackList(page, root, { agent }) {
     // A letter goes to the comment, also from a button of its box.
     const listFromBox = async () => {
       await press("Control+Shift+p");
-      await page.getByLabel("Find a command").fill("Feedback");
+      await page.getByLabel("Find a command").fill("Comments");
       await press("Enter");
       await list.waitFor();
     };
@@ -1432,7 +1432,7 @@ export async function feedbackList(page, root, { agent }) {
     assert.equal(await field.evaluate(focused), false);
     await field.focus();
     await press("Escape");
-    // Opened again from Feedback while its post is under way, it closes with that.
+    // Opened again from Comments while its post is under way, it closes with that.
     const posted = Promise.withResolvers();
     await page.route("**/owner/comment", (route) => posted.promise.then(() => route.continue()));
     await routesApply(page);
@@ -1654,7 +1654,7 @@ export async function whoHasIt(page, { agent, path }) {
   const thread_id = await comment("head", 6, "Who reads this?", true);
   await page.locator(".feedbackButton").click();
   const row = page
-    .getByRole("listbox", { name: "Feedback" })
+    .getByRole("listbox", { name: "Comments" })
     .getByRole("option")
     .filter({ hasText: "Who reads this?" });
   const stands = (text) => row.locator("strong").getByText(text, { exact: true }).waitFor();
