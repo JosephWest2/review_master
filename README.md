@@ -1,146 +1,91 @@
 # Review Master
 
-Review code with an agent, or explore a repository on your own. The desktop app and the
-browser use the same viewer. Your reviews, comments and reading progress stay on your machine.
+A local app for reading and reviewing code with a coding agent — or exploring a repository on your own.
 
-An agent submits a snapshot, an optional comparison and a reading list. Open its link to see
-the suggested files and ranges in the author's order. Expand a note, follow a definition, or
-switch to the explorer to see what the list left out. You can comment as you read. The agent
-can follow the discussion, send a revision and wait for your answer.
+Coding agents write changes faster than you can review raw diffs in a terminal. Review Master gives your agent a real reader to hand you: a curated reading list in the order that makes sense, notes explaining why each change exists, instant jump-to-definition without a build or language server, and live comments beside the code while your agent listens and replies. Everything stays on your machine.
+
+## Why read code here
+
+- **Guided reviews, not wall-of-text diffs.** Your agent submits a snapshot — with or without a comparison — and a reading list organized into sections with notes. Step through items (`j` / `k`), check them off as you read (`x`), spot unlisted changes in the file tree, and send your response (`r`) with a 15-second undo.
+- **Instant navigation with zero setup.** Syntax highlighting, hover signatures and doc comments, go-to-definition (`g`), a side-by-side second pane (`v`), where-used (`w`), symbol search (`Ctrl-O`), and full-snapshot search (`Ctrl-Shift-F`) work out of the box on any commit or working tree — no compiler, project dependencies, or language server required. When you want exact type-aware navigation, build a [SCIP index](docs/indexes.md) for Rust, TypeScript, JavaScript, Python, Go, Java, or C#.
+- **Live two-way loop with your agent.** Comment on any line or selection (`c`), hold comments until you publish, or push code straight to a listening agent (`p`) to ask a question. Your agent sees what you are looking at, can show you files and locations, leave notes on code, and write reading lists that explain how a codebase works.
+- **Any snapshot, diff optional.** Open any Git repository (at any commit, branch, tag, or working tree) or plain directory, and compare any two repository versions (`Shift-D`). Markdown opens as a rendered page with Mermaid diagrams (`m` switches to source).
+- **Minimal and built for reading.** No text cursor, single-key navigation, keyboard and screen-reader support, light and dark color schemes, customizable [shortcuts](docs/using.md#shortcuts), and [your own CSS](docs/styling.md). Runs as a desktop app or in a paired browser.
 
 ## Install from source
 
-Build on Linux or macOS with Git 2.36 or newer, Git LFS, GNU Make, rustup, a C/C++ build
-toolchain and Node 22.12 or newer with npm. The repository pins Rust 1.95.0. From the root
-of this checkout, fetch the image assets and install the desktop app and `rvw` together.
+There are no prebuilt downloads yet. Build and install on Linux or macOS with Git 2.36+, Git LFS, GNU Make, `rustup`, a C/C++ build toolchain, and Node 22.12+ with `npm`.
+
+Clone the repository and build the desktop app and `rvw` CLI:
 
 ```sh
+git clone https://github.com/JosephWest2/review_master.git
+cd review_master
 git lfs install --local
 git lfs pull
 make desktop-install
 ```
 
-Run the line for your platform in Bash or Zsh, then check `rvw --version`. Add the same
-line to your shell's startup file to keep the command available in new terminals.
+Add `rvw` to your `PATH` (put the same line in your shell startup file), then check `rvw --version`:
 
-| Platform | Add the command to PATH | Start the app |
+| Platform | Add to `PATH` (Bash / Zsh) | Launch the app |
 | --- | --- | --- |
-| Linux | `export PATH="$HOME/.local/bin:$PATH"` | Choose **Review Master** in the launcher or run `"$HOME/.local/lib/review-master/review-master"` |
-| macOS | `export PATH="$HOME/Applications/bin:$PATH"` | Open **Review Master.app** in your personal Applications folder |
+| Linux | `export PATH="$HOME/.local/bin:$PATH"` | Choose **Review Master** in your launcher, or run `"$HOME/.local/lib/review-master/review-master"` |
+| macOS | `export PATH="$HOME/Applications/bin:$PATH"` | Open **Review Master.app** in `~/Applications` |
 
-In fish, use `fish_add_path "$HOME/.local/bin"` on Linux or
-`fish_add_path "$HOME/Applications/bin"` on macOS.
+In fish, run `fish_add_path "$HOME/.local/bin"` on Linux or `fish_add_path "$HOME/Applications/bin"` on macOS.
 
-You can set `PREFIX` when running Make. Its `bin` directory contains a link to the app's
-own copy of `rvw`. Keep the app and that link together. On Linux, a browser instead of the app
-needs `xdg-open`. The desktop app needs Electron's system libraries and permission to create
-user namespaces for the Chromium sandbox. This local build has no distribution signing
-or automatic updates.
+For browser-only builds, custom install prefixes, data locations, or install troubleshooting, see [Installing](docs/installing.md).
 
-Keep Git 2.36 or newer on the PATH of whichever process starts the daemon. If only your
-shell can find Git, run `rvw` there before launching the app. This starts the daemon and
-prints help. The window pairs itself on launch. A second launch brings it to the front.
-Highlighting and navigation need no compiler, project dependencies or language server.
+## Connect an agent
 
-### Connect an agent
-
-You can skip this step to explore or use the CLI. For MCP, run `rvw install` once.
-It registers the local MCP server with the supported clients it finds. Restart the clients
-to pick up the change. Use `rvw install --dry-run` to preview the edits, or `rvw uninstall` to remove
-the entries. The preview names each file it would change for Codex, Claude Code, Antigravity and
-Gemini CLI. If you manage those files with a dotfile manager, keep the entries in its
-source too.
-
-Ask an agent to submit the change with a short reading list, explain why each range matters
-and wait for feedback. An agent can also show a location, explain a code base with a
-reading list or leave annotations in the open viewer. The [agent reference](docs/agents.md) says which operations
-MCP and the command line offer.
-
-## Try it
-
-With the desktop app open, run `rvw .` inside a project. Try these commands in this checkout.
+Skip this if you only want to explore repositories on your own. To connect a coding agent over MCP, run:
 
 ```sh
-rvw README.md:1
-rvw . --compare HEAD
-rvw . --at HEAD --compare HEAD~1
+rvw install
 ```
 
-The first opens a file at line 1. The second compares the working tree with the current
-commit. The third compares the last commit with its parent. A plain directory opens too.
-Each starts the desktop app if it does not run. Use `rvw open --browser` to pair a browser and
-open the queue there.
+It detects and configures **Codex**, **Claude Code**, **Antigravity**, and **Gemini CLI**. Restart your agent client to pick up the server. Preview changes first with `rvw install --dry-run`, or remove them later with `rvw uninstall`.
 
-To try instant documentation on this project's own code, run
-`rvw client/src/viewer/render.ts`. Press `Ctrl-F`, search for `hover(rows`, press
-`Enter`, then `Escape`. Point at `hover` in the call. Its card shows the comment
-from `hover.ts`. Press `v` to open it in the second pane and `q` to close that. Press `g` to
-follow the name to its declaration and `Alt-Left` to go back.
-On macOS use Command in place of Ctrl.
+Once connected, ask your agent things like:
+- *"Submit this change to Review Master with a reading list explaining each part, and wait for my feedback."*
+- *"Write a reading list explaining how authentication works in this repository."*
+- *"Show me where sessions expire."*
 
-To try a review yourself, submit the current commit from this checkout.
+## Open your first project
+
+From any repository or directory, run:
 
 ```sh
-rvw --session walkthrough submit --head HEAD --items '[{"section":"Start here","path":"README.md","note":"Check the setup steps."}]'
+rvw .                         # explore the current project
+rvw . --compare HEAD          # compare your working tree with HEAD
+rvw README.md:1               # open a file at line 1
 ```
 
-Run `rvw open rv_1`, replacing `rv_1` with the returned `review_id`. You can also open
-the returned `url` in a paired browser.
+Each command launches the app if it is not already open. Add `--browser` to open in a paired browser instead.
 
-- Select a reading-list item to see the marked range with context above it. For a long
-  range the reader keeps the first line in view.
-- Press `Ctrl-P` to find a file, `Ctrl-F` to search it and `Ctrl-Shift-F` to search the snapshot.
-- Point at a resolved name to see its signature and any documentation attached to its
-  definition. The card appears beside the source or above it in a narrow pane.
-  Press `g` to follow the name, `v` to open it beside the code and `w` for uses. Press `Alt-Left` to go back.
-  Ambiguous matches open a ranked list.
-- Press `x` to check off the current reading item and advance. The eye hides or shows read items.
-- For Markdown, choose **Source** to comment. Point at a line or select text, press `c`,
-  type a comment and post with `Ctrl-Enter`. An agent can reply while you keep reading.
-- In **Summary**, choose **Make non-blocking** to let the agent continue or **Make
-  blocking** to ask it to wait. You can also ask the agent to change the
-  [mode](docs/agents.md#which-operations-are-where). The offered answers stay the same.
-- **Respond** with one of the offered answers, a comment, both or neither. You have a short time to undo.
-  Expand **Resolved** in the launcher to reopen a review and use **Revision** to read an earlier submission.
+A few keys to start with (on macOS, use `Cmd` in place of `Ctrl`):
 
-Closing the window leaves the local daemon running. Use `rvw stop` to stop it.
-For a browser-only build, `make build` produces `target/release/rvw` with the client embedded. Use it
-with `--browser`, or turn on **Use a browser instead of the app**.
-See [development and tests](AGENTS.md#development) and the
-[performance budgets](docs/budgets.md).
+- `?` — list every command and shortcut
+- `Shift-L` — open the launcher (reviews, explanations, and repositories)
+- `g` / `v` / `w` — go to definition, open definition in a second pane, or find uses of the name under your pointer (`Alt-←` goes back)
+- `Ctrl-P` / `Ctrl-O` / `Ctrl-Shift-F` — find a file, find a symbol, or search all files
+- `c` / `p` — comment on a line or selection, or push it straight to a listening agent
+- `Ctrl-,` — open Settings
 
-The current scope is code review and exploration. The built-in assistant and dictation are
-[future work](docs/roadmap.md). You can use your existing coding agent today.
+## Guides
 
-## Documents
+- [Using Review Master](docs/using.md) — reviewing, reading, navigating, commenting, and settings
+- [Installing](docs/installing.md) — install options, browser mode, stopping, backups, and troubleshooting
+- [Precise indexes](docs/indexes.md) — building SCIP indexes for exact type-aware navigation
+- [Your own CSS](docs/styling.md) — stable CSS variables and area selectors
+- [Agents and CLI reference](docs/agents.md) — MCP tools, CLI commands, and Git gates
 
-For what is built, the code and its tests are the source of truth. The documents hold what the
-code cannot say; [docs/README.md](docs/README.md) maps them.
+## Contributing and design
 
-| Document | What it covers |
-| --- | --- |
-| [docs/overview.md](docs/overview.md) | What it is, its priorities, scope and the ideas it rests on |
-| [docs/using.md](docs/using.md) | What a person can do today |
-| [docs/agents.md](docs/agents.md) | Which operations MCP and `rvw` offer, and the limits an agent can hit |
-| [docs/requirements.md](docs/requirements.md) | Requirements a change must keep |
-| [docs/security.md](docs/security.md) | Trust boundaries and the code that enforces each |
-| [docs/budgets.md](docs/budgets.md) | Performance budgets with their latest numbers |
-| [docs/roadmap.md](docs/roadmap.md) | What is next and the open questions |
-| [docs/planned.md](docs/planned.md) | What is decided about work not yet built |
-| [docs/decisions/](docs/decisions/README.md) | Decisions D1–D35, with status, reasons and alternatives |
+Building, testing, and repository conventions live in [AGENTS.md](AGENTS.md#development). Architecture, requirements, security boundaries, performance budgets, decisions, and roadmap are indexed in [docs/README.md](docs/README.md).
 
-## The idea in one diagram
-
-```mermaid
-flowchart LR
-    agent["Coding agent"] -->|"Submit snapshot + reading list over MCP or CLI"| daemon["Review Master daemon (Rust)"]
-    daemon -->|"reads objects, never checks out"| repo[("Git repository")]
-    daemon <-->|"HTTP + live events"| ui["Review UI"]
-    human["You"] -->|"read, check off, comment"| ui
-    daemon -->|"Live feedback over MCP or CLI"| agent
-```
-
-## Licence
+## License
 
 Copyright 2026 The Review Master Authors.
 
