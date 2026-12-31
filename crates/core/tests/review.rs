@@ -4718,9 +4718,11 @@ async fn each_explanation_has_a_list_of_its_own() {
     assert!(db.list_view(of(&second)).await.is_err());
     assert!(remove("other", of(&first)).await.is_err());
     db.remove_own_reading_list(None, of(&first)).await.unwrap();
-    // Nothing is ever ticked under an id that was used before.
-    assert!(tick(&first).await.is_err());
     assert_eq!(ids(&third).await.1, Vec::<String>::new());
+    // A page that still shows a list that went ticks nothing on the next one.
+    db.remove_own_reading_list(None, of(&third)).await.unwrap();
+    let next = set("s", titled("Next", "a")).await.unwrap();
+    assert!(next.id > third.id && tick(&third).await.is_err());
 }
 
 #[tokio::test]
