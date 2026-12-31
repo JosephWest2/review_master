@@ -468,6 +468,9 @@ export async function exploration(page, root, env, rvw, pair, { agent, path, lis
   await source("new value").waitFor();
   assert.equal(await button("Summary").count(), 0);
   assert.equal(await button("Respond").count(), 0);
+  // Nor is there a newer revision to go to, also beside a reading list further down.
+  const toNewer = page.locator(".top .spacer button");
+  assert.equal(await toNewer.count(), 0);
   await explorationPush(page, repo, agent, listens);
   await button("Settings").click();
   await page.getByRole("combobox", { name: "Code font", exact: true }).waitFor();
@@ -771,6 +774,7 @@ export async function exploration(page, root, env, rvw, pair, { agent, path, lis
   await page.locator('input[name="lines"]').fill("3");
   await page.locator("dialog").getByText("Add item", { exact: true }).click();
   await page.locator(".reading .items").getByText(path, { exact: true }).first().waitFor();
+  assert.equal(await toNewer.count(), 0);
   writeFileSync(join(repo, "extra.txt"), "automatic update");
   await row("extra.txt").waitFor({ timeout: 12000 });
   const git = (...args) => execFileSync("git", args, { cwd: repo, env, encoding: "utf8" }).trim();
@@ -1405,7 +1409,7 @@ export async function firstFile(page, root, env, rvw, pair) {
   await page.waitForURL((url) => url.href !== start);
   await page.locator(".code .marker").waitFor();
   await page.keyboard.press("t");
-  await page.locator(".feedbackMenu").getByText("Feedback · 1", { exact: true }).waitFor();
+  await page.locator(".feedbackMenu").getByText("Comments · 1", { exact: true }).waitFor();
   await page.keyboard.press("Escape");
   // A link that was followed is not lost when the page goes on.
   listed = await holds("explore");

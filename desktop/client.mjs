@@ -1901,7 +1901,7 @@ async function barsWithoutRevisions(page) {
   };
   await command("Back to the whole review");
   await back.waitFor({ state: "detached" });
-  // Feedback opens under its button, which has the focus again afterwards.
+  // Comments opens under its button, which has the focus again afterwards.
   const feedback = page.locator(".top .feedbackButton");
   await feedback.click();
   const [from, menu] = await Promise.all(

@@ -527,7 +527,11 @@ header {
   overflow: auto;
 }
 .top > :is(.badge, .response, .hold) {
-  margin-inline: var(--bar-inset);
+  margin-inline-start: var(--bar-inset);
+}
+/* A button after the badge has room of its own, and takes the pointer up to it. */
+.top > :is(.response, .hold) {
+  margin-inline-end: var(--bar-inset);
 }
 .settingsButton {
   color: var(--muted);

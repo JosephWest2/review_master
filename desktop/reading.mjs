@@ -89,6 +89,23 @@ async function stepsOverRemoved(page, { git, commit, repo }) {
   git("switch", "-q", "change");
 }
 
+// The buttons after "rvw" take the pointer over the height of the bar, and up to what
+// stands before them.
+async function fillsBar(page) {
+  const gaps = await page.locator(".top").evaluate((bar) => {
+    const box = (el) => el.getBoundingClientRect();
+    const { top, bottom, right } = box(bar.querySelector(".brand"));
+    let end = right;
+    return [...bar.querySelectorAll(".badge, .standing > button")].flatMap((el) => {
+      const own = box(el);
+      const gaps = [own.top - top, bottom - own.bottom, own.left - end];
+      end = own.right;
+      return el.matches("button") ? gaps : [];
+    });
+  });
+  assert.ok(gaps.length && gaps.every((gap) => Math.abs(gap) < 1), `gaps of ${gaps} px`);
+}
+
 // What a person does with a review from an agent: read its notes beside the code,
 // answer it, and see what the next revision changed.
 // The bar says what is on screen, also while a newer revision waits, and leads back to
@@ -100,6 +117,7 @@ async function olderRevisions(page, agent, answered, open) {
     await button(names.at(-1)).waitFor();
     const all = page.locator(".standing button");
     assert.deepEqual(await all.evaluateAll((els) => els.map((el) => el.ariaLabel)), names);
+    await fillsBar(page);
   };
   const footer = () => page.locator("footer").textContent();
   const summary = page.locator(".revisions");
@@ -120,6 +138,7 @@ async function olderRevisions(page, agent, answered, open) {
     });
     assert.ok(inside, "a way out of the comparison is cut off");
   }
+  await fillsBar(page);
   await page.setViewportSize({ width: 1280, height: 720 });
   await button("What changed from revision 1 to 3 · Back to revision 3").click();
   await bar("The agent has sent changes · Open the new version");
@@ -687,6 +706,8 @@ export async function readReview(page, root, env, rvw) {
     if (!r.url().endsWith("/owner/viewer_state") || !r.ok()) return false;
     return r.request().postDataJSON().context.snapshot.revision === 2;
   });
+  await news(page).waitFor();
+  await fillsBar(page);
   await news(page).click();
   await summary.getByText("Weighed again.").waitFor();
   await reported;

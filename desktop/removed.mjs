@@ -986,7 +986,7 @@ async function liveTree(page, { dir, git, put, some, config }, phase) {
   assert.equal(await field.inputValue(), "Is this still used?");
   await field.fill("");
   await page.keyboard.press("Escape");
-  // Without its code it is in Feedback, and not on the line with its number.
+  // Without its code it is in Comments, and not on the line with its number.
   await write("more2");
   await field.fill("Why two?");
   await page.keyboard.press("Escape");

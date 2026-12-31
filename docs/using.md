@@ -116,14 +116,14 @@ setting does stands beside it in Settings. What is decided but not built is in [
 
 - `c` comments on the line you point at or on the marked text. The box says which place that is. The
   command list has comments on the whole file or review.
-- In a review the agent gets comments as you post them. *Hold until I publish* under **Feedback** keeps
+- In a review the agent gets comments as you post them. *Hold until I publish* under **Comments** keeps
   them until you publish them or your answer goes out. A held comment can still be changed or discarded.
 - `p` opens the same box with **Push** on. **Send now** (`Ctrl-Enter`) then sends that code and your
   question at once to an agent that listens. The box says whether one has. If not, the next one gets it.
   The comment then names the agent that received it, and the one that has taken it to answer.
 - `Esc` keeps what you wrote as a draft, and the mark beside the line opens it again. An answer does not
   send drafts. **Closing a browser tab loses its drafts**; the app keeps them.
-- `t` opens **Feedback**: drafts and discussions, those that need you first. **Outdated** means that the
+- `t` opens **Comments**: drafts and discussions, those that need you first. **Outdated** means that the
   lines are gone, and shows the text they had. You and agents can resolve a discussion and reopen it.
 - With no review open, a comment belongs to the repository and reaches the next agent working there.
 

@@ -366,7 +366,7 @@ export function Respond(props: {
           <small>
             {props.unsent} {props.unsent === 1 ? "draft" : "drafts"} not sent.{" "}
             <button type="button" class="link" onClick={props.drafts}>
-              Show in Feedback
+              Show in Comments
             </button>
           </small>
         </Show>

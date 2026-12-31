@@ -442,7 +442,7 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }, phase
   // to comment on, and the marks of the comments stay clear of the code.
   await wear(looks.bare);
   // Without the status bar its commands are in the list, with their keys, and
-  // the Feedback menu still opens.
+  // the Comments menu still opens.
   const buttons = page.locator("footer > button:visible, button:not([role=option]) kbd:visible");
   assert.equal(await buttons.count(), 0);
   assert.equal(await page.locator("footer").evaluate((el) => el.clientHeight), 0);
@@ -831,7 +831,7 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }, phase
   await mark(false);
   await wear({});
   await reading.click();
-  // Feedback opened again starts at its top, and a change leaves it there.
+  // Comments opened again starts at its top, and a change leaves it there.
   await press("t");
   await feedback.locator("button").first().waitFor();
   await feedback.evaluate((el) => {

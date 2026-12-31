@@ -945,7 +945,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
             "List spacing",
             100,
             [75, 200],
-            "Height of each row in the files, the reading list, search results, uses and Feedback.",
+            "Height of each row in the files, the reading list, search results, uses and Comments.",
             "row height density compact explorer",
             "global",
         ),
