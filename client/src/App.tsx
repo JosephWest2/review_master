@@ -14,6 +14,7 @@ import {
 } from "solid-js";
 import {
   answerName,
+  explains,
   Hold,
   putBack,
   Respond,
@@ -38,6 +39,7 @@ import {
   type ItemRange,
   inTurn,
   itemRanges,
+  type ListSummary,
   removeItem,
   request,
   response,
@@ -58,6 +60,7 @@ import {
   unread,
 } from "./behaviour";
 import {
+  type AsPage,
   Code,
   type Display,
   markdown,
@@ -250,6 +253,7 @@ export function App() {
     queue: [],
     history: [],
     repositories: [],
+    lists: [],
   });
   const [launcher, setLauncher] = createSignal(
     !link().review_id && !link().exploration_id,
@@ -320,7 +324,10 @@ export function App() {
     });
   });
   const [hidden, setHidden] = starting("viewer.hide_read");
-  const [summary, setSummary] = createSignal<boolean | "revisions">(false);
+  // "first" is one that opened by itself, over a place that nobody has seen yet.
+  const [summary, setSummary] = createSignal<boolean | "revisions" | "first">(
+    false,
+  );
   // Until a person opens or closes the note of an entry, it is open if its card leaves
   // the lines of the entry in view.
   const [noteView, setNoteView] = createSignal<NoteView>();
@@ -336,15 +343,17 @@ export function App() {
   const [wrap, setWrap] = createSignal(
     localStorage.getItem("rvw.wrap") === "true",
   );
-  const [rendered, setRendered] = createSignal<boolean>();
+  const [rendered, setRendered] = createSignal<AsPage>();
   const [display, setDisplay] = createSignal<Display>();
   const documentMode = () => !!display()?.document;
-  let openMarkdown = "automatic";
-  // Old lines can only be read, and checked off, in the source.
-  const startRendered = (target?: Target) =>
-    openMarkdown === "automatic"
-      ? undefined
-      : openMarkdown === "rendered" && !target?.base_lines?.length;
+  let openMarkdown = "rendered";
+  const startRendered = (lines = false): AsPage => {
+    if (openMarkdown === "rendered") return undefined;
+    return openMarkdown === "automatic" && !lines ? "automatic" : false;
+  };
+  // Other lines of a file that is open do not take its source away.
+  const stayRendered = () =>
+    rendered() === false ? false : startRendered(true);
   const [status, setStatus] = createSignal<Status>({ text: "" });
   const [indexes, setIndexes] = createSignal<Side>();
   const [indexChange, setIndexChange] = createSignal(0);
@@ -534,7 +543,13 @@ export function App() {
   const destination = () =>
     review()
       ? { review_id: review()?.id ?? "", revision: num() }
-      : { repo: scope(), exploration_id: snapshot().exploration_id };
+      : {
+          repo: scope(),
+          exploration_id: snapshot().exploration_id,
+          list_id: listId(),
+        };
+  // One of the repository's reading lists. A review has only its own.
+  const listId = () => (review() ? undefined : shot()?.list_id);
   const snapshot = createMemo<Comparison>(
     () => ({
       review_id: place()?.review_id,
@@ -583,7 +598,7 @@ export function App() {
   // changes. In particular a check, title edit or note leaves it intact.
   const scope = createMemo(() => review()?.scope ?? shot()?.repo ?? "");
   const membership = createMemo(() =>
-    JSON.stringify(items().map((i) => [i.id, i.target.path])),
+    JSON.stringify([listId(), items().map((i) => [i.id, i.target.path])]),
   );
   const [painted, setPainted] = createSignal<Comparison>();
   const deferTree = createMemo(
@@ -643,6 +658,7 @@ export function App() {
     toast(`${read ? "Marked as read" : "No longer marked as read"}${count}`);
     try {
       await save;
+      return true;
     } catch (e) {
       toast(reason(e), "failed");
     }
@@ -1169,10 +1185,12 @@ export function App() {
   }
   async function loadState(id: number): Promise<void> {
     const shown = place();
+    const list = listId();
+    const title = shot()?.list_title;
     const after = seen;
     const [next, updated] = await Promise.all([
       request<Inbox & { cursor: string; arrivals: number }>("inbox", { after }),
-      shown ? loadView(shown) : undefined,
+      shown ? loadView(shown, list) : undefined,
     ]);
     if (refreshId !== id) return latestRefresh;
     // The launcher may have been opened and closed during this request.
@@ -1209,6 +1227,9 @@ export function App() {
     lookedAt(unseen().filter((id) => !waits(id)));
     setMessages((messages) =>
       messages.filter((m) => {
+        // Another window took the removal back.
+        if (next.lists.some((l) => m.repeats === `removed ${l.list_id}`))
+          return false;
         const about = m.review || m.opens;
         if (!about) return true;
         const e = [...next.queue, ...next.history].find(
@@ -1224,6 +1245,7 @@ export function App() {
     seenLauncher();
     if (
       updated &&
+      shown?.list === place()?.list &&
       shown?.exploration_id === place()?.exploration_id &&
       shown?.review_id === place()?.review_id &&
       shown?.revision === place()?.revision
@@ -1237,9 +1259,15 @@ export function App() {
           JSON.stringify(updated.view.revision.options)
       )
         updated.view.revision.options = options;
+      const { shot: now } = updated;
+      const gone = !!list && now?.list_id !== list;
       batch(() => {
+        // With the entries of another list comes all of it. The code stays, as the
+        // person can be reading or writing there.
+        if (!review() && (gone || now?.list_title !== title)) setShot(now);
         setView(updated.view);
-        if (old && !current()) amended(old, at);
+        if (gone) removed(scope(), list, title, true);
+        else if (old && !current()) amended(old, at);
       });
       if (completed(updated.view.entry)) void afterAnswer();
     }
@@ -1328,6 +1356,7 @@ export function App() {
     if (doc || !display()) return doc?.scrolled() ?? here.scrolled;
   };
   function state(here: Place, column?: number): Place {
+    const opens = rendered();
     const position = viewer()?.position() ?? here.position;
     const active = position?.active;
     const landed = arrival()?.position?.active;
@@ -1348,7 +1377,8 @@ export function App() {
       split: split(),
       newOnly: newOnly(),
       baseVisit: baseVisit(),
-      rendered: rendered() ?? (display() ? documentMode() : undefined),
+      rendered:
+        typeof opens === "boolean" ? opens : display() && documentMode(),
       scrolled: scrolled(here),
       opened: opened()[0](),
       match: search.place(),
@@ -1547,6 +1577,9 @@ export function App() {
   }
   // Whether the rows of the place are there, or none will come.
   let drawn = true;
+  // How long `x` rests once the rows it brought are there, and until when.
+  let rest = 0;
+  let rests = 0;
   // Whether the rows to come are those of a Reload.
   let rereads = false;
   let drew = () => {};
@@ -1572,13 +1605,15 @@ export function App() {
       moveOn();
       session.cancelOpeningJump();
       save(from);
+      if (summary() === "first") setSummary(false);
       if (openSince.side <= askedNow()) dismissSidebar();
     }
     focusNext = !initial;
     drawn = !hasRows(next);
+    rest = rests = 0;
     batch(() => {
       nextNote(next);
-      setRendered(startRendered(next.target));
+      setRendered(startRendered());
       setDisplay();
       setReady(false);
       show(next);
@@ -1661,7 +1696,7 @@ export function App() {
     };
   }
   // A place that comes closes what lay over the code when it was asked for.
-  function uncover(asked: number, summary = false) {
+  function uncover(asked: number, summary: false | true | "first" = false) {
     if (openSince.launcher <= asked) setLauncher(false);
     if (openSince.summary <= asked && openSince.indexes <= asked) {
       setSummary(summary);
@@ -1682,6 +1717,7 @@ export function App() {
     const [first, last] = lines;
     const pointed = { side, first, last };
     const closed = noteView() === false;
+    const page = stayRendered();
     batch(() => {
       move({
         ...here,
@@ -1689,7 +1725,7 @@ export function App() {
         range: rangeWith(item, side, first),
         pointed,
       });
-      setRendered(false);
+      setRendered(page);
       setNoteView(closed ? false : undefined);
       uncover(performance.now());
     });
@@ -1697,10 +1733,12 @@ export function App() {
   }
   function goRange(item: Item, range: ItemRange) {
     if (range.gone) return go(item);
+    const page =
+      current()?.id === item.id ? stayRendered() : startRendered(true);
     batch(() => {
       const path = onScreen(item) ? item.target.path : undefined;
       go(item, true, atRange(displayed(item, range), path));
-      setRendered(false);
+      setRendered(page);
     });
   }
   // The entry that a file is on the list with: the one it is open at, or the first
@@ -1929,12 +1967,28 @@ export function App() {
       );
     else changeSnapshot({ ...submitted, seek });
   }
+  // Whether nobody has opened the newest revision, which is on its way here with
+  // something to read about it.
+  const unopened = (data: View) =>
+    data.entry?.opened === false &&
+    data.revision.revision === data.entry.review.latest_revision &&
+    explains(data);
+  // The place under a summary that opened by itself comes before any other one, and is
+  // not checked off unseen.
+  function leavesSummary() {
+    if (summary() !== "first") return false;
+    setSummary(false);
+    focusReader();
+    return true;
+  }
   let interrupted: { seq: number; id: number; failures: number } | undefined;
   // "shown" is another comparison of the revision on screen, which events keep
   // current.
   type Opening = "restore" | "startup" | "shown";
   // With `newer`, a place of an older version, whose entry can have moved.
-  function open(route: Partial<Place> & { newer?: boolean }, mode?: Opening) {
+  // With `revised`, an item only says where to go on in another revision.
+  type Route = Partial<Place> & { newer?: boolean; revised?: boolean };
+  function open(route: Route, mode?: Opening) {
     drop(mode === "restore" || route.review_id !== review()?.id);
     // A person who goes to a place sees its line, whatever Find covers since.
     if (route.position)
@@ -1942,13 +1996,14 @@ export function App() {
     return load(route, mode);
   }
   async function load(
-    route: Partial<Place> & { seek?: boolean; newer?: boolean },
+    route: Route & { seek?: boolean },
     mode?: Opening | "replace" | { show: number },
     late?: Promise<void>,
   ) {
     const restore = mode === "restore";
     const startup = mode === "startup";
     if (restore || startup) route = sound(route);
+    let leads = !route.revised && !!(route.item || route.target);
     const replace = restore || startup || mode === "replace";
     const seq = typeof mode === "object" ? mode.show : undefined;
     const retry = interrupted?.seq === seq ? interrupted : undefined;
@@ -1984,10 +2039,14 @@ export function App() {
     }
     try {
       if (startup && session.requested) {
-        route = await read(() =>
-          request<Comparison>("viewer_start", { view: session.view }),
+        const start = await read(() =>
+          request<{ snapshot: Comparison; leads: boolean }>("viewer_start", {
+            view: session.view,
+          }),
         );
         if (navigation !== id) return;
+        route = start.snapshot;
+        leads = start.leads;
       }
       if (!route.review_id && !route.exploration_id) {
         setLauncher(true);
@@ -1996,9 +2055,10 @@ export function App() {
       }
       let observed = refreshId;
       const shown = mode === "shown" ? view() : undefined;
+      const list = route.list ?? listId();
       let { view: data, shot: exploration } = shown
         ? { view: shown, shot: undefined }
-        : await read(() => loadView(route));
+        : await read(() => loadView(route, list));
       await late;
       if (navigation !== id) return;
       if (late && route.position)
@@ -2011,7 +2071,7 @@ export function App() {
       const another = review()?.id !== route.review_id;
       if (repo && (another || repo !== scope())) {
         layoutSetting = "unified";
-        markdownSetting = "automatic";
+        markdownSetting = "rendered";
         try {
           const keys = ["viewer.default_layout", "viewer.markdown"];
           for (const s of await readSettings(keys, git ? repo : undefined))
@@ -2065,7 +2125,7 @@ export function App() {
       while (observed !== refreshId) {
         observed = refreshId;
         ({ view: data, shot: exploration } = await read(() =>
-          loadView(snapshot),
+          loadView(snapshot, list),
         ));
         if (navigation !== id) return;
       }
@@ -2163,6 +2223,9 @@ export function App() {
                 }),
               }
             : snapshot);
+      next.list = exploration?.list_id;
+      if (next.list && !route.review_id)
+        localStorage.setItem(lastList(exploration?.repo), next.list);
       if (enteringReview)
         setReturnTo({
           ...here,
@@ -2195,21 +2258,29 @@ export function App() {
         openMarkdown = markdownSetting;
         setRendered(
           next.rendered ??
-            (initial?.lines || initial?.base_lines || next.range
-              ? false
-              : startRendered(next.target)),
+            startRendered(
+              !!(initial?.lines || initial?.base_lines || next.range),
+            ),
         );
         nextNote(next);
         setReady(false);
         if (seq === undefined) session.navigate(next);
         arrive(next);
+        const opens = behaviour("viewer.open_summary");
+        const always = opens === "always" && another;
+        const first =
+          opens === "first" &&
+          !leads &&
+          // An agent chose it, or the page goes on to a newer version by itself.
+          typeof mode !== "object" &&
+          mode !== "replace" &&
+          unopened(data as View);
         uncover(
           asked,
-          behaviour("viewer.open_summary") &&
-            !!route.review_id &&
-            another &&
+          !!route.review_id &&
             !restore &&
-            openSince.panel <= asked,
+            openSince.panel <= asked &&
+            (always || (first && "first")),
         );
       });
       if (completed(data.entry)) void afterAnswer();
@@ -2250,14 +2321,17 @@ export function App() {
   }
   // Takes back what was said about the folder before.
   let forget = () => {};
-  async function explore(repo: string) {
+  // The list that was read last in a repository.
+  const lastList = (repo = "") => `rvw.list ${repo}`;
+  async function explore(repo: string, chosen?: string) {
+    const list = chosen ?? localStorage.getItem(lastList(repo)) ?? undefined;
     forget();
     const load = begin();
     try {
       const result = await capture({ repo });
       if (loading !== load) return;
       const before = place();
-      await goOn(load, () => open(result));
+      await goOn(load, () => open({ ...result, list }));
       const { notice, exploration_id } = result;
       // Another place can have been chosen meanwhile, and then nothing opened.
       if (!notice || place() === before) return;
@@ -2688,6 +2762,7 @@ export function App() {
       changes: false,
       badge: badge && [badge, side, `line ${line}`].join(" · "),
       match: location.match && { side, line, column, end: lastColumn },
+      rendered: false,
     };
     if (!same) {
       open(next);
@@ -2740,6 +2815,10 @@ export function App() {
         locations.show();
     }),
   );
+  // Several places that an agent names come as a list, and lie under no summary either.
+  createEffect(() => {
+    if (locations.list() && untrack(summary) === "first") setSummary(false);
+  });
   const search = searchTools(
     snapshot,
     newest,
@@ -2820,7 +2899,7 @@ export function App() {
       const sides = (["head", "base"] as const).filter(
         (side) => item && onScreen(item, side),
       );
-      return item && { ...item, sides };
+      return item && { ...item, sides, list: listId() };
     },
     viewer,
     source,
@@ -2829,11 +2908,13 @@ export function App() {
     search.stop,
     async (action, target) => {
       const { snapshot: shot, seq, compare, opening, item, keeps } = action;
+      const list = action.list ?? undefined;
       const running = loading?.key;
       // Whether the person chose something that is still on its way.
       const chose = !!loading && !loading.looks;
       // It points into an entry that they have left since the agent asked.
-      if (keeps && (chose || current()?.id !== keeps)) return false;
+      if (keeps && (chose || current()?.id !== keeps || list !== listId()))
+        return false;
       // Keys come after the comparison that the window opened with, and after
       // a show that is sent again.
       if (
@@ -2843,8 +2924,8 @@ export function App() {
       )
         drop();
       if (item) {
-        await load({ ...shot, item, itemJump: true }, { show: seq });
-        return selectedId() === item;
+        await load({ ...shot, list, item, itemJump: true }, { show: seq });
+        return selectedId() === item && (!list || listId() === list);
       }
       if (target) {
         if (!chose && same(shot, snapshot()) && pointAt(target)) return true;
@@ -2896,7 +2977,7 @@ export function App() {
   };
   function switchTo(n: number) {
     const item = place()?.item;
-    open({ review_id: review()?.id, revision: n, item });
+    open({ review_id: review()?.id, revision: n, item, revised: true });
     setAsked(n);
   }
   const ranges = () => (current() ? (display()?.ranges ?? []) : []);
@@ -2951,9 +3032,10 @@ export function App() {
         : previous + direction;
     const range = list[index];
     if (!range) return;
+    const page = stayRendered();
     batch(() => {
       move({ ...here, ...atRange(range, here.target?.path) });
-      setRendered(false);
+      setRendered(page);
     });
   }
   function nextItem(direction: number, skipRead = false) {
@@ -2980,6 +3062,7 @@ export function App() {
   // Whether the key that runs now only repeats, because it is held.
   let heldDown = false;
   function step(direction: number) {
+    if (leavesSummary()) return;
     const again = !heldDown;
     press({
       kind: "step",
@@ -3054,9 +3137,10 @@ export function App() {
   }
   // Without a list, the changed files are what there is to go through.
   // It passes over those that are hidden because they are marked as read.
-  async function nextFile(direction: number) {
+  async function nextFile(direction: number, skipRead = false) {
     const at = snapshot();
-    const passed = hideMarked() ? readFiles(at).read : new Set();
+    const passed =
+      hideMarked() || skipRead ? readFiles(at, skipRead).read : new Set();
     let here = path() ?? "";
     while (true) {
       const kept = part && sameSnapshot(part.at, at) ? part : undefined;
@@ -3080,7 +3164,8 @@ export function App() {
         offset,
         limit: 4096,
       });
-      const found = page.files.find((f) => !readFiles(at).read.has(f.path));
+      const { read } = readFiles(at, true);
+      const found = page.files.find((f) => !read.has(f.path));
       if (found) return found.path;
       offset = page.next;
     }
@@ -3095,12 +3180,22 @@ export function App() {
   }
   async function stepFile(
     direction: number,
-    change: Place["change"] = "first",
+    // Set for a step from one change to the next, which the source shows.
+    change?: Place["change"],
     // Whether a second step goes on to the first file that is not read.
     round = false,
   ) {
     if (!compared()) return;
     const load = begin();
+    const to = (path: string) =>
+      batch(() => {
+        move({
+          ...snapshot(),
+          target: { path },
+          change: change ?? "first",
+        });
+        if (change) setRendered(rendered() ?? "automatic");
+      });
     try {
       // The explorer has not told yet which file opens first. The step starts there.
       if (!path()) {
@@ -3110,10 +3205,7 @@ export function App() {
       }
       const next = await nextFile(direction);
       if (loading !== load) return;
-      if (next)
-        goOn(load, () =>
-          move({ ...snapshot(), target: { path: next }, change }),
-        );
+      if (next) goOn(load, () => to(next));
       else {
         const { read, total = 0 } = readFiles(snapshot());
         const here = markable();
@@ -3126,9 +3218,7 @@ export function App() {
             : undefined;
         if (loading !== load) return;
         if (first) {
-          goOn(load, () =>
-            move({ ...snapshot(), target: { path: first }, change }),
-          );
+          goOn(load, () => to(first));
           toast(`${left} not read, from the top`);
         } else {
           const end = direction > 0 ? "last" : "first";
@@ -3143,6 +3233,47 @@ export function App() {
           toast(text + only + (left ? ` · ${count}${again}` : ""));
           ended = load.id;
         }
+      }
+      landed();
+    } catch (e) {
+      failed(load.id, e);
+    }
+  }
+  // Marks the file and goes on, as the key does in a reading list. Files outside a list
+  // are only marked.
+  const advances = () =>
+    !items().length && behaviour("review.after_check") !== "stay";
+  async function markFileOn(file: string) {
+    // Nobody has seen a file without rows, or meant one that came just now.
+    if (checking || !drawn || performance.now() < rests) return;
+    if (isMarked(file) || !advances()) return void toggleMark(file);
+    const from = path();
+    checking = true;
+    try {
+      const saved = await toggleMark(file);
+      // They can have gone elsewhere meanwhile.
+      const { read } = readFiles(snapshot(), true);
+      if (saved && !loading && path() === from && read.has(file))
+        await nextUnread();
+    } finally {
+      checking = false;
+    }
+  }
+  async function nextUnread() {
+    const load = begin();
+    try {
+      const below = await nextFile(1, true);
+      const to = below ?? (await firstUnread());
+      if (loading !== load) return;
+      if (to) {
+        goOn(load, () =>
+          move({ ...snapshot(), target: { path: to }, change: "first" }),
+        );
+        rest = below ? 400 : 1000;
+      } else rests = performance.now() + 400;
+      if (to && !below) {
+        const { read, total = 0 } = readFiles(snapshot());
+        toast(`${total - read.size} left, from the top`);
       }
       landed();
     } catch (e) {
@@ -3181,9 +3312,11 @@ export function App() {
   let round = Number.NEGATIVE_INFINITY;
   const rested = () => performance.now() - round > 1000;
   function tick() {
+    if (leavesSummary()) return;
     const item = current();
     const file = !item && markable();
-    if (file) void toggleMark(file);
+    // A held key neither races through the files nor turns a mark on and off.
+    if (file && !heldDown) void markFileOn(file);
     if (item && rested()) check(item, true, true);
     const away = !item && !file && selectedItem();
     if (away)
@@ -3214,16 +3347,22 @@ export function App() {
     const old = range ? range.side === "base" : item.target.base_lines?.length;
     // The open entry can be there with the lines of another comparison.
     const other = open && !onScreen(item, range?.side);
+    const leftOut = open && !other && !!display()?.leftOut.length;
     // Its lines, or another place, are on their way.
     if (advance && other && loading && !loading.looks) return;
     if (
       read &&
       !item.target.missing &&
       // Old lines can only be read, and checked off, in the source.
-      (other || (old && (!open || documentMode() || !display()?.oldRanges)))
+      (other ||
+        leftOut ||
+        (old && (!open || documentMode() || !display()?.oldRanges)))
     ) {
-      if (range) goRange(item, range);
-      else go(item);
+      batch(() => {
+        if (range) goRange(item, range);
+        else go(item);
+        if (leftOut) setRendered(false);
+      });
       const lines = old ? "the old lines" : "the lines of this entry";
       toast(`Showing ${lines}. Check again once read.`);
       return;
@@ -3267,6 +3406,45 @@ export function App() {
     } finally {
       setWrites((all) => all.filter((w) => w !== write));
       if (advance) checking = false;
+    }
+  }
+  const lists = createMemo(() =>
+    review() ? [] : inbox().lists.filter(({ repo }) => repo === scope()),
+  );
+  function removed(repo: string, list: string, title = "", reopens = false) {
+    const repeats = `removed ${list}`;
+    async function undo() {
+      try {
+        await request("restore_list", { repo, list_id: list });
+        await refresh();
+        if (reopens && !review() && !launcher() && scope() === repo)
+          await open({ ...snapshot(), list });
+      } catch (e) {
+        fail(e);
+        // The daemon can be back in a moment.
+        removed(repo, list, title, reopens);
+      }
+    }
+    const notice = passing({
+      text: `Removed ${title}`,
+      repeats,
+      action: "Undo",
+      run: () => void undo(),
+    });
+    setMessages((all) => [...all.filter((m) => m.repeats !== repeats), notice]);
+  }
+  async function removeList({ repo, list_id, title }: ListSummary) {
+    const shown = list_id === listId();
+    try {
+      await saving.done();
+      await request("remove_list", { repo, list_id });
+      await refresh();
+      removed(repo, list_id, title, shown);
+      // The newest of the others comes in its place.
+      if (shown && !review()) await open(snapshot());
+    } catch (e) {
+      fail(e);
+      refresh().catch(fail);
     }
   }
   async function remove(item: Item) {
@@ -3407,7 +3585,8 @@ export function App() {
     if (!target) return toast(why, "failed");
     const found = target;
     batch(() => {
-      const reads = markdown(found.path) && !line;
+      const page = !line || startRendered(true);
+      const reads = markdown(found.path) && page !== false;
       // Its lines can be outside the changes.
       move({
         ...snapshot(),
@@ -3415,7 +3594,7 @@ export function App() {
         heading,
         ...(!reads && { changes: false }),
       });
-      if (markdown(found.path)) setRendered(reads);
+      if (markdown(found.path)) setRendered(page);
     });
   }
   let copyId = 0;
@@ -3533,18 +3712,47 @@ export function App() {
     if (!snapshot().base_revision) return;
     return known && sameSnapshot(known.at, snapshot()) ? known.ids : [];
   }
+  // The source of the document that is open, at another place in it.
+  function sourceAt(position?: Position) {
+    const here = place();
+    if (!here) return;
+    batch(() => {
+      move({
+        ...here,
+        range: undefined,
+        kept: undefined,
+        pointed: undefined,
+        scrolled: undefined,
+        change: undefined,
+        position,
+      });
+      setRendered(false);
+    });
+  }
+  // The next change from where the page is.
+  function sourceAtChange(direction = 1, round = true) {
+    sourceAt(inView());
+    const id = navigation;
+    afterLanding = () => {
+      if (navigation !== id) return;
+      if (!viewer()?.change(direction, round, false, true)) noChange(direction);
+    };
+  }
+  const noChange = (direction: number) =>
+    toast(`No ${direction > 0 ? "later" : "earlier"} change in this file`);
   function change(direction: number) {
     locations.seek();
     search.leave();
     const after = behaviour("viewer.after_last_change");
+    if (display()?.document?.changed)
+      return sourceAtChange(direction, after !== "stop");
     // On into the next file, where no list says which that is.
     const on =
       compared() &&
       (after === "next_file" || (after === "usual" && !items().length));
     const v = viewer();
     if (v?.change(direction, !on && after !== "stop")) return;
-    if (after === "stop" && v)
-      toast(`No ${direction > 0 ? "later" : "earlier"} change in this file`);
+    if (after === "stop" && v) noChange(direction);
     if (!on || (!v && !drawn)) return;
     // A second press while the first one looks for the file does not skip it.
     const from = path();
@@ -3558,7 +3766,8 @@ export function App() {
   }
   const checkOff = () => {
     const file = !current() && markable();
-    if (file) return isMarked(file) ? "Mark as unread" : "Mark as read";
+    if (file && isMarked(file)) return "Mark as unread";
+    if (file) return advances() ? "Mark as read and next" : "Mark as read";
     return behaviour("review.after_check") === "stay"
       ? "Check off"
       : "Check off and next";
@@ -3673,6 +3882,7 @@ export function App() {
         id: "tick_range",
         enabled: !!unticked(),
         run: () => {
+          if (leavesSummary()) return;
           const at = unticked();
           if (at && rested()) check(at.item, true, false, at.range);
         },
@@ -4336,6 +4546,10 @@ export function App() {
                 >
                   <Reading
                     title={!review() ? shot()?.list_title : undefined}
+                    lists={lists()}
+                    list={listId()}
+                    openList={(list) => open({ ...snapshot(), list })}
+                    removeList={removeList}
                     items={items()}
                     checks={ticks().checks}
                     partial={ticks().partial}
@@ -4388,6 +4602,7 @@ export function App() {
                   defer={deferTree()}
                   path={path()}
                   membership={membership()}
+                  list={listId()}
                   open={file}
                   bind={(api) => {
                     setExplorer(api);
@@ -4644,6 +4859,11 @@ export function App() {
                   }
                   wrap={wrap()}
                   rendered={rendered()}
+                  toChanges={sourceAtChange}
+                  toLine={(side, line) =>
+                    sourceAt({ side, line, active: { side, line, column: 1 } })
+                  }
+                  discussions={comments.openOn}
                   editorPath={setEditorPath}
                   openEditor={
                     editorReason() ? undefined : () => void openEditor(true)
@@ -4680,6 +4900,8 @@ export function App() {
                   }}
                   landed={() => {
                     drawn = true;
+                    if (rest) rests = performance.now() + rest;
+                    rest = 0;
                     rereads = false;
                     drew();
                     afterLanding();
@@ -4958,7 +5180,8 @@ export function App() {
           loaded={initialized()}
           failed={!initialized() && !!offline()}
           active={review()?.id ?? shot()?.repo}
-          explore={explore}
+          explore={(repo) => explore(repo)}
+          openList={({ repo, list_id }) => explore(repo, list_id)}
           close={closeLauncher}
           typed={() => forget()}
           news={news()}

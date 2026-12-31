@@ -1,4 +1,4 @@
-//! Reading lists belong to a review revision or directly to a scope.
+//! A review revision has one reading list. A scope has one for each explanation.
 use super::*;
 use reviews::{
     attribute, merge_reader_items, reader_items, section_moves, submitted_items, validate_items,
@@ -53,16 +53,16 @@ impl Store {
                     )?;
                     Some(review)
                 }
-                Target::Scope { scope, kind } => {
-                    let mut list = db.scope_list(&scope, &kind)?;
+                target => {
+                    let mut list = db.stored_list(db.list_of(&target, None)?)?;
                     remove(&mut list.items)?;
-                    let mut checks = db.list_checks(&scope)?;
+                    let mut checks = db.list_checks(list.id)?;
                     checks.remove(&item);
-                    let mut partial = db.list_partial(&scope)?;
+                    let mut partial = db.list_partial(list.id)?;
                     partial.remove(&item);
                     db.sql.execute(
-                        "UPDATE reading_lists SET document=?,checks=?,partial=? WHERE scope=?",
-                        params![json!(list), json!(checks), json!(partial), scope],
+                        "UPDATE reading_lists SET document=?,checks=?,partial=? WHERE id=?",
+                        params![json!(list), json!(checks), json!(partial), list.id],
                     )?;
                     db.list_event(&list, &call.actor(), "item.removed", json!({"item":item}))?;
                     None
@@ -87,21 +87,12 @@ impl Store {
     pub async fn add_exploration_items(
         &self,
         key: Option<String>,
-        scope: String,
+        target: Target,
         items: Vec<Item>,
         snapshot: Revision,
     ) -> Result<Vec<Item>> {
-        self.append(
-            Caller::Owner,
-            key,
-            Target::Scope {
-                scope,
-                kind: "code".into(),
-            },
-            items,
-            Some(snapshot),
-        )
-        .await
+        self.append(Caller::Owner, key, target, items, Some(snapshot))
+            .await
     }
 
     pub async fn add_items(
@@ -140,26 +131,31 @@ impl Store {
                     return Ok(Break(result));
                 }
                 submitted_items(&items)?;
-                let (scope, kind, revision, previous, version) = match &target {
+                let (scope, kind, revision, previous, version, target) = match target {
                     Target::Review { review, revision } => {
-                        let summary = db.latest_list(*review, *revision)?;
+                        let summary = db.latest_list(review, revision)?;
                         (
                             summary.scope,
                             db.kind(&summary.kind)?,
-                            Some(db.revision(*review, *revision)?),
+                            Some(db.revision(review, revision)?),
                             Vec::new(),
                             0,
+                            target,
                         )
                     }
-                    Target::Scope { scope, kind } => {
-                        let list = db.append_list(scope, kind, reader)?;
-                        (
-                            scope.clone(),
-                            db.kind(kind)?,
-                            None,
-                            list.items,
-                            db.list_version(scope, false)?,
-                        )
+                    target => {
+                        let list = db.append_list(&target, call.session(), reader)?;
+                        let version = db.list_version(list.id, false)?;
+                        // Another list can become the newest one meanwhile.
+                        let target = match list.id {
+                            0 => target,
+                            id => Target::List {
+                                scope: list.scope.clone(),
+                                list: id,
+                            },
+                        };
+                        let kind = db.kind(&list.kind)?;
+                        (list.scope, kind, None, list.items, version, target)
                     }
                 };
                 Ok(Continue((
@@ -217,19 +213,23 @@ impl Store {
                     )?;
                     Some(review)
                 }
-                Target::Scope { scope, kind } => {
-                    if db.list_version(&scope, false)? != version {
-                        return Err(Conflict::StaleList.into());
-                    }
-                    let mut list = db.append_list(&scope, &kind, reader)?;
-                    if overlaps(&list.items, &items) {
+                target => {
+                    let list = db.append_list(&target, call.session(), reader);
+                    let mut list = match list {
+                        Err(Error::Missing(_)) => return Err(Conflict::StaleList.into()),
+                        list => list?,
+                    };
+                    if db.list_version(list.id, false)? != version || overlaps(&list.items, &items)
+                    {
                         return Err(Conflict::StaleList.into());
                     }
                     append_items(&mut list.items, &items);
+                    if list.id == 0 {
+                        list.id = db.new_list(&list, None)?;
+                    }
                     db.sql.execute(
-                        "INSERT INTO reading_lists(document,scope,checks) VALUES(?,?, '{}')
-                        ON CONFLICT(scope) DO UPDATE SET document=excluded.document",
-                        params![json!(list), scope],
+                        "UPDATE reading_lists SET document=? WHERE id=?",
+                        params![json!(list), list.id],
                     )?;
                     db.list_event(&list, &actor, "items.added", json!({"items":ids}))?;
                     None
@@ -240,38 +240,15 @@ impl Store {
         .await
     }
 
+    /// Writes the list with this id, or the session's own with this title. Otherwise it
+    /// is a new one. The reader's entries stay, and so do ticks on what is as it was.
     pub async fn set_reading_list(
         &self,
         session: String,
         key: Option<String>,
         list: ReadingList,
     ) -> Result<ReadingList> {
-        self.write_list(session, key, list, false).await
-    }
-
-    /// Also drops what other agents put on the list.
-    pub async fn replace_reading_list(
-        &self,
-        session: String,
-        key: Option<String>,
-        list: ReadingList,
-    ) -> Result<ReadingList> {
-        self.write_list(session, key, list, true).await
-    }
-
-    async fn write_list(
-        &self,
-        session: String,
-        key: Option<String>,
-        list: ReadingList,
-        replace: bool,
-    ) -> Result<ReadingList> {
-        let name = "set_reading_list";
-        let call = if replace {
-            Call::new(session, name, key, &(&list, "replace"))?
-        } else {
-            Call::new(session, name, key, &list)?
-        };
+        let call = Call::new(session, "set_reading_list", key, &list)?;
         let plan = self
             .run(move |db| {
                 if let Some(result) = call.replay(db)? {
@@ -284,27 +261,22 @@ impl Store {
                 }
                 submitted_items(&list.items)?;
                 let kind = db.kind(&list.kind)?;
-                let version = db.list_version(&list.scope, true)?;
-                let (title, previous) = match db.reading_list(&list.scope) {
-                    Ok(old) if old.kind == list.kind => (old.title, old.items),
-                    Ok(old) if !reader_items(&old.items).is_empty() => {
-                        return Err(Conflict::ReaderItems.into());
-                    }
-                    Ok(_) => Default::default(),
-                    Err(Error::Missing(Missing::ReadingList)) => Default::default(),
-                    Err(error) => return Err(error),
+                let id = db.list_to_set(&list, call.session())?;
+                let version = db.list_version(id, true)?;
+                let previous = match id {
+                    0 => vec![],
+                    id => db.stored_list(id)?.items,
                 };
-                Ok(Continue((call, kind, list, version, title, previous)))
+                Ok(Continue((call, kind, list, id, version, previous)))
             })
             .await?;
-        let (call, kind, mut list, version, title, mut previous) = match plan {
+        let (call, kind, mut list, id, version, mut previous) = match plan {
             Break(result) => return Ok(result),
             Continue(plan) => plan,
         };
         let author = call.author();
         let (list, retained, moved) = blocking(move || {
             let origin = origin(kind.as_ref(), &list.scope, None, &list.items)?;
-            let sent: BTreeSet<_> = list.items.iter().map(|i| i.id.clone()).collect();
             // Agents read the lines as they are now, and send those back.
             let stored = previous.clone();
             kind.follow(&list.scope, None, &mut previous)?;
@@ -335,24 +307,10 @@ impl Store {
             // Identity continues only for the same id and prepared target, regardless
             // of title.
             let targets: BTreeMap<_, _> = list.items.iter().map(|i| (&i.id, &i.target)).collect();
-            let (retained, dropped): (Vec<_>, Vec<_>) = previous
+            let retained: Vec<_> = previous
                 .into_iter()
-                .partition(|i| targets.get(&i.id).copied() == Some(&i.target));
-            // One that was sent can have become part of the reader's entry for its place.
-            let joined = |i: &Item| {
-                sent.contains(&i.id)
-                    && !targets.contains_key(&i.id)
-                    && keep.iter().any(|own| own.target == i.target)
-            };
-            let others = dropped.iter().filter(|i| {
-                !matches!(i.added_by, Some(Author::Human { .. }))
-                    && i.added_by.as_ref() != Some(&author)
-                    && !joined(i)
-            });
-            let count = others.count();
-            if !replace && count > 0 {
-                return Err(Conflict::OtherItems { title, count }.into());
-            }
+                .filter(|i| targets.get(&i.id).copied() == Some(&i.target))
+                .collect();
             attribute(&mut list.items, &retained, &author);
             let moved = json!(section_moves(&retained, &list.items));
             // Lines that are gone, or that could not be looked for, keep their origin, so that
@@ -378,19 +336,32 @@ impl Store {
             if let Some(result) = call.replay(db)? {
                 return Ok(result);
             }
-            if db.list_version(&list.scope, true)? != version {
+            let mut list = list;
+            let now = match db.list_to_set(&list, call.session()) {
+                Err(Error::Missing(_)) => return Err(Conflict::StaleList.into()),
+                now => now?,
+            };
+            if now != id || db.list_version(id, true)? != version {
                 return Err(Conflict::StaleList.into());
             }
-            let (mut checks, mut partial) = (BTreeMap::new(), Partial::new());
-            if !retained.is_empty() {
-                checks = db.list_checks(&list.scope)?;
-                checks.retain(|id, _| retained.contains(id));
-                partial = db.list_partial(&list.scope)?;
-                partial.retain(|id, _| retained.contains(id));
-            }
+            list.id = match id {
+                0 => db.new_list(&list, call.session())?,
+                id => id,
+            };
+            let mut checks = db.list_checks(list.id)?;
+            checks.retain(|id, _| retained.contains(id));
+            let mut partial = db.list_partial(list.id)?;
+            partial.retain(|id, _| retained.contains(id));
             db.sql.execute(
-                "INSERT OR REPLACE INTO reading_lists(scope,document,checks,partial) VALUES(?,?,?,?)",
-                params![list.scope, json!(list), json!(checks), json!(partial)],
+                "UPDATE reading_lists SET session=?,at=?,document=?,checks=?,partial=? WHERE id=?",
+                params![
+                    call.session(),
+                    db.now,
+                    json!(list),
+                    json!(checks),
+                    json!(partial),
+                    list.id
+                ],
             )?;
             let ids: Vec<_> = list.items.iter().map(|i| &i.id).collect();
             db.list_event(
@@ -408,50 +379,109 @@ impl Store {
         &self,
         session: String,
         key: Option<String>,
-        scope: String,
+        target: Target,
     ) -> Result<()> {
-        self.remove_list(Caller::Agent(AgentSession::new(session)?), key, scope)
+        self.remove_list(Caller::Agent(AgentSession::new(session)?), key, target)
             .await
     }
 
-    pub async fn remove_own_reading_list(&self, key: Option<String>, scope: String) -> Result<()> {
-        self.remove_list(Caller::Owner, key, scope).await
+    pub async fn remove_own_reading_list(&self, key: Option<String>, target: Target) -> Result<()> {
+        self.remove_list(Caller::Owner, key, target).await
     }
 
-    async fn remove_list(&self, caller: Caller, key: Option<String>, scope: String) -> Result<()> {
-        let call = Call::with_caller(caller, "remove_reading_list", key, &scope)?;
+    async fn remove_list(&self, caller: Caller, key: Option<String>, target: Target) -> Result<()> {
+        let name = "remove_reading_list";
+        let call = match &target {
+            // Keep the input of older keyed calls identical on replay.
+            Target::Scope { scope, .. } => Call::with_caller(caller, name, key, scope)?,
+            target => Call::with_caller(caller, name, key, target)?,
+        };
         self.run(move |db| {
             if let Some(result) = call.replay(db)? {
                 return Ok(result);
             }
-            let list = db.reading_list(&scope)?;
-            if matches!(call.caller, Caller::Agent(_))
-                && list
-                    .items
-                    .iter()
-                    .any(|i| matches!(i.added_by, Some(Author::Human { .. })))
-            {
-                return Err(Conflict::ReaderItems.into());
+            let id = db.list_of(&target, call.session())?;
+            let list = db.stored_list(id)?;
+            if let Some(session) = call.session() {
+                // Without an id, only its own.
+                if matches!(target, Target::Scope { .. })
+                    && db.list_session(id)?.as_deref() != Some(session)
+                {
+                    return Err(Error::Missing(Missing::ReadingList));
+                }
+                if !reader_items(&list.items).is_empty() {
+                    return Err(Conflict::ReaderItems.into());
+                }
             }
-            db.sql
-                .execute("DELETE FROM reading_lists WHERE scope=?", [scope])?;
+            db.sql.execute(
+                "UPDATE reading_lists SET removed=? WHERE id=?",
+                [db.now, id],
+            )?;
             db.list_event(&list, &call.actor(), "reading_list.removed", json!({}))?;
             call.save(db, None, ())
         })
         .await
     }
 
-    pub async fn reading_list(&self, scope: String) -> Result<ReadingList> {
-        self.read(move |db| db.reading_list(&scope)).await
+    /// Takes a removal back, whoever removed it. Ticks and entries are as they were.
+    pub async fn restore_reading_list(&self, scope: String, id: Id) -> Result<()> {
+        self.run(move |db| {
+            let restored = db.sql.execute(
+                "UPDATE reading_lists SET removed=NULL WHERE removed IS NOT NULL AND id=? AND scope=?",
+                params![id, scope],
+            )?;
+            if restored == 0 {
+                return Err(Error::Missing(Missing::ReadingList));
+            }
+            let list = db.stored_list(id)?;
+            db.list_event(&list, "human", "reading_list.restored", json!({}))
+        })
+        .await
     }
 
-    pub async fn list_view(&self, scope: String) -> Result<ListView> {
+    /// The newest one.
+    pub async fn reading_list(&self, scope: String) -> Result<ReadingList> {
+        let kind = String::new();
+        Ok(self.list_view(Target::Scope { scope, kind }).await?.list)
+    }
+
+    pub async fn list_view(&self, target: Target) -> Result<ListView> {
+        self.list_view_for(None, target).await
+    }
+
+    pub async fn list_view_for(&self, session: Option<String>, target: Target) -> Result<ListView> {
         self.read(move |db| {
+            let id = db.list_of(&target, session.as_deref())?;
             Ok(ListView {
-                list: db.reading_list(&scope)?,
-                checks: db.list_checks(&scope)?,
-                partial: db.list_partial(&scope)?,
+                list: db.stored_list(id)?,
+                checks: db.list_checks(id)?,
+                partial: db.list_partial(id)?,
             })
+        })
+        .await
+    }
+
+    /// Those of a scope, or of all, the newest first.
+    pub async fn reading_lists(&self, scope: Option<String>) -> Result<Vec<ListSummary>> {
+        self.read(move |db| {
+            let mut q = db.sql.prepare(
+                "SELECT id,scope,document->>'title',session,at,
+                   (SELECT count(*) FROM json_each(checks)),json_array_length(document,'$.items')
+                 FROM reading_lists WHERE removed IS NULL AND (?1 IS NULL OR scope=?1)
+                 ORDER BY at DESC,id DESC",
+            )?;
+            let rows = q.query_map([scope], |r| {
+                Ok(ListSummary {
+                    id: r.get(0)?,
+                    scope: r.get(1)?,
+                    title: r.get(2)?,
+                    session: r.get(3)?,
+                    at: r.get(4)?,
+                    read: r.get(5)?,
+                    total: r.get(6)?,
+                })
+            })?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
         })
         .await
     }
@@ -500,11 +530,14 @@ impl Store {
                     db.checks(review, revision)?,
                     db.partial(review, revision)?,
                 ),
-                Target::Scope { scope, .. } => (
-                    db.reading_list(scope)?.items,
-                    db.list_checks(scope)?,
-                    db.list_partial(scope)?,
-                ),
+                target => {
+                    let id = db.list_of(target, None)?;
+                    (
+                        db.stored_list(id)?.items,
+                        db.list_checks(id)?,
+                        db.list_partial(id)?,
+                    )
+                }
             };
             let current = items
                 .iter()
@@ -550,7 +583,7 @@ impl Store {
                     }
                     db.save_partial(review, revision, &item, &ticks)?;
                 }
-                Target::Scope { scope, .. } => {
+                target => {
                     if !ticks.is_empty() {
                         partial.insert(item.clone(), ticks);
                     }
@@ -563,8 +596,8 @@ impl Store {
                         checks.remove(&item);
                     }
                     db.sql.execute(
-                        "UPDATE reading_lists SET checks=?,partial=? WHERE scope=?",
-                        params![json!(checks), json!(partial), scope],
+                        "UPDATE reading_lists SET checks=?,partial=? WHERE id=?",
+                        params![json!(checks), json!(partial), db.list_of(&target, None)?],
                     )?;
                 }
             }
@@ -636,12 +669,42 @@ impl Db {
     // A set or removal has a unique sequence even when the new document
     // is identical. Appends commute with other appends, but a replacement
     // needs to account for any reader additions made during preparation.
-    fn list_version(&self, scope: &str, include_additions: bool) -> Result<i64> {
+    fn list_version(&self, id: Id, include_additions: bool) -> Result<i64> {
         Ok(self.sql.query_row(
-            "SELECT coalesce(max(seq),0) FROM events WHERE scope=? AND review IS NULL
-             AND (name IN ('reading_list.set','reading_list.removed') OR (? AND name IN ('items.added','item.removed')))",
-            params![scope, include_additions], |r| r.get(0),
+            "SELECT coalesce(max(seq),0) FROM events WHERE scope=(SELECT scope FROM reading_lists WHERE id=?1)
+             AND review IS NULL AND data->>'list'=?2
+             AND (name IN ('reading_list.set','reading_list.removed') OR (?3 AND name IN ('items.added','item.removed')))",
+            params![id, list_id::format(id), include_additions], |r| r.get(0),
         )?)
+    }
+
+    /// The list that a set is for, or 0 for a new one.
+    fn list_to_set(&self, list: &ReadingList, session: Option<&str>) -> Result<Id> {
+        if list.id != 0 {
+            let (scope, kind, list) = (list.scope.clone(), &list.kind, list.id);
+            let id = self.list_of(&Target::List { scope, list }, None)?;
+            return if self.stored_list(id)?.kind == *kind {
+                Ok(id)
+            } else {
+                Err(Error::Missing(Missing::ReadingList))
+            };
+        }
+        let own = self.sql.query_row(
+            "SELECT id FROM reading_lists WHERE removed IS NULL AND scope=? AND session=?
+             AND document->>'title'=?
+             ORDER BY at DESC,id DESC LIMIT 1",
+            params![list.scope, session, list.title],
+            |r| r.get(0),
+        );
+        Ok(own.optional()?.unwrap_or(0))
+    }
+
+    fn new_list(&self, list: &ReadingList, session: Option<&str>) -> Result<Id> {
+        self.sql.execute(
+            "INSERT INTO reading_lists(scope,session,at,document) VALUES(?,?,?,?)",
+            params![list.scope, session, self.now, json!(list)],
+        )?;
+        Ok(self.sql.last_insert_rowid())
     }
 
     fn latest_list(&self, id: Id, n: u32) -> Result<Summary> {
@@ -654,63 +717,79 @@ impl Db {
 }
 
 impl Reader {
-    fn reading_list(&self, scope: &str) -> Result<ReadingList> {
-        let value = self
-            .sql
-            .query_row(
-                "SELECT document FROM reading_lists WHERE scope=?",
-                [scope],
+    fn list_of(&self, target: &Target, session: Option<&str>) -> Result<Id> {
+        let found = match target {
+            Target::List { scope, list } => self.sql.query_row(
+                "SELECT id FROM reading_lists WHERE removed IS NULL AND id=? AND scope=?",
+                params![list, scope],
                 |r| r.get(0),
-            )
+            ),
+            Target::Scope { scope, .. } => self.sql.query_row(
+                "SELECT id FROM reading_lists WHERE removed IS NULL AND scope=?
+                 ORDER BY coalesce(session=?,0) DESC,at DESC,id DESC LIMIT 1",
+                params![scope, session],
+                |r| r.get(0),
+            ),
+            Target::Review { .. } => Err(rusqlite::Error::QueryReturnedNoRows),
+        };
+        found
             .optional()?
-            .ok_or(Error::Missing(Missing::ReadingList))?;
-        Ok(from_value(value)?)
+            .ok_or(Error::Missing(Missing::ReadingList))
+    }
+
+    fn stored_list(&self, id: Id) -> Result<ReadingList> {
+        let mut list: ReadingList = from_value(self.list_column(id, "document")?)?;
+        list.id = id;
+        Ok(list)
+    }
+
+    fn list_checks(&self, id: Id) -> Result<BTreeMap<String, CheckOff>> {
+        Ok(from_value(self.list_column(id, "checks")?)?)
+    }
+
+    fn list_partial(&self, id: Id) -> Result<Partial> {
+        Ok(from_value(self.list_column(id, "partial")?)?)
+    }
+
+    fn list_column(&self, id: Id, column: &str) -> Result<Value> {
+        let query = format!("SELECT {column} FROM reading_lists WHERE id=?");
+        Ok(self.sql.query_row(&query, [id], |r| r.get(0))?)
     }
 }
 
 impl Db {
-    fn append_list(&self, scope: &str, kind: &str, reader: bool) -> Result<ReadingList> {
-        match self.reading_list(scope) {
-            Err(Error::Missing(Missing::ReadingList)) if reader => Ok(ReadingList {
-                scope: scope.into(),
-                kind: kind.into(),
+    fn list_session(&self, id: Id) -> Result<Option<String>> {
+        let query = "SELECT session FROM reading_lists WHERE id=?";
+        Ok(self.sql.query_row(query, [id], |r| r.get(0))?)
+    }
+
+    /// The reader's first entry begins a list, which has no id yet.
+    fn append_list(
+        &self,
+        target: &Target,
+        session: Option<&str>,
+        reader: bool,
+    ) -> Result<ReadingList> {
+        match (self.list_of(target, session), target) {
+            (Err(Error::Missing(_)), Target::Scope { scope, kind }) if reader => Ok(ReadingList {
+                id: 0,
+                scope: scope.clone(),
+                kind: kind.clone(),
                 title: "Reading list".into(),
                 items: vec![],
             }),
-            Ok(list) if list.kind != kind => Err(Error::Missing(Missing::ReadingList)),
-            other => other,
+            (id, _) => self.stored_list(id?),
         }
     }
 
-    fn scope_list(&self, scope: &str, kind: &str) -> Result<ReadingList> {
-        let list = self.reading_list(scope)?;
-        if list.kind != kind {
-            return Err(Error::Missing(Missing::ReadingList));
-        }
-        Ok(list)
-    }
-}
-
-impl Reader {
-    fn list_checks(&self, scope: &str) -> Result<BTreeMap<String, CheckOff>> {
-        Ok(from_value(self.sql.query_row(
-            "SELECT checks FROM reading_lists WHERE scope=?",
-            [scope],
-            |r| r.get(0),
-        )?)?)
-    }
-
-    fn list_partial(&self, scope: &str) -> Result<Partial> {
-        Ok(from_value(self.sql.query_row(
-            "SELECT partial FROM reading_lists WHERE scope=?",
-            [scope],
-            |r| r.get(0),
-        )?)?)
-    }
-}
-
-impl Db {
-    fn list_event(&self, list: &ReadingList, actor: &str, name: &str, data: Value) -> Result<()> {
+    fn list_event(
+        &self,
+        list: &ReadingList,
+        actor: &str,
+        name: &str,
+        mut data: Value,
+    ) -> Result<()> {
+        data["list"] = json!(list_id::format(list.id));
         self.sql.execute(
             "INSERT INTO events(scope,kind,actor,at,name,data) VALUES(?,?,?,?,?,?)",
             params![list.scope, list.kind, actor, self.now, name, data],

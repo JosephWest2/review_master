@@ -52,4 +52,6 @@ consideration* are not yet agreed. Only the owner moves a decision to *Accepted*
 | D39 | [Agents can read the reader's ticks](reviews.md#d39-agents-can-read-the-readers-ticks) | Accepted 2026-12-22; built | reviews |
 | D40 | [Any changed file can be marked as read](reviews.md#d40-any-changed-file-can-be-marked-as-read) | From the owner 2026-12-28; built | reviews |
 | D41 | [A second pane instead of Peek](reading.md#d41-a-second-pane-instead-of-peek) | From the owner 2026-12-28; built | reading |
-| D42 | [A name is found in the parser's index](reading.md#d42-a-name-is-found-in-the-parsers-index) | One box from the owner 2026-12-30, the rest proposed; built | reading |
+| D42 | [Markdown opens as a page](reading.md#d42-markdown-opens-as-a-page) | From the owner 2026-12-31 | reading |
+| D43 | [Each explanation has a reading list of its own](reviews.md#d43-each-explanation-has-a-reading-list-of-its-own) | From the owner 2026-12-30; built | reviews |
+| D44 | [A name is found in the parser's index](reading.md#d44-a-name-is-found-in-the-parsers-index) | One box from the owner 2026-12-30, the rest proposed; built | reading |

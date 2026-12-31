@@ -841,6 +841,16 @@ main {
   padding: 0.54rem 1rem 0.16rem;
   overflow-wrap: anywhere;
 }
+.items h3 > .listTitle {
+  /* The title stands where it does without the button. */
+  margin: -0.3rem -0.5rem;
+  padding: 0.3rem 0.5rem;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-align: left;
+  text-transform: inherit;
+}
 .item,
 .itemLink,
 .file {
@@ -1246,6 +1256,11 @@ main {
   font-size: 0.93rem;
   overflow: auto;
   max-height: 32%;
+}
+/* It wraps with its button. */
+.elsewhere {
+  display: inline-block;
+  white-space: pre;
 }
 /* Over the code, which stays where it is. */
 .otherFiles {
@@ -2284,9 +2299,25 @@ pre {
   line-height: 1.6;
   margin: auto;
 }
+/* Outside the text, which stays where it is without the mark. */
+.document .md-range:not(tr) {
+  box-shadow:
+    -8px 0 var(--paper),
+    -12px 0 var(--range);
+}
+.document li.md-range {
+  box-shadow:
+    -2em 0 var(--paper),
+    calc(-2em - 4px) 0 var(--range);
+}
+.document tr.md-range > :first-child {
+  box-shadow: inset 4px 0 var(--range);
+}
 .document article > * {
   content-visibility: auto;
   contain-intrinsic-size: auto 2rem;
+  /* Room for the mark on the lines of an entry. */
+  overflow-clip-margin: 2em;
 }
 /* As high as above, where a block keeps the margins inside it. */
 .document article > .drawn {
@@ -2438,6 +2469,9 @@ textarea {
 .queue .flex {
   margin-bottom: 0.7rem;
   flex-wrap: wrap;
+}
+.queue .explanations {
+  margin-top: 1.2rem;
 }
 /* The headings of both columns stand on one line. */
 .launcherScroll .flex {

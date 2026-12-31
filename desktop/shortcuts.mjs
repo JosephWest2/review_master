@@ -851,6 +851,8 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   await current("sales.py");
   await press("j");
   await current("pears.md");
+  await page.locator(".document").waitFor();
+  await press("m");
   await shown("fruit/pears.md");
   await offers();
   // One says which revision it means.

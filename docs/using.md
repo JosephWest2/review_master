@@ -36,14 +36,14 @@ setting does stands beside it in Settings. What is decided but not built is in [
 ## Reviewing
 
 - *Summary* (`i`) shows why the change is needed and what the agent says of it, and can make the review
-  blocking or not.
+  blocking or not. A review or new revision opens on it the first time (`viewer.open_summary`).
 - The reading list has the places the agent chose. `j` and `k` go through them, `Shift-j` and `Shift-k`
   through the line ranges of one. Its note is at the top right, and `Shift-n` shows a long note whole.
 - `x` checks an item off and goes on, and `Shift-x` ticks one range. A check means "read" and is no
   verdict. Agents see it and cannot change it.
 - A changed file that the agent did not list is in the explorer only. `+` adds a file or lines to the
-  list. In any comparison `x` marks a changed file as read that is not on the list. Agents do not see
-  those marks.
+  list. In any comparison `x` marks a changed file as read that is not on the list, and without a list it
+  goes on to the next one that is not marked. Agents do not see those marks.
 - *Respond* (`r`) finishes the review. Choose one of the answers with a click or its number, write a
   comment, do both or neither: without an answer the agent goes by what you wrote, and nothing is
   approved. An agent can also record your response for you. *Undo* takes it back for 15 seconds
@@ -67,7 +67,9 @@ setting does stands beside it in Settings. What is decided but not built is in [
 - `l` copies a reference to the line or selection. Clicking the path copies the path.
 - `o` opens the file in your editor, always as it is on disk now. Choose the editor in *Settings →
   Reading → Editor command*, or it opens in the system's own.
-- `m` switches a Markdown file between source and page. Diagrams in Mermaid are drawn.
+- Markdown opens as a page, with the lines of an entry marked, and `m` switches to its source and back.
+  The line above it leads to what the page does not show: changes, text in HTML and open discussions.
+  Diagrams in Mermaid are drawn.
 - Drag the borders between the panes, or reach them with Tab and use the arrow keys. A double click puts
   one back.
 - A working tree goes on to each new version by itself. If the lines on screen changed, or you have
@@ -131,6 +133,8 @@ setting does stands beside it in Settings. What is decided but not built is in [
 - It sees what you look at, so "explain this" means the code under your pointer.
 - Ask "show me the key files" or "how do sessions expire", and it writes a reading list for the repository
   with a note for each place. The list opens at its first entry, and what you added to it stays.
+- Each explanation has a list of its own. The title of the list is a menu of them, and the launcher has
+  them below the open reviews.
 - While you write or type, what an agent shows waits in a notice with **Show**. So does a repository's
   list while a review is open.
 

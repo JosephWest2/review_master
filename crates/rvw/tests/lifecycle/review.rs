@@ -5734,13 +5734,12 @@ fn check_item_after_list_replacement() {
     let view = || home.owner("get_reading_list", json!({"repo":repo}));
     replace(json!({"id":"one","path":"f"}));
     let old = view();
-    let mut stale =
-        json!({"repo":repo,"item":"one","read":true,"target":old["list"]["items"][0]["target"]});
+    let mut stale = json!({"repo":repo,"list_id":"rl_1","item":"one","read":true,"target":old["list"]["items"][0]["target"]});
     replace(json!({"id":"one","path":"f","lines":[[1,1]]}));
     reject_stale_check(&home, stale.clone());
     let current = view();
     assert_eq!(current["checks"], json!({}));
-    let mut fresh = json!({"repo":repo,"item":"one","read":true,"target":current["list"]["items"][0]["target"]});
+    let mut fresh = json!({"repo":repo,"list_id":"rl_1","item":"one","read":true,"target":current["list"]["items"][0]["target"]});
     replace(json!({"id":"one","path":"f","lines":[[1,1]],"section":"Follow Δ","note":"New note"}));
     home.owner("check_item", fresh.clone());
     let checked = view()["checks"].clone();
@@ -5844,7 +5843,7 @@ fn sections_through_cli_and_mcp() {
         }
         let blank = agent.call(
             "set_reading_list",
-            json!({"repo":repo,"quiet":true,"title":"Blank","items":[]}),
+            json!({"repo":repo,"quiet":true,"title":"Explore","items":[]}),
         );
         assert_eq!(blank["items"], json!([]));
         assert_eq!(agent.call("get_reading_list", json!({"repo":repo})), blank);
@@ -5862,7 +5861,7 @@ fn sections_through_cli_and_mcp() {
         for item in [&before["list"]["items"][0], &added["items"][0]] {
             home.owner(
                 "check_item",
-                json!({"repo":repo,"item":item["id"],"target":item["target"],"read":true}),
+                json!({"repo":repo,"list_id":"rl_1","item":item["id"],"target":item["target"],"read":true}),
             );
         }
         agent.call(
@@ -5878,7 +5877,7 @@ fn sections_through_cli_and_mcp() {
         assert_eq!(appended["items"][7]["id"], "end");
         let updated = agent.call(
             "set_reading_list",
-            json!({"repo":repo,"quiet":true,"title":"Again","items":[{"id":"a","path":"f","section":"Other"}]}),
+            json!({"repo":repo,"list_id":"rl_1","quiet":true,"title":"Again","items":[{"id":"a","path":"f","section":"Other"}]}),
         );
         assert_eq!(updated["items"][1]["id"], "mine");
         let owner = home.owner("get_reading_list", json!({"repo":repo}));
@@ -5891,7 +5890,7 @@ fn sections_through_cli_and_mcp() {
         );
         let kept = agent.call(
             "set_reading_list",
-            json!({"repo":repo,"quiet":true,"title":"Empty","items":[]}),
+            json!({"repo":repo,"list_id":"rl_1","quiet":true,"title":"Empty","items":[]}),
         );
         assert_eq!(kept["items"].as_array().unwrap().len(), 1);
         assert_eq!(kept["items"][0]["id"], "mine");
@@ -5922,7 +5921,7 @@ fn owner_inbox_actions_and_removal_on_both_lists() {
     home.owner("opened", json!({"review_id":id}));
     for (operation, mut input) in [
         ("get_review", json!({"review_id":id,"revision":1})),
-        ("get_reading_list", json!({"repo":repo})),
+        ("get_reading_list", json!({"repo":repo,"list_id":"rl_1"})),
     ] {
         input["item"] = json!("theirs");
         home.owner_status("remove_own_item", input.clone(), 400);

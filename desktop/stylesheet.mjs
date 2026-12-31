@@ -144,8 +144,6 @@ export async function ownStylesheet(page, repo, env, rvw, openPlain) {
 
     // The frame that draws diagrams has none of it.
     await open(1);
-    await page.locator(".code .source").first().waitFor();
-    await page.keyboard.press("m");
     await page.locator(".md-diagram canvas").first().waitFor({ timeout: 11_000 });
     const frame = page.frames().find((frame) => frame.url().endsWith("/diagram.html"));
     assert.deepEqual(

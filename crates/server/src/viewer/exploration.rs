@@ -316,10 +316,17 @@ impl Api {
                 }
                 revision
             } else {
-                let items = match self.store.reading_list(shot.repo.clone()).await {
-                    Ok(list) => list.items,
-                    Err(Error::Missing(rvw_core::Missing::ReadingList)) => vec![],
-                    Err(e) => return Err(e),
+                // Only what shows the entries of a list names it.
+                let items = match fields.remove("list_id").filter(|id| !id.is_null()) {
+                    Some(id) => {
+                        let list = crate::dispatch::list_target(shot.repo.clone(), Some(&id))?;
+                        match self.store.list_view(list).await {
+                            Ok(view) => view.list.items,
+                            Err(Error::Missing(rvw_core::Missing::ReadingList)) => vec![],
+                            Err(e) => return Err(e),
+                        }
+                    }
+                    None => vec![],
                 };
                 Revision {
                     items,
@@ -682,7 +689,8 @@ impl Api {
         .map_err(|_| Error::Panic)?
     }
 
-    pub(crate) async fn get_exploration(&self, id: &str) -> Result<Value> {
+    /// With the list that the page has open, or the newest one.
+    pub(crate) async fn get_exploration(&self, id: &str, list: Option<&Value>) -> Result<Value> {
         let shot = self.saved_exploration(id).await?;
         // The comments come with all files, which say where their code is now.
         let whole = match partial(&shot.payload) {
@@ -698,11 +706,20 @@ impl Api {
                 .into_owned(),
             ..Default::default()
         };
-        let mut title = None;
+        let (mut title, mut list_id) = (None, None);
         let mut checks = Default::default();
         let mut partial = Default::default();
-        match self.store.list_view(shot.repo.clone()).await {
+        let open = list.filter(|id| !id.is_null());
+        let open = crate::dispatch::list_target(shot.repo.clone(), open)?;
+        let mut found = self.store.list_view(open.clone()).await;
+        if matches!(open, Target::List { .. }) && matches!(found, Err(Error::Missing(_))) {
+            // It was removed, or the page comes from another repository.
+            let newest = crate::dispatch::list_target(shot.repo.clone(), None)?;
+            found = self.store.list_view(newest).await;
+        }
+        match found {
             Ok(list) => {
+                list_id = Some(rvw_core::list_id::format(list.list.id));
                 title = Some(list.list.title);
                 let payload = match &whole {
                     Some(whole) => self.saved_exploration(whole).await?.payload,
@@ -738,7 +755,7 @@ impl Api {
                 obj.remove("manifest");
             }
         }
-        let mut view = json!({"repo":shot.repo,"git":shot.git,"target":shot.target,"revision":revision,"list_title":title,"checks":checks,"partial":partial,"threads":threads});
+        let mut view = json!({"repo":shot.repo,"git":shot.git,"target":shot.target,"revision":revision,"list_id":list_id,"list_title":title,"checks":checks,"partial":partial,"threads":threads});
         note_events(&mut view["revision"]["items"]);
         Ok(view)
     }
@@ -783,12 +800,12 @@ impl Api {
     /// What the store has for the target that a page shows, whose lines can have moved.
     pub(crate) async fn stored_target(
         &self,
-        repo: &str,
+        list: Target,
         exploration: Option<String>,
         id: &str,
         shown: Value,
     ) -> Result<Value> {
-        let items = self.store.reading_list(repo.to_owned()).await?.items;
+        let ReadingList { items, scope, .. } = self.store.list_view(list).await?.list;
         let Some(item) = items.into_iter().find(|i| i.id == id) else {
             return Ok(shown);
         };
@@ -797,7 +814,7 @@ impl Api {
             Some(id) => Some(self.exploration(&id).await?.1.payload),
             None => None,
         };
-        let now = self.mapped_items(repo, to.as_ref(), vec![item]).await?;
+        let now = self.mapped_items(&scope, to.as_ref(), vec![item]).await?;
         if now[0].target != shown {
             return Err(rvw_core::Conflict::StaleItem.into());
         }
@@ -1102,7 +1119,7 @@ mod tests {
             let shot = api.explore(json!({"path":repo.join(path)})).await.unwrap();
             assert_eq!(shot["partial"], true);
             let id = shot["exploration_id"].as_str().unwrap();
-            let shown = api.get_exploration(id).await.unwrap();
+            let shown = api.get_exploration(id, None).await.unwrap();
             assert_eq!(shown["target"]["path"], first);
             assert_eq!(shown["revision"]["payload"]["head"]["tree"], json!(null));
         }
@@ -1122,7 +1139,10 @@ mod tests {
             api.viewer.actions.forget();
         }
         for (id, whole) in views.iter().zip([false, true]) {
-            let shot = api.get_exploration(id.as_str().unwrap()).await.unwrap();
+            let shot = api
+                .get_exploration(id.as_str().unwrap(), None)
+                .await
+                .unwrap();
             assert_eq!(
                 shot["revision"]["payload"]["head"]["tree"].is_string(),
                 whole
@@ -1160,7 +1180,7 @@ mod tests {
         let compare = json!({"from":{"exploration_id":first},"compare":null});
         let whole = api.explore(compare).await.unwrap();
         let whole = whole["exploration_id"].as_str().unwrap();
-        let whole = api.get_exploration(whole).await.unwrap();
+        let whole = api.get_exploration(whole, None).await.unwrap();
         assert!(whole["revision"]["payload"]["head"]["tree"].is_string());
 
         // The file changes before all are listed. The version with all files has it as it is
@@ -1193,7 +1213,10 @@ mod tests {
         thread.await.unwrap();
         let comment = json!({"exploration_id":first,"body":"Here","anchor":{"path":"a.rs","side":"head","lines":[1,1]}});
         api.exploration_comment(comment).await.unwrap();
-        let shown = api.get_exploration(first.as_str().unwrap()).await.unwrap();
+        let shown = api
+            .get_exploration(first.as_str().unwrap(), None)
+            .await
+            .unwrap();
         for thread in shown["threads"].as_array().unwrap() {
             assert_eq!(thread["original"]["data"]["exploration_id"], whole);
             assert_eq!(thread["outdated"], false);
@@ -1214,7 +1237,7 @@ mod tests {
             .await
             .unwrap();
         let gone = gone["exploration_id"].as_str().unwrap().to_owned();
-        let gone = api.get_exploration(&gone).await.unwrap();
+        let gone = api.get_exploration(&gone, None).await.unwrap();
         let threads = gone["threads"].as_array().unwrap();
         let on = |path| {
             threads
@@ -1295,8 +1318,8 @@ mod tests {
             let read = owner("read_files", json!({"exploration_id":id}))
                 .await
                 .unwrap();
-            let list = api.store.list_view(scope.clone()).await;
-            let listed = list.is_ok_and(|l| l.list.items.len() == 1);
+            let list = api.store.reading_list(scope.clone()).await;
+            let listed = list.is_ok_and(|l| l.items.len() == 1);
             closed().await == 1 && listed && read["files"] == json!(["a.rs"])
         };
         while !saved().await {

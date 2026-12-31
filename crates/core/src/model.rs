@@ -64,6 +64,7 @@ macro_rules! ids {
 }
 ids!(review_id, "rv_", "{:x}", 16);
 ids!(thread_id, "th_", "{}", 10);
+ids!(list_id, "rl_", "{}", 10);
 pub(crate) mod optional_review {
     use super::*;
     use review_id::{format, parse};
@@ -290,10 +291,33 @@ pub type Partial = BTreeMap<String, BTreeSet<RangeRef>>;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReadingList {
+    /// 0 before it is stored. Older keyed calls and documents have none.
+    #[serde(default, skip_serializing_if = "unstored", with = "list_id")]
+    pub id: Id,
     pub scope: String,
     pub kind: String,
     pub title: String,
     pub items: Vec<Item>,
+}
+
+fn unstored(id: &Id) -> bool {
+    *id == 0
+}
+
+/// One of a repository's lists, without its entries.
+#[derive(Debug, Clone, Serialize)]
+pub struct ListSummary {
+    #[serde(rename = "list_id", with = "list_id")]
+    pub id: Id,
+    #[serde(rename = "repo")]
+    pub scope: String,
+    pub title: String,
+    /// None for one that the reader began.
+    pub session: Option<String>,
+    /// When an agent wrote it last.
+    pub at: Time,
+    pub read: usize,
+    pub total: usize,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -588,9 +612,12 @@ pub enum Target {
         review: Id,
         revision: u32,
     },
-    Scope {
+    /// For reading lists: the caller's own last one there, or else the newest.
+    Scope { scope: String, kind: String },
+    List {
         scope: String,
-        kind: String,
+        #[serde(with = "list_id")]
+        list: Id,
     },
 }
 
