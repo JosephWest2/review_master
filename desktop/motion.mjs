@@ -84,10 +84,7 @@ async function plain(page, cdp) {
     }, kinds);
   const { root } = await cdp.send("DOM.getDocument", { depth: 0 });
   const force = async (selector, forcedPseudoClasses) => {
-    const { nodeIds } = await cdp.send("DOM.querySelectorAll", {
-      nodeId: root.nodeId,
-      selector,
-    });
+    const { nodeIds } = await cdp.send("DOM.querySelectorAll", { nodeId: root.nodeId, selector });
     for (const nodeId of nodeIds)
       await cdp.send("CSS.forcePseudoState", { nodeId, forcedPseudoClasses });
   };
@@ -122,10 +119,10 @@ async function plain(page, cdp) {
 async function uneven(page, cdp) {
   const { root } = await cdp.send("DOM.getDocument", { depth: 0 });
   const selector = `button, select, summary, .pressable, ${rows}`;
-  const { nodeIds } = await cdp.send("DOM.querySelectorAll", {
-    nodeId: root.nodeId,
-    selector,
-  });
+  const { nodeIds } = await cdp.send("DOM.querySelectorAll", { nodeId: root.nodeId, selector });
+  // The pointer is on a button and its row at once. Here a row comes after its buttons,
+  // as they would take its colour first and have nothing left to ease.
+  nodeIds.reverse();
   const force = (forcedPseudoClasses) =>
     Promise.all(
       nodeIds.map((nodeId) =>
@@ -143,9 +140,7 @@ async function uneven(page, cdp) {
           for (const a of eases()) a.currentTime = a.effect.getComputedTiming().duration / 2;
         // Where one ends, another can start.
         else for (let all = eases(); all.length; all = eases()) for (const a of all) a.finish();
-        const paint = new OffscreenCanvas(1, 1).getContext("2d", {
-          willReadFrequently: true,
-        });
+        const paint = new OffscreenCanvas(1, 1).getContext("2d", { willReadFrequently: true });
         const pixel = (color) => {
           paint.clearRect(0, 0, 1, 1);
           paint.fillStyle = color;
@@ -229,10 +224,7 @@ async function faint(page, cdp, settled, states) {
   await settled();
   const { root } = await cdp.send("DOM.getDocument", { depth: 0 });
   const selector = "button, select, summary, .pressable";
-  const { nodeIds } = await cdp.send("DOM.querySelectorAll", {
-    nodeId: root.nodeId,
-    selector,
-  });
+  const { nodeIds } = await cdp.send("DOM.querySelectorAll", { nodeId: root.nodeId, selector });
   const found = [];
   const force = async (forcedPseudoClasses) => {
     for (const nodeId of nodeIds)
@@ -245,9 +237,7 @@ async function faint(page, cdp, settled, states) {
     await force(state);
     const texts = await page.evaluate(
       ([selector, rest]) => {
-        const paint = new OffscreenCanvas(1, 1).getContext("2d", {
-          willReadFrequently: true,
-        });
+        const paint = new OffscreenCanvas(1, 1).getContext("2d", { willReadFrequently: true });
         const luminance = (colors) => {
           for (const color of colors) {
             paint.fillStyle = color;
@@ -418,10 +408,7 @@ async function movement(page) {
   await still();
 
   // Resizing the window does not slide the panel.
-  const size = await page.evaluate(() => ({
-    width: innerWidth,
-    height: innerHeight,
-  }));
+  const size = await page.evaluate(() => ({ width: innerWidth, height: innerHeight }));
   const aside = page.locator("aside");
   await hold(true);
   await page.setViewportSize({ ...size, width: 600 });
