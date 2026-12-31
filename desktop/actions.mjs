@@ -2568,7 +2568,8 @@ async function lastChoice(page, env, rvw, repo, path) {
     const args = ["reading-list", command, "--session", "author", "--input", "-", "--json"];
     return JSON.parse(execFileSync(rvw, args, { env, cwd: repo, input: JSON.stringify(value) }));
   };
-  list("set", { repo, title: "Last", items, quiet: true, replace: true });
+  list("set", { repo, title: "Last", items });
+  await page.locator('[data-item="n1"].current').waitFor();
   const daemon = execFileSync("pgrep", ["-f", `^${rvw} serve`], { encoding: "utf8" });
   const pause = (signal) => process.kill(Number(daemon.trim().split("\n")[0]), signal);
   const own = await page
@@ -2608,9 +2609,9 @@ async function lastChoice(page, env, rvw, repo, path) {
   // few long entries, as the page loads the list again for each choice.
   const lines = Array.from({ length: 256 }, (_, i) => [i + 700, i + 700]);
   const large = items.slice(0, 30).map((item, i) => ({ ...item, lines: lines.toSpliced(i, 1) }));
-  list("set", { repo, title: "Large", items: large, quiet: true, replace: true });
-  await page.reload();
-  await page.locator('[data-item="n30"]').waitFor();
+  list("set", { repo, title: "Large", items: large });
+  await page.locator('[data-item="n31"]').waitFor({ state: "detached" });
+  assert.equal(await page.locator(".item").count(), 30);
   const held = Promise.withResolvers();
   const hold = async (route) => {
     await held.promise;
@@ -2632,7 +2633,41 @@ async function lastChoice(page, env, rvw, repo, path) {
     kept,
   );
   assert.equal(await lost.count(), 1);
-  list("set", { repo, title: "Last", items: [], quiet: true });
+  for (let i = 0; i < 2; i++) list("remove", { repo });
+}
+
+// Two explanations with the same entry. A tick stays on the list it was made in, also
+// when the person goes to another one at once.
+async function explanations(page, list, input) {
+  const [entry] = input.items;
+  const same = { ...input, title: "The same again", items: [entry] };
+  const box = page.locator(`[data-item="${entry.id}"]`).getByRole("checkbox");
+  const title = page.locator(".listTitle");
+  const shown = (name) => title.getByText(name, { exact: true }).waitFor();
+  const choose = async (name) => {
+    await title.click();
+    await page.getByRole("menuitemradio", { name }).click();
+    await shown(name);
+  };
+  list("set", same);
+  await shown(same.title);
+  await box.click();
+  await choose(input.title);
+  assert.equal(await page.locator(".item.read").count(), 0);
+  assert.equal(await page.locator(".item").count(), input.items.length);
+  await choose(same.title);
+  await page.locator(`.read[data-item="${entry.id}"]`).waitFor();
+  // Back goes to the list that was open, and the launcher has them all.
+  await page.goBack();
+  await shown(input.title);
+  await page.goto(new URL("/", page.url()).href);
+  const row = page.locator(".launcher .entry").filter({ hasText: same.title });
+  await row.getByText("1/1 read").waitFor();
+  await row.getByRole("button").click();
+  await shown(same.title);
+  await title.click();
+  await page.getByRole("menuitem", { name: `Remove ${same.title}` }).click();
+  await title.getByText(same.title).waitFor({ state: "detached" });
 }
 
 // In a review that shows another version, the lines of an entry are not those on screen.
@@ -3511,7 +3546,7 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
     );
   const open = async () => {
     await page.goto(new URL("/", url).href);
-    await page.getByRole("button", { name: "Explore thread-test" }).click();
+    await page.getByRole("button", { name: "Explore thread-test", exact: true }).click();
   };
   // The repository's list is not part of a review, so it waits in a notice there.
   const wants = page.locator(".messages .bar").filter({ hasText: "author wants to show Explore" });
@@ -3656,13 +3691,14 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
   });
   list("set", other);
   await page.locator('[data-item="else"].current').waitFor();
-  list("set", { ...input, quiet: true });
+  list("set", { ...other, items: [{ ...other.items[0], lines: [[2, 2]] }], quiet: true });
   await lost.waitFor();
   assert.equal(await page.evaluate(() => window.told), 1);
   agent("add-items", extra);
   await page.locator('[data-item="more"].current').waitFor();
   await lost.waitFor({ state: "detached" });
   list("set", { ...input, quiet: true });
+  await explanations(page, list, input);
   await open();
   await row(page, "300").waitFor();
   // Back leads to the launcher, and a reload stays there. What is open behind

@@ -171,3 +171,20 @@ change is met again in the next revision, in the repository and in another workt
 **Alternatives.** Adding unlisted files to the list: the reader loses the path the agent chose (D24).
 Marks for each review: the same change would have to be read again elsewhere. Marking a file with its
 last entry: entries can leave out lines of the change, which would then count as read everywhere.
+
+## D42: Each explanation has a reading list of its own
+
+**Decision.** A repository has any number of reading lists, and a window shows one of them. A review has
+exactly the submitted one. A list is the same explanation again if the same session gives it the same
+title, or if the call has its id. Whoever wrote a list last is its author. A window that has none open
+takes the newest, and one that has a list open keeps it until the person or a `show` changes that.
+
+**Status.** From the owner 2026-12-30; built.
+
+**Reason.** With one list, a second explanation was refused, mixed into the first or put in its place.
+
+**What would change it.** Agents that give one explanation a new title each time, so that lists pile up.
+
+**Alternatives.** An explanation stored as a review: a review holds a fixed commit, revisions and an
+answer, and an explanation follows the code. One list for each session: an agent explains more than one
+thing. A title alone: two agents would write over each other.

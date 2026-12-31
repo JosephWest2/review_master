@@ -128,6 +128,8 @@ setting does stands beside it in Settings. What is decided but not built is in [
 - It sees what you look at, so "explain this" means the code under your pointer.
 - Ask "show me the key files" or "how do sessions expire", and it writes a reading list for the repository
   with a note for each place. The list opens at its first entry, and what you added to it stays.
+- Each explanation has a list of its own. The title of the list is a menu of them, and the launcher has
+  them below the open reviews.
 - While you write or type, what an agent shows waits in a notice with **Show**. So does a repository's
   list while a review is open.
 
