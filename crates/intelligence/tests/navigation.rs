@@ -6290,9 +6290,11 @@ int count;
 const char *where;
 static const char *const NAMES[] = {0};
 int outside(int a);
-static int load(int a) { int local; return 1; }",
+static int load(int a) {
+  #define INNER 2
+  int local; return 1; }",
             "MAX macro, list struct, color enum, color.RED constant, node struct, NAMES constant, \
-             outside declaration, load function",
+             outside declaration, load function, INNER macro",
         ),
         (
             "a.cpp",
@@ -6301,6 +6303,10 @@ static int load(int a) { int local; return 1; }",
   Store(int a);
   virtual void load() = 0;
   int count GUARDED_BY(lock);
+  std::set<int> kept GUARDED_BY(lock);
+  Log* log GUARDED_BY(lock);
+  void CompactMemTable() EXCLUSIVE_LOCKS_REQUIRED(lock);
+  int CALLBACK called(int a);
   char* read(int a = 1) const;
   void (*back)(int);
   static const int K = 1;
@@ -6310,7 +6316,7 @@ static int load(int a) { int local; return 1; }",
 };
 void Store::load() {}
 int main() { int local; }",
-            "Store class, Store::Store method, Store::load method, Store::read method, Store::K constant, main function",
+            "Store class, Store::Store method, Store::load method, Store::CompactMemTable method, Store::called method, Store::read method, Store::K constant, main function",
         ),
         // The grammar reads this class as a function.
         (

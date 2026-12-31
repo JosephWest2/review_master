@@ -145,7 +145,7 @@ impl<'s> Site<'_, '_, 's> {
             Kind::Function | Kind::Method | Kind::Declaration
                 if cpp && let Some(class) = self.class(outer) =>
             {
-                self.method(declares, class)
+                self.method(i, class)
             }
             Kind::Function => Symbol::Function,
             Kind::Method => Symbol::Method,
@@ -179,13 +179,20 @@ impl<'s> Site<'_, '_, 's> {
     }
 
     /// A function of a C++ class. The grammar reads `int count GUARDED_BY(lock)` as one
-    /// too, without a type or after an error.
-    fn method(&self, declares: Node<'_>, class: &str) -> Symbol {
-        let before =
-            (declares.child_by_field_name("declarator")).and_then(|node| node.prev_named_sibling());
+    /// too, without a type or with an error for the name of the field. The error in
+    /// `int CALLBACK go()` is the macro.
+    fn method(&self, i: usize, class: &str) -> Symbol {
+        let declares = self.ancestors[i].node;
+        let within = self.ancestors[i + 1..].iter().map(|e| e.node);
+        let field = within.chain([self.node]).any(|node| {
+            let before = node.prev_named_sibling().filter(|node| node.is_error());
+            before.is_some_and(|node| {
+                self.source[node.byte_range()].contains(|c: char| c.is_ascii_lowercase())
+            })
+        });
         let typed = declares.child_by_field_name("type").is_some();
         let named = class.rsplit("::").next() == Some(&self.source[self.node.byte_range()]);
-        match !before.is_some_and(|node| node.is_error()) && (typed || named) {
+        match !field && (typed || named) {
             true => Symbol::Method,
             false => Symbol::Unlisted,
         }
@@ -265,7 +272,7 @@ impl<'s> Site<'_, '_, 's> {
                 let member = self.class(outer).is_some();
                 match shape.map(|n| n.kind()) {
                     Some("function_declarator") if member => {
-                        self.method(declares, self.class(outer).unwrap_or_default())
+                        self.method(i, self.class(outer).unwrap_or_default())
                     }
                     Some("function_declarator" | "reference_declarator") => Symbol::Unlisted,
                     // `const char *name` can point elsewhere. A constant member of
