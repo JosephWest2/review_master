@@ -46,9 +46,10 @@ export async function markdownPages(page, root, env, rvw) {
       ],
     },
     { id: "html", path: "guide.md", lines: [[3, 5]] },
-    { id: "before", path: "guide.md", base_lines: [[3, 3]] },
+    { id: "before", path: "guide.md", lines: [[7, 8]], base_lines: [[3, 3]] },
     { id: "gone", path: "old.md" },
     { id: "new", path: "new.md" },
+    { id: "late", path: "late.md" },
   ];
   const submit = ["submit", "--json", "--input", "-"];
   const input = { repo, base: "HEAD~", head: "HEAD", mode: "non_blocking", items };
@@ -100,9 +101,21 @@ export async function markdownPages(page, root, env, rvw) {
     await source(path);
     assert.equal(await doc.count(), 0, id);
   }
+  // Neither old lines nor the rest of the list are marked.
+  await press("m");
+  await doc.waitFor();
+  assert.deepEqual(await marked(), ["8-9"]);
   await open("new");
   await doc.getByText("New").waitFor();
   await banner("Added in this comparison");
+
+  // What an agent points at is marked in an entry for the whole file too.
+  await open("late");
+  await doc.getByText("Plums").waitFor();
+  assert.deepEqual(await marked(), []);
+  const locations = JSON.stringify([{ path: "late.md", lines: [3, 3], quote: "Plums" }]);
+  execFileSync(rvw, ["show", "--review", review_id, "--locations", locations], options);
+  await doc.locator(".md-range").filter({ hasText: "Plums" }).waitFor();
 
   // An entry is not checked off from a page without all of its lines.
   await open("html");

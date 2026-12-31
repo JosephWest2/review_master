@@ -271,10 +271,10 @@ export function Code(props: {
     return true;
   }
   // Mark the smallest blocks with these lines.
-  function markLines(ranges: Display["ranges"]) {
+  function markLines(ranges: Interval[]) {
     const doc = documentPane();
     const on = (first: number, last: number) =>
-      ranges.some((r) => first <= r.last && r.first <= last);
+      ranges.some(([from, to]) => first <= to && from <= last);
     function mark(block: HTMLElement): boolean {
       const [first, last] = linesOf(block);
       const notes = block.matches(".md-footnotes");
@@ -286,10 +286,10 @@ export function Code(props: {
               ":scope > [data-lines]:not(em, strong, s, span, a)",
             ),
           ];
-      const parts = inner.filter(mark);
       // An item has text of its own before the first block in it.
       const text = inner[0] ? linesOf(inner[0])[0] - 1 : last;
-      if (notes || (parts.length && !on(first, text))) return !!parts.length;
+      const own = !notes && first <= text && on(first, text);
+      if (!own && (inner.filter(mark).length || notes)) return true;
       block.classList.add("md-range");
       return true;
     }
@@ -510,6 +510,13 @@ export function Code(props: {
     let display: Display | undefined;
     // The lines that the page leaves out.
     let hidden: Interval[] = [];
+    // What an agent points at need not be a range of the entry.
+    const meant = (ranges: Display["ranges"]) =>
+      place.pointed ? [...ranges, { ...place.pointed, index: 0 }] : ranges;
+    const onPage = (ranges: Display["ranges"], side: Side) =>
+      meant(ranges)
+        .filter((r) => r.side === side)
+        .map((r): Interval => [r.first, r.last]);
     function listed(input: Query, page: Page) {
       const { lines, base_lines } = existingRanges(input, page);
       const ranges = (["head", "base"] as const)
@@ -534,10 +541,9 @@ export function Code(props: {
         current,
         gone: asked - ranges.length,
         oldRanges: !!page.marks?.base.length,
-        leftOut: ranges.some(
-          (r) =>
-            r.side === "head" &&
-            hidden.some(([first, last]) => first <= r.last && r.first <= last),
+        leftOut: onPage(ranges, page.after ? "head" : "base").some(
+          ([from, to]) =>
+            hidden.some(([first, last]) => first <= to && from <= last),
         ),
       };
     }
@@ -586,7 +592,8 @@ export function Code(props: {
         (rendered === "automatic"
           ? !page.comparison || page.status === "Added"
           : (rendered ??
-            (!!page.after && shown.ranges.every((r) => r.side === "head")))) &&
+            (!!page.after &&
+              meant(shown.ranges).every((r) => r.side === "head")))) &&
         page[side].lines > 0 &&
         !page.notices.includes("InvalidUtf8");
       const differs =
@@ -628,7 +635,7 @@ export function Code(props: {
           if (rendered === undefined && display.leftOut) throw undefined;
           props.display(display);
           setDoc(read.events);
-          markLines(shown.ranges);
+          markLines(onPage(shown.ranges, side));
           if (differs) setChanged(!!page.after);
           setNotices(
             [
@@ -899,7 +906,8 @@ export function Code(props: {
             if (!latest || !display) return;
             display = { ...display, ...listed(next, { ...page, marks }) };
             props.display(display);
-            if (display.document) markLines(display.ranges);
+            const side = display.document?.side;
+            if (side) markLines(onPage(display.ranges, side));
             viewer?.ranges(marks, place.pointed ?? display.current);
           }
           amend().catch((e) => latest && props.fail(e));
