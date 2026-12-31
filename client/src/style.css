@@ -175,15 +175,6 @@ select {
   --mark-red: var(--red);
   --mark-amber: var(--amber);
 
-  /* Text on the ground, which is nearer to it in lightness than a card, and under the
-     glow more so. */
-  --far-ink: color-mix(in srgb, var(--strong) 50%, var(--ink));
-  --far-muted: color-mix(in srgb, var(--strong) 50%, var(--muted));
-  --far-blue: color-mix(in srgb, var(--strong) 50%, var(--blue));
-  --far-green: color-mix(in srgb, var(--strong) 50%, var(--green));
-  --far-red: color-mix(in srgb, var(--strong) 50%, var(--red));
-  --far-amber: color-mix(in srgb, var(--strong) 50%, var(--amber));
-
   /* The text of a control under the pointer or pressed, and the second line of a
      current or chosen row. It keeps its colour and gets only as light or as dark as
      it takes to read it there, by the numbers of the scheme in themes.css. */
@@ -283,8 +274,9 @@ select {
 :where(.path .folders),
 :where(.path svg),
 :where(.results button:not(.candidateRow) > span:first-child),
-:where(.navigationResults .results button:not(.candidateRow) > span:last-child),
-:where(.summaryToggle svg) {
+:where(
+  .navigationResults .results button:not(.candidateRow) > span:last-child
+) {
   transition:
     color var(--pace, 0s),
     background-color var(--pace, 0s);
@@ -580,12 +572,8 @@ footer,
   color: var(--primary-ink);
 }
 .link,
-.brand,
 .none {
   color: var(--blue);
-}
-.panelButton[aria-pressed="true"] {
-  color: var(--mark);
 }
 .warning,
 [role="alert"] {
@@ -634,12 +622,18 @@ footer,
   /* The lists and the code are on cards of one colour, until a person sets that of
      the panel. */
   --card: var(--panel);
+  /* A glow keeps its hue, and is about as light or as dark as the background, so that
+     the text on it can be read whatever a person picks. */
+  --shine: light-dark(
+    oklch(from var(--glow) max(l, 0.84) c h / alpha),
+    oklch(from var(--glow) min(l, 0.44) c h / alpha)
+  );
   /* Only as large as it shows, because it is painted again under what moves. */
   --light:
     radial-gradient(
-      58rem 19rem at 9rem -4rem,
-      var(--glow),
-      color-mix(in srgb, var(--glow) 33%, transparent) 45%,
+      58rem 19rem at 9rem -4rem in srgb,
+      var(--shine),
+      color-mix(in srgb, var(--shine) 33%, transparent) 45%,
       transparent
     )
     0 0 / 67rem 15rem no-repeat;
@@ -650,14 +644,14 @@ footer,
     --card: var(--code-paper);
   }
 }
+/* Text on the background is neutral, because that can be of any colour. Only what
+   warns keeps its own. */
 .top,
 footer {
-  --ink: var(--far-ink);
-  --muted: var(--far-muted);
-  --blue: var(--far-blue);
-  --green: var(--far-green);
-  --red: var(--far-red);
-  --amber: var(--far-amber);
+  --ink: var(--strong);
+  --muted: var(--strong);
+  --amber: light-dark(var(--lit-amber), var(--mark-amber));
+  color: var(--strong);
 }
 footer {
   background: var(--status);
@@ -704,6 +698,11 @@ header {
   opacity: 0;
   transform: scaleX(0);
 }
+.brand,
+.top .link,
+.indexSource.link {
+  color: var(--strong);
+}
 .brand {
   font-weight: 750;
   font-size: 1rem;
@@ -740,18 +739,6 @@ header {
 .feedbackButton .says {
   margin-left: -0.15rem;
   max-width: 16rem;
-}
-.summaryToggle svg {
-  color: var(--muted);
-}
-.summaryToggle[aria-expanded="true"]:where(:not(:hover)) {
-  color: var(--blue);
-}
-.summaryToggle:where([aria-expanded="true"]) svg {
-  color: var(--blue);
-}
-.summaryToggle:where(:hover) svg {
-  color: var(--strong);
 }
 /* The line between the answer and the buttons before it, over the height of the bar. */
 .answerDivider {
@@ -813,7 +800,6 @@ header {
 @container (max-width: 29rem) {
   .standing svg {
     display: block;
-    color: var(--blue);
   }
   .standing .link {
     display: none;
@@ -838,7 +824,6 @@ header {
 }
 .standing :where(.newest) svg {
   display: block;
-  color: inherit;
 }
 @container (max-width: 17rem) {
   .standing .short {

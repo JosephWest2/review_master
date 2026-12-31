@@ -40,15 +40,16 @@ async function cards(page, config) {
   await page.keyboard.press("[");
   await page.setViewportSize(usual);
   await page.locator("aside").waitFor();
-  const glows = (on) =>
-    page.waitForFunction((on) => {
+  // What is painted at the top left is another for each value.
+  const seen = [];
+  for (const value of ["Scheme", "rgb(120 20 20)", "Off"]) {
+    config("set", `viewer.glow=${value}`);
+    const glow = await page.waitForFunction((seen) => {
       const { backgroundImage } = getComputedStyle(document.querySelector(".app"));
-      return backgroundImage.includes("rgb(1, 2, 3)") === on;
-    }, on);
-  config("set", "viewer.glow=rgb(1 2 3)");
-  await glows(true);
-  config("set", "viewer.glow=Off");
-  await glows(false);
+      return !seen.includes(backgroundImage) && backgroundImage;
+    }, seen);
+    seen.push(await glow.jsonValue());
+  }
   config("unset", "viewer.glow");
 }
 

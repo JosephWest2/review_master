@@ -1184,7 +1184,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         TEXT,
         json!("Scheme"),
         glow,
-        "Light on the background at the top left of the window. Scheme is teal, in the shade that suits the color scheme.",
+        "Light on the background at the top left of the window. Scheme is teal, in the shade that suits the color scheme. Any other color keeps its hue, and is made as light or as dark as the text on it needs.",
         "color colour gradient teal background backdrop tint",
         BOTH,
         false,

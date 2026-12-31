@@ -257,7 +257,7 @@ async function faint(page, cdp, settled, states) {
         };
         for (const [sign, name, paints] of [
           [".reviewFlag[aria-pressed=true] svg", "--red", "stroke"],
-          [".panelButton", "--blue", "color"],
+          [".panelButton", "--strong", "color"],
         ])
           for (const el of document.querySelectorAll(sign)) {
             const now = pixel(getComputedStyle(el)[paints]);

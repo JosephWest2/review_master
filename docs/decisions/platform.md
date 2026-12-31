@@ -138,8 +138,9 @@ schemes. A colour set for the panel or a bar paints all of it, as before.
 
 **What a change must keep.** What is painted is smaller than what takes the click, so a rounded button
 still fills its bar and the corner of the window. The code stays where it is when a second pane opens,
-so the bar above it belongs to the card of the main pane. Text on the bars has a contrast of at least
-4.5 over the glow. A narrow window has no gap at its sides, because the code needs the room.
+so the bar above it belongs to the card of the main pane. Text and icons on the background are neutral,
+so that they go with any colour, and only a warning is amber. They have a contrast of at least 4.5 over
+any glow, whose lightness is limited for that. A narrow window has no gap at its sides, because the code needs the room.
 
 **Alternatives.** A bar on a card of its own: it moved the code by the gap. A colour setting for the
 background: `--ground` in a person's CSS does it. `clip-path` for the fills: it cuts the click as well.
