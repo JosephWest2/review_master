@@ -93,6 +93,13 @@ type Look = Scheme & {
   deleted?: Change;
 };
 const saved = "rvw.look";
+// Whether a colour of six or eight digits is light or dark.
+function kind(color = "") {
+  const parts = /^#(..)(..)(..)/.exec(color.trim());
+  if (!parts) return;
+  const [r, g, b] = parts.slice(1).map((part) => Number.parseInt(part, 16));
+  return r * 2 + g * 5 + b > 1020 ? "light" : "dark";
+}
 // What `cssColor` gives. Anything else in the storage is not from this page.
 const written = /^(#[0-9a-f]{8}|transparent|var\(--(green|red|blue|amber)\))$/;
 
@@ -124,12 +131,20 @@ export function applyLook(chosen: Look, restyled = false) {
     root.toggleAttribute(`data-${side}-syntax`, syntax === true);
   }
   root.toggleAttribute("data-gutter", !!colors.gutter);
+  // A page as light or as dark as the text is only behind the code. The lists and the
+  // bars could not be read on it.
+  const page = kind(colors.paper);
+  const alike =
+    page && page === kind(getComputedStyle(root).getPropertyValue("--ink"));
+  if (alike) {
+    settingsStyle.setProperty("--paper", "");
+    settingsStyle.setProperty(
+      "--code-paper",
+      colors["code-paper"] || colors.paper || "",
+    );
+  }
   // Menus and the other parts the browser draws follow the page's own colour.
-  const [r, g, b] = (colors.paper?.match(/\w\w/g) ?? []).map((part) =>
-    Number.parseInt(part, 16),
-  );
-  settingsStyle.colorScheme =
-    r === undefined ? "" : r * 2 + g * 5 + b > 1020 ? "light" : "dark";
+  settingsStyle.colorScheme = (!alike && page) || "";
   // The desktop window fills with this colour while it is being resized.
   let meta = document.querySelector<HTMLMetaElement>("meta[name=theme-color]");
   if (!meta) {

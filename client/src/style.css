@@ -540,10 +540,10 @@ footer,
   --side: 0px;
   --round: 0px;
 }
-/* A round corner takes no click, so this does. What is beyond the end of a link would
-   count as text that is cut off. */
+/* A round corner takes no click, so this does. */
 .bar:where(footer) > button,
-.top > button:where(:not(.link)),
+.top > button,
+.standing > button,
 .toolbar button,
 .secondHead button,
 .findBar button,
@@ -551,7 +551,8 @@ footer,
   position: relative;
 }
 .bar:where(footer) > button::before,
-.top > button:where(:not(.link))::before,
+.top > button::before,
+.standing > button::before,
 .toolbar button::before,
 .secondHead button::before,
 .findBar button::before,
@@ -599,6 +600,16 @@ footer,
     box-shadow: none;
   }
 }
+/* So do the corners of a file, below what is in its row. */
+.file {
+  isolation: isolate;
+  &::before {
+    content: "";
+    position: absolute;
+    inset: 0 calc(-1 * var(--end));
+    z-index: -1;
+  }
+}
 /* An entry and its open range are one. */
 .item.current:has(+ .itemRanges > .current:first-child) {
   border-end-start-radius: 0;
@@ -619,8 +630,7 @@ footer,
   --status-row: minmax(2rem, auto);
   grid-template-rows: var(--bar-height) minmax(0, 1fr) var(--status-row);
   --space: var(--gap);
-  /* The lists and the code are on cards of one colour, until a person sets that of
-     the panel. */
+  /* The lists have the colour of the page, until a person sets that of the panel. */
   --card: var(--panel);
   /* A glow keeps its hue, and is about as light or as dark as the background, so that
      the text on it can be read whatever a person picks. */
@@ -641,7 +651,7 @@ footer,
 }
 @container style(--panel: var(--stock-panel)) {
   .app {
-    --card: var(--code-paper);
+    --card: var(--paper);
   }
 }
 /* Text on the background is neutral, because that can be of any colour. Only what
@@ -793,11 +803,40 @@ header {
 .standing :is(.link, svg) {
   flex: none;
 }
+/* A way out has the fill of a picker: the last words of a button, or all of it where it
+   says less. On that the words are neutral, and only the arrow of what is new is amber. */
+.standing .link {
+  align-self: stretch;
+  display: flex;
+  align-items: center;
+  padding-inline: 0.65rem;
+  margin-right: calc(var(--side) - var(--bar-inset));
+  border-radius: var(--round);
+  background-color: var(--hover);
+}
+.standing .newest,
+.top > .link {
+  --rest: var(--hover);
+  --over: color-mix(in srgb, var(--ink) 18%, transparent);
+}
+.standing .newest {
+  color: var(--strong);
+}
+.standing :where(.warning ~ svg, .warning > svg) {
+  color: var(--amber);
+}
 .standing .short,
 .standing svg {
   display: none;
 }
 @container (max-width: 29rem) {
+  .standing button {
+    --rest: var(--hover);
+    --over: color-mix(in srgb, var(--ink) 18%, transparent);
+  }
+  .standing .warning {
+    color: var(--strong);
+  }
   .standing svg {
     display: block;
   }
@@ -1278,7 +1317,7 @@ main {
   min-width: 0;
   /* The side panel lies over all of it in a narrow window. */
   isolation: isolate;
-  background: var(--code-paper);
+  background: var(--paper);
   border-radius: var(--radius);
 }
 .readerHead {

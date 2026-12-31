@@ -69,6 +69,10 @@ test("text on the background can be read over any glow", () => {
   const [height, y] = numbers(/\d+rem (\d+)rem at \d+rem -(\d+)rem/);
   const [tail, end] = numbers(/var\(--shine\) (\d+)%, transparent\) (\d+)%/);
   const glow = 1 - (1 - tail / 100) * ((y + 0.7) / height / (end / 100));
+  const [fill] = css("themes.css")
+    .match(/--hover: color-mix\(in srgb, var\(--ink\) (\d+)%, transparent/)
+    .slice(1)
+    .map(Number);
   const schemes = css("themes.css").matchAll(
     /\{\n {2}color-scheme: (\w+)[^}]+\}/g,
   );
@@ -88,7 +92,16 @@ test("text on the background can be read over any glow", () => {
       const shine = relight(rgb(chosen), (l) =>
         dark ? Math.min(l, most) : Math.max(l, least),
       );
-      for (const behind of [plain, mix(shine, plain, glow)])
+      for (const behind of [plain, mix(shine, plain, glow)]) {
+        // A way out has a fill there, and only neutral words on it.
+        const filled = contrast(
+          color("strong"),
+          mix(color("ink"), behind, fill / 100),
+        );
+        assert.ok(
+          filled >= 4.5,
+          `a way out at ${filled.toFixed(2)} over ${chosen} in ${scheme}`,
+        );
         for (const [name, text] of [
           ["text", color("strong")],
           ["a warning", amber],
@@ -100,6 +113,7 @@ test("text on the background can be read over any glow", () => {
           );
           read++;
         }
+      }
     }
   }
   assert.equal(read, 6 * 9 * 2 * 2);

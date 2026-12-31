@@ -22,7 +22,7 @@
   container-type: inline-size;
   position: relative;
   flex: none;
-  background: var(--code-paper);
+  background: var(--paper);
   border-radius: var(--radius);
 }
 /* Each pane is a card. The bar above stays on that of the main one, over both, so that
@@ -32,7 +32,7 @@ main[data-second] {
   > .readerHead,
   > .banner,
   > .findBar {
-    background: var(--code-paper);
+    background: var(--paper);
   }
   > .readerHead {
     border-radius: var(--radius) var(--radius) 0 0;
@@ -49,7 +49,7 @@ main[data-second="right"] {
 .panes[data-place] {
   gap: var(--space);
   > .mainPane {
-    background: var(--code-paper);
+    background: var(--paper);
     border-radius: 0 0 var(--radius) var(--radius);
   }
 }
