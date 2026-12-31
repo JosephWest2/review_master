@@ -5877,7 +5877,7 @@ fn sections_through_cli_and_mcp() {
         assert_eq!(appended["items"][7]["id"], "end");
         let updated = agent.call(
             "set_reading_list",
-            json!({"repo":repo,"quiet":true,"title":"Again","items":[{"id":"a","path":"f","section":"Other"}]}),
+            json!({"repo":repo,"list_id":"rl_1","quiet":true,"title":"Again","items":[{"id":"a","path":"f","section":"Other"}]}),
         );
         assert_eq!(updated["items"][1]["id"], "mine");
         let owner = home.owner("get_reading_list", json!({"repo":repo}));
@@ -5890,7 +5890,7 @@ fn sections_through_cli_and_mcp() {
         );
         let kept = agent.call(
             "set_reading_list",
-            json!({"repo":repo,"quiet":true,"title":"Empty","items":[]}),
+            json!({"repo":repo,"list_id":"rl_1","quiet":true,"title":"Empty","items":[]}),
         );
         assert_eq!(kept["items"].as_array().unwrap().len(), 1);
         assert_eq!(kept["items"][0]["id"], "mine");
