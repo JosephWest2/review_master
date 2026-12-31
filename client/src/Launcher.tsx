@@ -9,7 +9,14 @@ import {
   Show,
 } from "solid-js";
 import { answerName, Flag, Hold } from "./Answers";
-import { basename, by, type Entry, type Inbox } from "./api";
+import {
+  basename,
+  by,
+  called,
+  type Entry,
+  type Inbox,
+  type ListSummary,
+} from "./api";
 import { answered, starting } from "./behaviour";
 import { Count } from "./Count";
 import { choice, desktop } from "./commands";
@@ -17,7 +24,7 @@ import { Icon } from "./Icon";
 import { Keys } from "./Overlay";
 
 // Another year is named.
-function when(time: number) {
+export function when(time: number) {
   const date = new Date(time);
   const now = new Date().getFullYear();
   return date.toLocaleString(undefined, {
@@ -29,6 +36,10 @@ function when(time: number) {
   });
 }
 
+/** Who wrote a reading list, and when. */
+export const written = ({ session, at }: ListSummary) =>
+  `${session ? called(session) : "You"} · ${when(at)}`;
+
 export function Launcher(props: {
   inbox: Inbox;
   loaded: boolean;
@@ -39,6 +50,7 @@ export function Launcher(props: {
   fileWarning?: string;
   active?: string;
   explore: (repo: string) => void;
+  openList: (list: ListSummary) => void;
   close: () => void;
   typed: () => void;
   // New reviews that have not been on the screen here.
@@ -98,15 +110,28 @@ export function Launcher(props: {
   });
   const pending = createMemo(() => entries(props.inbox.queue));
   const history = createMemo(() => entries(props.inbox.history));
+  // They have no mode and no flag, so a choice of those leaves them out.
+  const lists = createMemo(() => {
+    const found = props.inbox.lists.filter(
+      (l) =>
+        !flaggedOnly() &&
+        mode() === "any" &&
+        (!repo() || l.repo === repo()) &&
+        matches([l.title, l.session, l.repo].join(" ")),
+    );
+    if (sort() === "title")
+      return found.sort((a, b) => a.title.localeCompare(b.title));
+    return sort() === "newest" ? found : found.reverse();
+  });
   // Enter opens the row that was typed in full, such as a path, or the first
   // one, until the arrows choose another. New reviews can come in above it, so
   // it is known by its review or path. With nothing typed, it opens no project
   // that was not chosen.
   const [picked, setPicked] = createSignal("");
   const rows = createMemo(() => [
-    ...[...pending(), ...(resolved() || search() ? history() : [])].map(
-      (e) => e.review.id,
-    ),
+    ...pending().map((e) => e.review.id),
+    ...lists().map((l) => l.list_id),
+    ...(resolved() || search() ? history() : []).map((e) => e.review.id),
     ...repositories(),
   ]);
   const chosen = () => {
@@ -156,6 +181,10 @@ export function Launcher(props: {
     document.addEventListener("rvw-folder", folder);
     onCleanup(() => document.removeEventListener("rvw-folder", folder));
   });
+  function openList(id: string) {
+    const list = lists().find((l) => l.list_id === id);
+    if (list) props.openList(list);
+  }
   function reviews(values: () => Entry[]) {
     return (
       <For each={values().map((e) => e.review.id)}>
@@ -293,6 +322,7 @@ export function Launcher(props: {
             const row = chosen();
             if (id !== "open") choose(id === "choose_next" ? 1 : -1);
             else if (row?.startsWith("rv_")) props.open(row);
+            else if (row?.startsWith("rl_")) openList(row);
             else if (row) props.explore(row);
           }}
         />
@@ -399,6 +429,37 @@ export function Launcher(props: {
                     : "No pending reviews"}
                 </Show>
               </p>
+            </Show>
+            <Show when={lists().length}>
+              <div class="flex explanations">
+                <h2>Explanations</h2>
+              </div>
+              <For each={lists()}>
+                {(list) => (
+                  <div
+                    class="entry pressable"
+                    classList={{ chosen: chosen() === list.list_id }}
+                  >
+                    <button
+                      type="button"
+                      id={rowId(list.list_id)}
+                      onClick={() => props.openList(list)}
+                    >
+                      <span class="cut">
+                        {list.title}
+                        <small class="cut">
+                          {basename(list.repo)} ·{" "}
+                          {list.session ? called(list.session) : "You"}
+                        </small>
+                      </span>
+                      <small>
+                        <Count n={list.read} total={list.total} unit="read" />
+                      </small>
+                      <small>{when(list.at)}</small>
+                    </button>
+                  </div>
+                )}
+              </For>
             </Show>
             <button
               type="button"

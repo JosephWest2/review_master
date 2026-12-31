@@ -2666,7 +2666,7 @@ async fn schema_is_versioned_and_unknown_versions_are_left_alone() {
     assert_eq!(
         sql.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
             .unwrap(),
-        7
+        8
     );
     for version in [27, 0] {
         sql.pragma_update(None, "user_version", version).unwrap();
@@ -2674,7 +2674,7 @@ async fn schema_is_versioned_and_unknown_versions_are_left_alone() {
         let Err(error) = Store::open(&path, vec![], Settings::default()).await else {
             panic!("accepted schema {version}")
         };
-        assert!(matches!(error, Error::Schema { found, supported:7 } if found == version));
+        assert!(matches!(error, Error::Schema { found, supported:8 } if found == version));
         assert!(error.to_string().contains(&format!("version {version}")));
         assert_eq!(std::fs::read(&path).unwrap(), before);
         assert_eq!(
@@ -4359,6 +4359,7 @@ fn repo_target() -> Target {
 
 fn reading_list() -> ReadingList {
     ReadingList {
+        id: 0,
         scope: "example".into(),
         kind: "sample".into(),
         title: "Time".into(),
@@ -4397,7 +4398,7 @@ async fn repository_list_and_progress_survive_restart_without_a_review() {
     .unwrap();
     db.shutdown().await;
     let db = clock.open(file.path()).await;
-    let view = db.list_view("example".into()).await.unwrap();
+    let view = db.list_view(repo_target()).await.unwrap();
     assert_eq!(view.list.title, "Time");
     assert_eq!(view.list.items.len(), 3);
     assert_eq!(
@@ -4414,13 +4415,7 @@ async fn repository_list_and_progress_survive_restart_without_a_review() {
     db.check_list_item("example".into(), "a".into(), false)
         .await
         .unwrap();
-    assert!(
-        db.list_view("example".into())
-            .await
-            .unwrap()
-            .checks
-            .is_empty()
-    );
+    assert!(db.list_view(repo_target()).await.unwrap().checks.is_empty());
     assert!(matches!(
         db.check_list_item("example".into(), "missing".into(), true)
             .await,
@@ -4434,10 +4429,11 @@ async fn repository_list_and_progress_survive_restart_without_a_review() {
         .unwrap();
     let mut replacement = reading_list();
     replacement.title = "New".into();
-    db.replace_reading_list("other".into(), None, replacement)
+    replacement.id = db.reading_list("example".into()).await.unwrap().id;
+    db.set_reading_list("other".into(), None, replacement)
         .await
         .unwrap();
-    let view = db.list_view("example".into()).await.unwrap();
+    let view = db.list_view(repo_target()).await.unwrap();
     assert_eq!(json!(view.checks), json!({"b":{"at":0,"carried":false}}));
     assert_eq!(view.list.items.len(), 1);
     assert_eq!(view.list.items[0].id, "b");
@@ -4456,12 +4452,12 @@ async fn repository_list_and_progress_survive_restart_without_a_review() {
         1
     );
     assert!(matches!(
-        db.remove_reading_list("s".into(), None, "example".into())
+        db.remove_reading_list("other".into(), None, repo_target())
             .await,
         Err(Error::Conflict(Conflict::ReaderItems))
     ));
     for _ in 0..2 {
-        db.remove_own_reading_list(Some("remove".into()), "example".into())
+        db.remove_own_reading_list(Some("remove".into()), repo_target())
             .await
             .unwrap();
     }
@@ -4485,11 +4481,11 @@ async fn repository_list_and_progress_survive_restart_without_a_review() {
     assert_eq!(
         json!(events),
         json!([
-            {"seq":1,"scope":"example","review":null,"kind":"sample","by":"agent","session":"s","at":0,"type":"reading_list.set","title":"Time","items":["a"],"moved":[]},
-            {"seq":2,"scope":"example","review":null,"kind":"sample","by":"human","at":0,"type":"items.added","items":["b"]},
-            {"seq":3,"scope":"example","review":null,"kind":"sample","by":"agent","session":"other","at":0,"type":"items.added","items":["c"]},
-            {"seq":4,"scope":"example","review":null,"kind":"sample","by":"agent","session":"other","at":0,"type":"reading_list.set","title":"New","items":["b"],"moved":[]},
-            {"seq":5,"scope":"example","review":null,"kind":"sample","by":"human","at":0,"type":"reading_list.removed"}
+            {"seq":1,"scope":"example","review":null,"kind":"sample","by":"agent","session":"s","at":0,"type":"reading_list.set","title":"Time","items":["a"],"moved":[],"list":"rl_1"},
+            {"seq":2,"scope":"example","review":null,"kind":"sample","by":"human","at":0,"type":"items.added","items":["b"],"list":"rl_1"},
+            {"seq":3,"scope":"example","review":null,"kind":"sample","by":"agent","session":"other","at":0,"type":"items.added","items":["c"],"list":"rl_1"},
+            {"seq":4,"scope":"example","review":null,"kind":"sample","by":"agent","session":"other","at":0,"type":"reading_list.set","title":"New","items":["b"],"moved":[],"list":"rl_1"},
+            {"seq":5,"scope":"example","review":null,"kind":"sample","by":"human","at":0,"type":"reading_list.removed","list":"rl_1"}
         ])
     );
 }
@@ -4518,9 +4514,16 @@ async fn repository_list_validation_and_events_are_atomic_and_scoped() {
     let mut other = reading_list();
     other.scope = "other".into();
     db.set_reading_list("s".into(), None, other).await.unwrap();
-    db.remove_reading_list("s".into(), None, "other".into())
-        .await
-        .unwrap();
+    db.remove_reading_list(
+        "s".into(),
+        None,
+        Target::Scope {
+            scope: "other".into(),
+            kind: "sample".into(),
+        },
+    )
+    .await
+    .unwrap();
     let sql = rusqlite::Connection::open(file.path()).unwrap();
     sql.execute_batch(
         "CREATE TRIGGER fail_event BEFORE INSERT ON events BEGIN SELECT RAISE(ABORT,'fault'); END;",
@@ -4532,7 +4535,7 @@ async fn repository_list_validation_and_events_are_atomic_and_scoped() {
             .is_err()
     );
     assert!(
-        db.remove_reading_list("s".into(), None, "example".into())
+        db.remove_reading_list("s".into(), None, repo_target())
             .await
             .is_err()
     );
@@ -4636,86 +4639,96 @@ async fn pause_items<T: Send + 'static>(
 }
 
 #[tokio::test]
-async fn a_new_list_does_not_drop_the_entries_of_another_agent_unasked() {
-    let (db, _) = list_store().await;
-    db.set_reading_list("s".into(), None, reading_list())
-        .await
-        .unwrap();
-    db.add_own_items(None, repo_target(), vec![extra("mine")])
-        .await
-        .unwrap();
-    let at = |id: &str| Item {
+async fn each_explanation_has_a_list_of_its_own() {
+    let (file, clock) = (DbFile::new().unwrap(), Clock::default());
+    let db = clock.open(file.path()).await;
+    let extra = |id: &str| Item {
         target: json!(format!("{id}.rs")),
         ..extra(id)
     };
-    let with = |ids: &[&str]| ReadingList {
-        title: "New".into(),
-        items: ids.iter().map(|id| at(id)).collect(),
+    let titled = |title: &str, id: &str| ReadingList {
+        title: title.into(),
+        items: vec![extra(id)],
         ..reading_list()
     };
-    let ids = async || {
-        let list = db.reading_list("example".into()).await.unwrap();
-        let ids: Vec<_> = list.items.into_iter().map(|i| i.id).collect();
-        (list.title, ids.join(" "))
+    let set = async |session: &str, list| {
+        clock.advance(1);
+        db.set_reading_list(session.into(), None, list).await
     };
-    let key = || Some("retry".to_owned());
-    let refused = db
-        .set_reading_list("other".into(), key(), with(&["b"]))
-        .await;
-    let Err(Error::Conflict(Conflict::OtherItems { title, count })) = refused else {
-        panic!("{refused:?}");
+    let of = |list: &ReadingList| Target::List {
+        scope: list.scope.clone(),
+        list: list.id,
     };
-    assert_eq!((title.as_str(), count), ("Time", 1));
-    assert_eq!(ids().await, ("Time".into(), "a mine".into()));
-    // Its id alone, at another place, does not keep an entry.
-    let refused = db
-        .set_reading_list("other".into(), None, with(&["b", "a"]))
-        .await;
-    assert!(
-        matches!(
-            refused,
-            Err(Error::Conflict(Conflict::OtherItems { count: 1, .. }))
-        ),
-        "{refused:?}"
+    let ids = async |list: &ReadingList| {
+        let view = db.list_view(of(list)).await.unwrap();
+        let ids: Vec<_> = view.list.items.into_iter().map(|i| i.id).collect();
+        (ids.join(" "), view.checks.into_keys().collect::<Vec<_>>())
+    };
+    let first = set("s", titled("Sessions", "a")).await.unwrap();
+    let tick = |list: &ReadingList| db.check_item(of(list), "a".into(), json!("a.rs"), None, true);
+    tick(&first).await.unwrap();
+    db.add_own_items(None, of(&first), vec![extra("mine")])
+        .await
+        .unwrap();
+    // Another title and another session each begin one. The entry with the same name and
+    // place is not ticked there.
+    let second = set("s", titled("Queue", "a")).await.unwrap();
+    let third = set("other", titled("Sessions", "a")).await.unwrap();
+    assert!(first.id < second.id && second.id < third.id);
+    let one = ("a mine".to_owned(), vec!["a".to_owned()]);
+    assert_eq!(ids(&first).await, one);
+    assert_eq!(ids(&second).await, ("a".into(), vec![]));
+    // The same explanation again is written over, and an id names any of them.
+    let again = set("s", titled("Sessions", "a")).await.unwrap();
+    assert_eq!((again.id, ids(&first).await), (first.id, one));
+    let named = ReadingList {
+        id: first.id,
+        ..titled("Renamed", "b")
+    };
+    set("other", named).await.unwrap();
+    assert_eq!(ids(&first).await, ("b mine".into(), vec![]));
+    let elsewhere = ReadingList {
+        id: first.id,
+        scope: "elsewhere".into(),
+        ..reading_list()
+    };
+    assert!(matches!(
+        set("s", elsewhere).await,
+        Err(Error::Missing(Missing::ReadingList))
+    ));
+    // Without an id an agent adds to its own last one, or else to the newest.
+    let add = async |session: &str, id: &str| {
+        let items = vec![extra(id)];
+        let added = db.add_items(session.into(), None, repo_target(), items);
+        added.await.unwrap()
+    };
+    add("s", "own").await;
+    assert_eq!(ids(&second).await.0, "a own");
+    add("new", "last").await;
+    let lists = db.reading_lists(Some("example".into())).await.unwrap();
+    let counts: Vec<_> = lists.iter().map(|l| (l.id, l.read, l.total)).collect();
+    assert_eq!(
+        counts,
+        [(first.id, 0, 3), (third.id, 0, 1), (second.id, 0, 2)]
     );
-    assert_eq!(ids().await, ("Time".into(), "a mine".into()));
-    // One that has them is no loss, and nor is one's own list. Here the person has an
-    // entry at the same place, which takes the other one in.
-    let mut both = with(&["b"]);
-    both.items.push(extra("a"));
-    db.set_reading_list("other".into(), key(), both.clone())
-        .await
-        .unwrap();
-    assert_eq!(ids().await, ("New".into(), "b mine".into()));
-    db.remove_own_reading_list(None, "example".into())
-        .await
-        .unwrap();
-    db.set_reading_list("s".into(), None, reading_list())
-        .await
-        .unwrap();
-    db.set_reading_list("other".into(), None, both)
-        .await
-        .unwrap();
-    assert_eq!(ids().await, ("New".into(), "b a".into()));
-    db.add_own_items(None, repo_target(), vec![extra("mine")])
-        .await
-        .unwrap();
-    db.replace_reading_list("other".into(), None, with(&["c"]))
-        .await
-        .unwrap();
-    db.set_reading_list("other".into(), None, with(&["d"]))
-        .await
-        .unwrap();
-    assert_eq!(ids().await, ("New".into(), "d mine".into()));
+    // It takes away only its own then, and one with the person's entries stays.
+    let remove = |session: &str, target| db.remove_reading_list(session.into(), None, target);
+    assert!(remove("new", repo_target()).await.is_err());
+    remove("s", repo_target()).await.unwrap();
+    assert!(db.list_view(of(&second)).await.is_err());
+    assert!(remove("other", of(&first)).await.is_err());
+    db.remove_own_reading_list(None, of(&first)).await.unwrap();
+    // Nothing is ever ticked under an id that was used before.
+    assert!(tick(&first).await.is_err());
+    assert_eq!(ids(&third).await.1, Vec::<String>::new());
 }
 
 #[tokio::test]
 async fn addition_refuses_a_replaced_or_removed_repository_list() {
     for action in ["replace", "remove", "recreate"] {
         let (db, kind) = list_store().await;
-        db.set_reading_list("s".into(), None, reading_list())
-            .await
-            .unwrap();
+        let list = db.set_reading_list("s".into(), None, reading_list()).await;
+        let mut list = list.unwrap();
         let worker = db.clone();
         let (release, task) = pause_items(&kind, async move {
             worker
@@ -4724,13 +4737,16 @@ async fn addition_refuses_a_replaced_or_removed_repository_list() {
         })
         .await;
         if action != "replace" {
-            db.remove_reading_list("s".into(), None, "example".into())
+            db.remove_reading_list("s".into(), None, repo_target())
                 .await
                 .unwrap();
         }
         if action != "remove" {
             // Even an identical replacement is a different list.
-            db.replace_reading_list("other".into(), None, reading_list())
+            if action == "recreate" {
+                list = reading_list();
+            }
+            db.set_reading_list("other".into(), None, list)
                 .await
                 .unwrap();
         }
@@ -5008,7 +5024,7 @@ async fn explicit_repository_list_keeps_reader_targets_and_progress() {
     list.items = replacement_items();
     let result = db.set_reading_list("s".into(), None, list).await.unwrap();
     assert_reader_items(&result.items);
-    let view = db.list_view("example".into()).await.unwrap();
+    let view = db.list_view(repo_target()).await.unwrap();
     assert_eq!(view.checks.keys().collect::<Vec<_>>(), ["mine", "other"]);
 }
 
@@ -5050,12 +5066,7 @@ async fn explicit_revision_remerges_but_repository_replacement_refuses_stale_lis
         Err(Error::Conflict(Conflict::StaleList))
     ));
     assert_eq!(
-        db.list_view("example".into())
-            .await
-            .unwrap()
-            .list
-            .items
-            .len(),
+        db.list_view(repo_target()).await.unwrap().list.items.len(),
         3
     );
 }
@@ -5324,9 +5335,10 @@ async fn owner_scope_kind_cannot_change() {
         .unwrap();
     let mut list = reading_list();
     list.kind = "alternate".into();
+    list.id = db.reading_list("example".into()).await.unwrap().id;
     assert!(matches!(
         db.set_reading_list("s".into(), None, list).await,
-        Err(Error::Conflict(Conflict::ReaderItems))
+        Err(Error::Missing(Missing::ReadingList))
     ));
 }
 
@@ -5370,7 +5382,7 @@ async fn owner_removes_repository_item_and_check() {
     db.remove_own_item(None, repo_target(), "mine".into())
         .await
         .unwrap();
-    let view = db.list_view("example".into()).await.unwrap();
+    let view = db.list_view(repo_target()).await.unwrap();
     assert_eq!(view.list.items.len(), 2);
     assert!(view.checks.is_empty());
 }
@@ -5705,7 +5717,7 @@ async fn legacy_sections_in_documents_and_every_keyed_list_call_survive_restart(
             )
             .unwrap();
         } else {
-            let view = db.list_view("example".into()).await.unwrap();
+            let view = db.list_view(repo_target()).await.unwrap();
             assert_eq!(view.list.items.len(), 2);
             assert_eq!(view.list.items[1], added[0]);
             assert!(view.checks.contains_key("mine"));
@@ -5776,6 +5788,103 @@ async fn reviews_from_before_reasons_open_as_they_were() {
 }
 
 #[tokio::test]
+async fn version_seven_upgrade_keeps_the_list_of_each_repository() {
+    let file = DbFile::new().unwrap();
+    let clock = Clock::default();
+    let db = clock.open(file.path()).await;
+    clock.advance(5);
+    let elsewhere = || ReadingList {
+        scope: "elsewhere".into(),
+        ..reading_list()
+    };
+    let key = || Some("set".into());
+    db.set_reading_list("gone".into(), None, elsewhere())
+        .await
+        .unwrap();
+    let id = db.reading_list("elsewhere".into()).await.unwrap().id;
+    let target = Target::List {
+        scope: "elsewhere".into(),
+        list: id,
+    };
+    db.remove_own_reading_list(None, target).await.unwrap();
+    // The person began the one that is there now.
+    db.add_exploration_items(
+        None,
+        Target::Scope {
+            scope: "elsewhere".into(),
+            kind: "sample".into(),
+        },
+        vec![extra("own")],
+        rvw_core::Revision::default(),
+    )
+    .await
+    .unwrap();
+    let list = db.set_reading_list("s".into(), key(), reading_list()).await;
+    let list = list.unwrap();
+    clock.advance(5);
+    let mine = Item {
+        target: json!("mine.rs"),
+        ..extra("mine")
+    };
+    db.add_own_items(None, repo_target(), vec![mine])
+        .await
+        .unwrap();
+    db.check_list_item("example".into(), "mine".into(), true)
+        .await
+        .unwrap();
+    let before = db.list_view(repo_target()).await.unwrap();
+    db.shutdown().await;
+    // Version 7 had one list for a repository, under its path.
+    let sql = rusqlite::Connection::open(file.path()).unwrap();
+    sql.execute_batch(
+        "CREATE TABLE old(scope TEXT PRIMARY KEY, document TEXT NOT NULL,
+           checks TEXT NOT NULL DEFAULT '{}', partial TEXT NOT NULL DEFAULT '{}');
+         INSERT INTO old SELECT scope,json_remove(document,'$.id'),checks,partial FROM reading_lists;
+         DROP TABLE reading_lists;
+         ALTER TABLE old RENAME TO reading_lists;
+         UPDATE events SET data=json_remove(data,'$.list');
+         UPDATE calls SET result=json_remove(result,'$.id') WHERE tool='set_reading_list';
+         PRAGMA user_version=7;",
+    )
+    .unwrap();
+    drop(sql);
+
+    let db = clock.open(file.path()).await;
+    let after = db.list_view(repo_target()).await.unwrap();
+    assert_eq!(json!(after.checks), json!(before.checks));
+    assert_eq!(json!(after.list.items), json!(before.list.items));
+    let lists = db.reading_lists(None).await.unwrap();
+    let mut all: Vec<_> = lists
+        .iter()
+        .map(|l| {
+            (
+                l.scope.as_str(),
+                l.session.as_deref(),
+                l.at,
+                l.read,
+                l.total,
+            )
+        })
+        .collect();
+    all.sort_unstable();
+    assert_eq!(
+        all,
+        [
+            ("elsewhere", None, 5, 0, 1),
+            ("example", Some("s"), 10, 1, 2)
+        ]
+    );
+    // A call from before the update is still answered, and its session goes on.
+    let again = db.set_reading_list("s".into(), key(), reading_list()).await;
+    assert_eq!(json!(again.unwrap().items), json!(list.items));
+    let id = after.list.id;
+    let again = db.set_reading_list("s".into(), None, reading_list()).await;
+    let again = again.unwrap();
+    assert_eq!((again.id, again.items.len()), (id, 2));
+    assert_eq!(db.reading_lists(None).await.unwrap().len(), 2);
+}
+
+#[tokio::test]
 async fn version_three_upgrade_recovers_only_the_current_agent_and_keeps_old_reply_keys() {
     let file = DbFile::new().unwrap();
     let clock = Clock::default();
@@ -5837,7 +5946,7 @@ async fn plain_comments_upgrade_keeps_threads_claims_mappings_and_saved_replies(
     db.check_list_item("example".into(), "a".into(), true)
         .await
         .unwrap();
-    let list = db.list_view("example".into()).await.unwrap();
+    let list = db.list_view(repo_target()).await.unwrap();
     let thread = comment(&db, id).await;
     let reply = Reply {
         thread,
@@ -5873,7 +5982,7 @@ async fn plain_comments_upgrade_keeps_threads_claims_mappings_and_saved_replies(
     assert_eq!(json!(view.checks), json!(before.checks));
     assert_eq!(view.checks.len(), 1);
     assert_eq!(
-        json!(db.list_view("example".into()).await.unwrap()),
+        json!(db.list_view(repo_target()).await.unwrap()),
         json!(list)
     );
     let mut expected = json!(before.threads[0]);

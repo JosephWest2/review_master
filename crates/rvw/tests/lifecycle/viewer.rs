@@ -1025,10 +1025,11 @@ fn plain_exploration_has_a_list_and_open_threads_but_no_comparison() {
     let item = &view["revision"]["items"][0];
     assert_eq!(item["note_events"][1]["text"], "Look");
     assert_eq!(item["added_by"]["by"], "human");
-    h.owner(
-        "check_item",
-        json!({"repo":dir,"item":"first","target":item["target"],"read":true}),
-    );
+    let mut tick = json!({"repo":dir,"item":"first","target":item["target"],"read":true});
+    // A page from before there were several lists does not say which one it shows.
+    h.owner_status("check_item", tick.clone(), 400);
+    tick["list_id"] = view["list_id"].clone();
+    h.owner("check_item", tick.clone());
     let dir = dir.to_str().unwrap();
     let list = h.rvw(&["list", "--repo", dir, "--open-threads"]);
     assert_eq!(list["threads"][0]["original"]["quote"], "plain");
@@ -1058,12 +1059,38 @@ fn plain_exploration_has_a_list_and_open_threads_but_no_comparison() {
         "--title",
         "Tour",
         "--items",
-        "[]",
+        r#"[{"path":"file","id":"first"}]"#,
+        "--quiet",
     ]);
-    let view = h.owner("get_exploration", json!({"exploration_id":id}));
-    assert_eq!(view["revision"]["items"][0], *item);
-    assert!(view["checks"]["first"].is_object());
-    assert_eq!(view["list_title"], "Tour");
+    // The list that is open stays, with the tick. The new one has an entry of the same
+    // name at the same place, which a tick that comes late does not reach.
+    let view = |list: &Value| {
+        h.owner(
+            "get_exploration",
+            json!({"exploration_id":id,"list_id":list}),
+        )
+    };
+    let open = view(&tick["list_id"]);
+    assert_eq!(open["revision"]["items"][0], *item);
+    assert!(open["checks"]["first"].is_object());
+    h.owner("check_item", tick.clone());
+    let newest = view(&Value::Null);
+    assert_eq!(newest["list_title"], "Tour");
+    assert_eq!(newest["checks"], json!({}));
+    let lists = h.owner("inbox", json!({}))["lists"].take();
+    let count = |i: usize| (lists[i]["title"].clone(), lists[i]["read"].clone());
+    assert_eq!(count(0), (json!("Tour"), json!(0)));
+    assert_eq!(count(1), (json!("Reading list"), json!(1)));
+    let marks = h.owner(
+        "file_tree",
+        json!({"exploration_id":id,"list_id":tick["list_id"]}),
+    );
+    assert_eq!(marks["files"][0]["items"], json!(["first"]));
+    // The person takes theirs away, and the page falls back to the newest.
+    let own = json!({"repo":dir,"list_id":tick["list_id"]});
+    h.owner("remove_list", own);
+    h.owner_status("check_item", tick.clone(), 404);
+    assert_eq!(view(&tick["list_id"])["list_title"], "Tour");
 }
 
 #[test]

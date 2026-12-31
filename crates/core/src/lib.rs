@@ -132,16 +132,12 @@ pub enum Conflict {
     /// The revision the call named, and the latest one.
     #[error("Revision {0} is not the latest. The latest is revision {1}.")]
     Superseded(u32, u32),
-    #[error("The repository reading list changed during the operation. Try again")]
+    #[error("The reading list changed during the operation. Try again")]
     StaleList,
     #[error("The item now points somewhere else. Refresh the reading list.")]
     StaleItem,
     #[error("Only the reader can remove their own items")]
     ReaderItems,
-    #[error(
-        "The reading list {title:?} has entries by another agent that yours leaves out ({count}). Keep them and add yours under a section title with add_items (rvw add-items), or give replace: true (--replace) if the person is done with them."
-    )]
-    OtherItems { title: String, count: usize },
     #[error("Review has ended")]
     Ended,
     #[error("That revision already has an answer. Use submit_revision to send a new revision.")]
@@ -258,7 +254,7 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'sta
         .map_err(|_| Error::Panic)?
 }
 
-const SCHEMA: i64 = 7;
+const SCHEMA: i64 = 8;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 impl Error {
@@ -562,6 +558,29 @@ fn migrate(tx: rusqlite::Transaction<'_>) -> Result<()> {
                PRIMARY KEY(review,revision,item),
                FOREIGN KEY(review,revision) REFERENCES revisions ON DELETE CASCADE);
              PRAGMA user_version=7;",
+        )?;
+    }
+    if found < 8 {
+        // A repository had one list. It stays, as the first of several.
+        tx.execute_batch(
+            "ALTER TABLE reading_lists RENAME TO single_lists;
+             CREATE TABLE reading_lists(
+               id INTEGER PRIMARY KEY AUTOINCREMENT, scope TEXT NOT NULL,
+               session TEXT, at INTEGER NOT NULL, document TEXT NOT NULL,
+               checks TEXT NOT NULL DEFAULT '{}', partial TEXT NOT NULL DEFAULT '{}');
+             INSERT INTO reading_lists(scope,session,at,document,checks,partial)
+             WITH written AS (SELECT * FROM events e WHERE review IS NULL
+               AND name IN ('reading_list.set','items.added') AND seq>coalesce(
+                 (SELECT max(seq) FROM events WHERE scope=e.scope AND name='reading_list.removed'),0))
+             SELECT scope,
+               (SELECT substr(actor,7) FROM written WHERE scope=l.scope
+                AND name='reading_list.set' ORDER BY seq DESC LIMIT 1),
+               coalesce((SELECT max(at) FROM written WHERE scope=l.scope),unixepoch()*1000),
+               document,checks,partial
+             FROM single_lists l;
+             DROP TABLE single_lists;
+             CREATE INDEX lists_of_scope ON reading_lists(scope);
+             PRAGMA user_version=8;",
         )?;
     }
     // The first pairing survives revocation and expiry. Backfill its public
@@ -1199,6 +1218,13 @@ impl Call {
             Caller::Agent(session) => Author::Agent {
                 session: session.0.clone(),
             },
+        }
+    }
+
+    fn session(&self) -> Option<&str> {
+        match &self.caller {
+            Caller::Owner => None,
+            Caller::Agent(session) => Some(session.name()),
         }
     }
 

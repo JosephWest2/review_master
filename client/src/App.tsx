@@ -38,6 +38,7 @@ import {
   type ItemRange,
   inTurn,
   itemRanges,
+  type ListSummary,
   removeItem,
   request,
   response,
@@ -247,6 +248,7 @@ export function App() {
     queue: [],
     history: [],
     repositories: [],
+    lists: [],
   });
   const [launcher, setLauncher] = createSignal(
     !link().review_id && !link().exploration_id,
@@ -531,7 +533,13 @@ export function App() {
   const destination = () =>
     review()
       ? { review_id: review()?.id ?? "", revision: num() }
-      : { repo: scope(), exploration_id: snapshot().exploration_id };
+      : {
+          repo: scope(),
+          exploration_id: snapshot().exploration_id,
+          list_id: listId(),
+        };
+  // One of the repository's reading lists. A review has only its own.
+  const listId = () => (review() ? undefined : shot()?.list_id);
   const snapshot = createMemo<Comparison>(
     () => ({
       review_id: place()?.review_id,
@@ -580,7 +588,7 @@ export function App() {
   // changes. In particular a check, title edit or note leaves it intact.
   const scope = createMemo(() => review()?.scope ?? shot()?.repo ?? "");
   const membership = createMemo(() =>
-    JSON.stringify(items().map((i) => [i.id, i.target.path])),
+    JSON.stringify([listId(), items().map((i) => [i.id, i.target.path])]),
   );
   const [painted, setPainted] = createSignal<Comparison>();
   const deferTree = createMemo(
@@ -1158,7 +1166,7 @@ export function App() {
     const after = seen;
     const [next, updated] = await Promise.all([
       request<Inbox & { cursor: string; arrivals: number }>("inbox", { after }),
-      shown ? loadView(shown) : undefined,
+      shown ? loadView(shown, listId()) : undefined,
     ]);
     if (refreshId !== id) return latestRefresh;
     // The launcher may have been opened and closed during this request.
@@ -1210,6 +1218,7 @@ export function App() {
     seenLauncher();
     if (
       updated &&
+      shown?.list === place()?.list &&
       shown?.exploration_id === place()?.exploration_id &&
       shown?.review_id === place()?.review_id &&
       shown?.revision === place()?.revision
@@ -1982,9 +1991,10 @@ export function App() {
       }
       let observed = refreshId;
       const shown = mode === "shown" ? view() : undefined;
+      const list = route.list ?? listId();
       let { view: data, shot: exploration } = shown
         ? { view: shown, shot: undefined }
-        : await read(() => loadView(route));
+        : await read(() => loadView(route, list));
       await late;
       if (navigation !== id) return;
       if (late && route.position)
@@ -2051,7 +2061,7 @@ export function App() {
       while (observed !== refreshId) {
         observed = refreshId;
         ({ view: data, shot: exploration } = await read(() =>
-          loadView(snapshot),
+          loadView(snapshot, list),
         ));
         if (navigation !== id) return;
       }
@@ -2149,6 +2159,7 @@ export function App() {
                 }),
               }
             : snapshot);
+      next.list = exploration?.list_id;
       if (enteringReview)
         setReturnTo({
           ...here,
@@ -2236,14 +2247,14 @@ export function App() {
   }
   // Takes back what was said about the folder before.
   let forget = () => {};
-  async function explore(repo: string) {
+  async function explore(repo: string, list?: string) {
     forget();
     const load = begin();
     try {
       const result = await capture({ repo });
       if (loading !== load) return;
       const before = place();
-      await goOn(load, () => open(result));
+      await goOn(load, () => open({ ...result, list }));
       const { notice, exploration_id } = result;
       // Another place can have been chosen meanwhile, and then nothing opened.
       if (!notice || place() === before) return;
@@ -2806,7 +2817,7 @@ export function App() {
       const sides = (["head", "base"] as const).filter(
         (side) => item && onScreen(item, side),
       );
-      return item && { ...item, sides };
+      return item && { ...item, sides, list: listId() };
     },
     viewer,
     source,
@@ -2815,11 +2826,13 @@ export function App() {
     search.stop,
     async (action, target) => {
       const { snapshot: shot, seq, compare, opening, item, keeps } = action;
+      const list = action.list ?? undefined;
       const running = loading?.key;
       // Whether the person chose something that is still on its way.
       const chose = !!loading && !loading.looks;
       // It points into an entry that they have left since the agent asked.
-      if (keeps && (chose || current()?.id !== keeps)) return false;
+      if (keeps && (chose || current()?.id !== keeps || list !== listId()))
+        return false;
       // Keys come after the comparison that the window opened with, and after
       // a show that is sent again.
       if (
@@ -2829,8 +2842,8 @@ export function App() {
       )
         drop();
       if (item) {
-        await load({ ...shot, item, itemJump: true }, { show: seq });
-        return selectedId() === item;
+        await load({ ...shot, list, item, itemJump: true }, { show: seq });
+        return selectedId() === item && listId() === list;
       }
       if (target) {
         if (!chose && same(shot, snapshot()) && pointAt(target)) return true;
@@ -3253,6 +3266,22 @@ export function App() {
     } finally {
       setWrites((all) => all.filter((w) => w !== write));
       if (advance) checking = false;
+    }
+  }
+  const lists = createMemo(() =>
+    review() ? [] : inbox().lists.filter(({ repo }) => repo === scope()),
+  );
+  async function removeList({ repo, list_id }: ListSummary) {
+    const shown = list_id === listId();
+    try {
+      await saving.done();
+      await request("remove_list", { repo, list_id });
+      await refresh();
+      // The newest of the others comes in its place.
+      if (shown && !review()) await open(snapshot());
+    } catch (e) {
+      fail(e);
+      refresh().catch(fail);
     }
   }
   async function remove(item: Item) {
@@ -4316,6 +4345,10 @@ export function App() {
                 >
                   <Reading
                     title={!review() ? shot()?.list_title : undefined}
+                    lists={lists()}
+                    list={listId()}
+                    openList={(list) => open({ ...snapshot(), list })}
+                    removeList={removeList}
                     items={items()}
                     checks={ticks().checks}
                     partial={ticks().partial}
@@ -4368,6 +4401,7 @@ export function App() {
                   defer={deferTree()}
                   path={path()}
                   membership={membership()}
+                  list={listId()}
                   open={file}
                   bind={(api) => {
                     setExplorer(api);
@@ -4914,7 +4948,8 @@ export function App() {
           loaded={initialized()}
           failed={!initialized() && !!offline()}
           active={review()?.id ?? shot()?.repo}
-          explore={explore}
+          explore={(repo) => explore(repo)}
+          openList={({ repo, list_id }) => explore(repo, list_id)}
           close={closeLauncher}
           typed={() => forget()}
           news={news()}

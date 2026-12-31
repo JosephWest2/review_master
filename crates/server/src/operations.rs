@@ -209,14 +209,14 @@ operations! {
         &["review_id","revision"], &["option","note","close","repo","key"], &["review"];
     List, "list_reviews", "list", "Find reviews and available discussions in repo. Use all_repositories instead for summaries across projects.",
         &[], &["repo","all_repositories","open_threads","status"], &["reviews","threads"];
-    Add, "add_items", "add-items", "Add entries to a review's reading list, or to the repository's. Give either review_id and revision together, or repo alone. A repository's list then opens in the person's window at the first new entry.",
-        &["items"], &["review_id","revision","repo","quiet","key"], &["items"];
-    SetList, "set_reading_list", "reading-list set", "Show and explain code in reading order: the key files of a project, a module, how something works. Each entry is a place with a note that explains it. The list opens in the person's window at its first entry and stays, with what they have read. It replaces your earlier list there, and keeps what the person added. For a change to be read or reviewed use submit_review (rvw submit), which has its own list.",
-        &["repo","title","items"], &["replace","quiet","key"], &["repo","title","items"];
-    GetList, "get_reading_list", "reading-list get", "Read the repository's current reading list and authors. An item with several ranges has progress: what the reader has ticked.",
-        &["repo"], &[], &["repo","title","items"];
-    RemoveList, "remove_reading_list", "reading-list remove", "Take away the repository list that you wrote. One with entries of the person stays.",
-        &["repo"], &["key"], &["removed"];
+    Add, "add_items", "add-items", "Add entries to a review's reading list, or to one of a repository's. Give either review_id and revision together, or repo. A repository's list then opens in the person's window at the first new entry.",
+        &["items"], &["review_id","revision","repo","list_id","quiet","key"], &["items"];
+    SetList, "set_reading_list", "reading-list set", "Show and explain code in reading order: the key files of a project, a module, how something works. Each entry is a place with a note that explains it. The list opens in the person's window at its first entry and stays, with what they have read. Another title begins another list, and what the person added stays. For a change to be read or reviewed use submit_review (rvw submit), which has its own list.",
+        &["repo","title","items"], &["list_id","quiet","key"], &["list_id","repo","title","items"];
+    GetList, "get_reading_list", "reading-list get", "Read one of the repository's reading lists. lists names the others. An item with several ranges has progress: what the reader has ticked.",
+        &["repo"], &["list_id"], &["list_id","repo","title","items"];
+    RemoveList, "remove_reading_list", "reading-list remove", "Take away a repository list that is not needed. One with entries of the person stays.",
+        &["repo"], &["list_id","key"], &["removed"];
     Context, "get_context", "context", "Describe the last window for repo or review_id, including navigation precision, its snapshot, filters, visible lines, selection and pointer target. not_shown is the last show of your session, if it did not reach the screen.",
         &[], &["repo","review_id","view"], &["view","repo","snapshot","at","compare","files"];
     Show, "show", "show", "Open a repo by path and report navigation precision. Point at something now: one place, or the few that answer a question. Set a comparison or filter files. Give repo or review_id, optionally a specific view. To show the key files or explain how code works, use set_reading_list (rvw reading-list set). This starts the desktop app if it does not run. After an error the person does not see the page, so tell them what it says.",
@@ -248,8 +248,8 @@ fn field(name: &str) -> Value {
         "wait" => {
             json!({"type":["boolean","integer"],"minimum":0,"description":"Hold until no build is running, for this many seconds, or 60 when true. 60 is the most."})
         }
-        "replace" => {
-            json!({"type":"boolean","description":"Drop the entries of other agents that are not in items. Without it the call is refused when there are any."})
+        "list_id" => {
+            json!({"type":"string","pattern":"^rl_[0-9]+$","description":"From set_reading_list. Omit for your last list, or to read or add, the newest if you have none."})
         }
         "quiet" => {
             json!({"type":"boolean","description":"Save the repository's list without putting it on screen."})
@@ -472,6 +472,11 @@ impl Operation {
                 "Omit for all. prebuilt is the slot of files from a producer that is not known."
             });
         }
+        if self.action == Action::SetList {
+            schema["properties"]["list_id"]["description"] = json!(
+                "The list to write again. Omit for a new one, or for your own of the same title."
+            );
+        }
         if self.action == Action::Wait {
             schema["properties"]["session"]["description"] = json!(
                 "Watch the reviews this session submitted. It names that session, not the caller."
@@ -531,7 +536,17 @@ impl Operation {
             Action::Revise => &["repository"],
             Action::Wait => &["retry_after_ms"],
             Action::Gate => &["reason"],
-            Action::SetList | Action::Add => &[
+            Action::GetList => &["lists"],
+            Action::Add => &[
+                "list_id",
+                "view",
+                "opening",
+                "offered",
+                "not_shown",
+                "next",
+                "standing_instructions",
+            ],
+            Action::SetList => &[
                 "view",
                 "opening",
                 "offered",
@@ -594,7 +609,7 @@ impl Operation {
                 ) => json!("boolean"),
                 (
                     "reviews" | "options" | "items" | "warnings" | "carried" | "threads" | "events"
-                    | "removed",
+                    | "lists" | "removed",
                     _,
                 ) => json!("array"),
                 ("head" | "review" | "thread" | "rubric" | "policy" | "option_sets", _) => {

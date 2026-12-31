@@ -30,7 +30,11 @@ impl List<'_> {
     /// A tick on the first item, as its target stands now.
     fn request(&self, side: &str, index: usize, read: bool) -> Value {
         let mut request = self.at.clone();
-        let item = &self.view()["items"][0];
+        let view = self.view();
+        if let Some(id) = view["list"].get("id") {
+            request["list_id"] = id.clone();
+        }
+        let item = &view["items"][0];
         request["item"] = item["id"].clone();
         request["target"] = item["target"].clone();
         request["range"] = json!({"side":side,"index":index});
@@ -232,6 +236,9 @@ fn range_ticks_last_while_the_target_and_its_code_stay_the_same() {
             let added = items.as_array().unwrap().iter();
             let added = added.clone().find(|i| i["id"] == "many").unwrap();
             tick["target"] = added["target"].clone();
+            if let Some(id) = list.view()["list"].get("id") {
+                tick["list_id"] = id.clone();
+            }
             tick["range"] = json!({"side":"head","index":0});
             tick["read"] = json!(true);
             home.owner("check_range", tick);
@@ -430,7 +437,7 @@ fn entries_of_a_repository_list_follow_their_code() {
     assert!(shown(&after).get("origin").is_none());
     assert_eq!(read()["lines"], moved);
     // A tick on the lines that the page shows counts, and one on other lines does not.
-    let mut tick = json!({"repo":repo,"exploration_id":after,"item":"many","read":true,
+    let mut tick = json!({"repo":repo,"list_id":"rl_1","exploration_id":after,"item":"many","read":true,
         "range":{"side":"head","index":0},"target":shown(&after)["target"]});
     home.owner("check_range", tick.clone());
     // Nor on the numbers that the list was written with, which are other code by now.
@@ -472,7 +479,7 @@ fn entries_of_a_repository_list_follow_their_code() {
     set(json!([{"id":"many","path":"f","lines":lines}]));
     home.owner(
         "check_range",
-        json!({"repo":repo,"item":"many","read":true,
+        json!({"repo":repo,"list_id":"rl_1","item":"many","read":true,
         "range":{"side":"head","index":0},"target":{"path":"f","lines":lines}}),
     );
     write(FILE);
@@ -662,7 +669,7 @@ fn an_entry_sent_back_keeps_its_place_and_a_new_one_does_not() {
     set(json!([{"id":"f","path":"f","lines":[[3,4]]}, k(stored.clone())]));
     home.owner(
         "check_range",
-        json!({"repo":repo,"item":"k","read":true,
+        json!({"repo":repo,"list_id":"rl_1","item":"k","read":true,
         "range":{"side":"head","index":0},"target":{"path":"k","lines":stored}}),
     );
 

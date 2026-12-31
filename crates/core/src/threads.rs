@@ -188,6 +188,8 @@ impl Store {
                         (review.scope, db.kind(&review.kind)?, Some(id), revisions)
                     }
                     Target::Scope { scope, kind } => (scope, db.kind(&kind)?, None, vec![]),
+                    // A comment is about the code, and not about a list of it.
+                    Target::List { .. } => return Err(Error::Missing(Missing::Review)),
                 };
                 Ok(Continue((writer, scope, kind, id, revisions)))
             })

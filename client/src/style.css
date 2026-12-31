@@ -841,6 +841,16 @@ main {
   padding: 0.54rem 1rem 0.16rem;
   overflow-wrap: anywhere;
 }
+.items h3 > .listTitle {
+  /* The title stands where it does without the button. */
+  margin: -0.3rem -0.5rem;
+  padding: 0.3rem 0.5rem;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-align: left;
+  text-transform: inherit;
+}
 .item,
 .itemLink,
 .file {
@@ -2424,6 +2434,9 @@ textarea {
 .queue .flex {
   margin-bottom: 0.7rem;
   flex-wrap: wrap;
+}
+.queue .explanations {
+  margin-top: 1.2rem;
 }
 /* The headings of both columns stand on one line. */
 .launcherScroll .flex {

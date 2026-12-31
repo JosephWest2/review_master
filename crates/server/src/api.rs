@@ -512,6 +512,7 @@ async fn inbox(State(api): State<Api>, Path(after): Path<String>, headers: Heade
                 "queue": queue,
                 "history": history,
                 "repositories": api.repositories().await?,
+                "lists": api.store.reading_lists(None).await?,
                 "cursor": cursor,
                 "arrivals": arrivals,
             }))

@@ -19,6 +19,7 @@ import {
   type ItemRange,
   itemRanges,
   type ListDestination,
+  type ListSummary,
   present,
   request,
   type Target,
@@ -30,7 +31,9 @@ import { tip } from "./commands";
 import { type Thread, within } from "./comments/model";
 import { Heading } from "./Heading";
 import { Icon } from "./Icon";
+import { written } from "./Launcher";
 import { Markdown, type MarkdownEvent, noteEvents } from "./Markdown";
+import { Menu } from "./Menu";
 import { nameTip } from "./nameTip";
 import { Keys, Overlay } from "./Overlay";
 
@@ -253,6 +256,11 @@ function Tick(props: {
 }
 export function Reading(props: {
   title?: string;
+  // Those of the repository, and the one that is open.
+  lists: ListSummary[];
+  list?: string;
+  openList: (id: string) => void;
+  removeList: (list: ListSummary) => void;
   items: Item[];
   checks: Checks;
   partial?: Ticks;
@@ -356,8 +364,23 @@ export function Reading(props: {
         </Show>
       </div>
       <div class="items" hidden={!expanded()}>
-        <Show when={props.title && props.title !== "Reading list"}>
-          <h3>{props.title}</h3>
+        <Show
+          when={props.lists.length > 1}
+          fallback={
+            <Show when={props.title && props.title !== "Reading list"}>
+              <h3>{props.title}</h3>
+            </Show>
+          }
+        >
+          <h3>
+            <Lists
+              title={props.title}
+              lists={props.lists}
+              list={props.list}
+              open={props.openList}
+              remove={props.removeList}
+            />
+          </h3>
         </Show>
         <For
           each={Array.from(list().keys())}
@@ -580,6 +603,63 @@ export function Reading(props: {
         </For>
       </div>
     </section>
+  );
+}
+
+// The title of the list, with the others under it.
+function Lists(props: {
+  title?: string;
+  lists: ListSummary[];
+  list?: string;
+  open: (id: string) => void;
+  remove: (list: ListSummary) => void;
+}) {
+  return (
+    <Menu
+      id="lists"
+      class="listTitle"
+      label={`Reading lists: ${props.title}`}
+      button={
+        <>
+          <span>{props.title}</span>
+          <Icon name="down" />
+        </>
+      }
+    >
+      <For each={props.lists}>
+        {(list) => (
+          <div class="listRow">
+            <button
+              type="button"
+              role="menuitemradio"
+              aria-checked={list.list_id === props.list}
+              tabindex="-1"
+              onClick={(e) => {
+                e.currentTarget.closest<HTMLElement>(".menu")?.hidePopover();
+                props.open(list.list_id);
+              }}
+            >
+              <Icon name="check" />
+              <span>
+                {list.title}
+                <small>{written(list)}</small>
+              </span>
+              <Count n={list.read} total={list.total} unit="read" />
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              tabindex="-1"
+              title="Remove this list, with its ticks and your entries"
+              aria-label={`Remove ${list.title}`}
+              onClick={() => props.remove(list)}
+            >
+              <Icon name="close" />
+            </button>
+          </div>
+        )}
+      </For>
+    </Menu>
   );
 }
 

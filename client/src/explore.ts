@@ -14,6 +14,7 @@ export interface Exploration
   repo: string;
   target?: Target;
   git: boolean;
+  list_id?: string;
   list_title?: string;
 }
 export type Workspace = View | Exploration;
@@ -47,7 +48,8 @@ export function goesOn(from: Comparison, { exploration_id }: Comparison) {
   const follows = exploration_id;
   return request("explore", { from, follows }).catch(() => {});
 }
-export async function loadView(route: Comparison) {
+// With the reading list of the repository that is open, or the newest one.
+export async function loadView(route: Comparison, list_id?: string) {
   const [review, shot] = await Promise.all([
     route.review_id
       ? request<View>("get_review", {
@@ -59,6 +61,7 @@ export async function loadView(route: Comparison) {
     route.exploration_id
       ? request<Exploration>("get_exploration", {
           exploration_id: route.exploration_id,
+          list_id,
         })
       : undefined,
   ]);

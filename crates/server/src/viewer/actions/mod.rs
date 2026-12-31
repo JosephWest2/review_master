@@ -255,14 +255,13 @@ impl Api {
     pub(crate) async fn show_list(
         &self,
         session: String,
-        repo: String,
-        title: &str,
+        list: &rvw_core::ReadingList,
         item: Option<&rvw_core::Item>,
         result: &mut Value,
     ) {
         let Some(item) = item else { return };
-        let input = json!({"repo":repo,"title":title,
-            "item":{"id":item.id,"path":item.target["path"],"note":item.note,
+        let input = json!({"repo":list.scope,"title":list.title,
+            "item":{"id":item.id,"list_id":rvw_core::list_id::format(list.id),"path":item.target["path"],"note":item.note,
                 "lines":item.target["lines"],"base_lines":item.target["base_lines"]}});
         match self.viewer_action(Action::Show, session, input).await {
             Ok(shown) => {
@@ -419,7 +418,12 @@ impl Api {
             // checked comparison so cancelling just the jump leaves the
             // reader and subsequent queued commands on the same snapshot.
             let from = if opening { &shot } else { from };
-            let mut message = json!({"repo":repo,"agent":agent,"session":session,"title":v["title"],"item":v["item"]["id"],
+            // The list of the entry to open, or of the one that stays open.
+            let list_id = match v.get("item") {
+                Some(item) => &item["list_id"],
+                None => &result["entry"]["list_id"],
+            };
+            let mut message = json!({"repo":repo,"agent":agent,"session":session,"title":v["title"],"item":v["item"]["id"],"list":list_id,
                 "locations":checked,"from":from,"snapshot":shot,"files":v.get("files"),"filter":v.get("files").is_some(),
                 "compare":v.get("compare").is_some(),"keeps":keeps});
             // Make the first screen one delivery. Later rows use the same
