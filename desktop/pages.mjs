@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { changeAndRead, change as set } from "./installation.mjs";
+import { changeAndRead, saved, change as set } from "./installation.mjs";
 
 // Markdown opens as a page, except where the page lacks what is meant.
 export async function markdownPages(page, root, env, rvw) {
@@ -50,6 +50,7 @@ export async function markdownPages(page, root, env, rvw) {
     { id: "gone", path: "old.md" },
     { id: "new", path: "new.md" },
     { id: "late", path: "late.md" },
+    { id: "comment", path: "guide.md", lines: [[6, 6]] },
   ];
   const submit = ["submit", "--json", "--input", "-"];
   const input = { repo, base: "HEAD~", head: "HEAD", mode: "non_blocking", items };
@@ -117,6 +118,12 @@ export async function markdownPages(page, root, env, rvw) {
   execFileSync(rvw, ["show", "--review", review_id, "--locations", locations], options);
   await doc.locator(".md-range").filter({ hasText: "Plums" }).waitFor();
 
+  // From the source it is checked off at once.
+  await open("comment");
+  await source("guide.md");
+  await press("x");
+  await saved(read, 1);
+
   // An entry is not checked off from a page without all of its lines.
   await open("html");
   await source("guide.md");
@@ -125,7 +132,7 @@ export async function markdownPages(page, root, env, rvw) {
   await press("x");
   await page.getByText("Showing the lines of this entry. Check again once read.").waitFor();
   await source("guide.md");
-  assert.equal(read(), 0);
+  assert.equal(read(), 1);
 
   await set(page, "viewer.markdown", "automatic");
   await page.goto("about:blank");

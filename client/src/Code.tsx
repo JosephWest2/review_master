@@ -665,7 +665,9 @@ export function Code(props: {
           return;
         } catch (error) {
           if (abort.signal.aborted) return;
-          display = { ...display, document: undefined };
+          // The source has them all.
+          hidden = [];
+          display = { ...display, leftOut: false, document: undefined };
           props.display(display);
           // The source also stands in for a page that lacks the lines of an entry.
           if (error) setNotices([...info, String(error)].join(" · "));
