@@ -121,8 +121,10 @@ export function Note(props: {
       reach();
       const { paddingTop } = getComputedStyle(card);
       const room = slot.clientHeight - 2 * parseFloat(paddingTop);
-      // Its edge can be told from the one of the side panel, and grabbed.
-      slot.style.setProperty("--card-widest", `${head.clientWidth - 24}px`);
+      // Its edge can be told from the one of the side panel, and grabbed. A card
+      // with a row of its own has no panel beside it.
+      const widest = Math.max(slot.offsetWidth, head.clientWidth - 24);
+      slot.style.setProperty("--card-widest", `${widest}px`);
       card.style.setProperty("--room", `${room}px`);
       // The buttons must never be the reason that a note needs them. The text can be
       // shorter meanwhile, which would leave the note scrolled less far.

@@ -1354,9 +1354,17 @@ async function resizesNote(page) {
   assert.ok(small.left >= 0 && small.bottom + 40 <= y + height, JSON.stringify(small));
   const { x, width } = await note.getByRole("button", { name: "Collapse" }).boundingBox();
   assert.ok(x >= 0 && x + width <= 500, `the button at ${x} px`);
+  // Its edge is at that of the window there, and follows from the first pixels on.
+  await left.dblclick();
+  await page.mouse.move(3, small.bottom - 60);
+  await page.mouse.down();
+  await page.mouse.move(8, small.bottom - 60);
+  near((await size()).left, 5, "the left edge in a narrow window");
+  await page.keyboard.press("Escape");
+  await page.mouse.up();
   await page.setViewportSize(usual);
   // The widest card leaves its edge beside that of the side panel.
-  await page.mouse.move(kept.left, kept.bottom - 60);
+  await page.mouse.move(start.left, kept.bottom - 60);
   await page.mouse.down();
   await page.mouse.move(0, kept.bottom - 60);
   await page.mouse.up();
