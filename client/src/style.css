@@ -243,6 +243,7 @@ select {
 :where(button, select, input, textarea, summary, a, .md-link, .pressable) {
   outline: 2px solid transparent;
   outline-offset: -2px;
+  --pace: var(--ease);
   transition:
     background-color var(--ease),
     border-color var(--ease),
@@ -250,6 +251,30 @@ select {
     box-shadow var(--ease),
     color var(--ease),
     opacity var(--ease);
+}
+/* A part of a control with a colour of its own changes with the rest of it. List it
+   here. One that has the colour of the control stays out, or it would trail behind.
+   Each has a :where of its own, so that only what it names is matched against it. */
+:where(kbd),
+:where(small),
+:where(span.link),
+:where(.branch),
+:where(.candidatePath),
+:where(.choices span),
+:where(.count),
+:where(.dot),
+:where(.feedbackRows strong),
+:where(.file b),
+:where(.file[data-status="Deleted"] .cut),
+:where(.option .markdown),
+:where(.path .folders),
+:where(.path svg),
+:where(.results button:not(.candidateRow) > span:first-child),
+:where(.navigationResults .results button:not(.candidateRow) > span:last-child),
+:where(.summaryToggle svg) {
+  transition:
+    color var(--pace, 0s),
+    background-color var(--pace, 0s);
 }
 button {
   border: 0;
@@ -273,7 +298,9 @@ button {
   & > button:first-of-type {
     --over: transparent;
     --down: transparent;
+    --pace: 0s;
     color: inherit;
+    transition: none;
   }
   &:has(> :not(button:first-of-type):active) {
     --down: var(--over);
@@ -281,10 +308,20 @@ button {
 }
 /* A row in a list lets go at once, so that a pointer crossing the list leaves
    no trail of fading rows, and the selected row keeps up with the keyboard. */
-:where(.tree, .items, .results, .feedbackRows, .finder, .choices)
+:where(
+    .tree,
+    .items,
+    .results,
+    .feedbackRows,
+    .finder,
+    .choices,
+    .entry,
+    .repository
+  )
   :where(button:not(:hover)),
 :where(.items, .launcher) :where(.pressable),
 :where(.marker) {
+  --pace: 0s;
   transition: none;
 }
 [aria-pressed="true"],
@@ -601,8 +638,11 @@ header {
 .summaryToggle[aria-expanded="true"]:where(:not(:hover)) {
   color: var(--blue);
 }
-.summaryToggle:where(:hover, [aria-expanded="true"]) svg {
-  color: inherit;
+.summaryToggle:where([aria-expanded="true"]) svg {
+  color: var(--blue);
+}
+.summaryToggle:where(:hover) svg {
+  color: var(--strong);
 }
 /* The line between the answer and the buttons before it, over the height of the bar. */
 .answerDivider {
@@ -2624,12 +2664,13 @@ textarea {
   transform-origin: 20% 90%;
   transition:
     rotate var(--move) var(--curve),
-    fill var(--ease);
+    fill var(--ease),
+    stroke var(--ease);
   fill: transparent;
 }
 .reviewFlag[aria-pressed="true"] [data-icon] {
-  color: var(--red);
-  fill: currentColor;
+  stroke: var(--red);
+  fill: var(--red);
   rotate: -9deg;
 }
 .resolve {
