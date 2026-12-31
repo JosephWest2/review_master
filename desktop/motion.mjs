@@ -84,7 +84,10 @@ async function plain(page, cdp) {
     }, kinds);
   const { root } = await cdp.send("DOM.getDocument", { depth: 0 });
   const force = async (selector, forcedPseudoClasses) => {
-    const { nodeIds } = await cdp.send("DOM.querySelectorAll", { nodeId: root.nodeId, selector });
+    const { nodeIds } = await cdp.send("DOM.querySelectorAll", {
+      nodeId: root.nodeId,
+      selector,
+    });
     for (const nodeId of nodeIds)
       await cdp.send("CSS.forcePseudoState", { nodeId, forcedPseudoClasses });
   };
@@ -113,6 +116,112 @@ async function plain(page, cdp) {
   return { count: rest.length, same: same.map(({ name }) => name), found };
 }
 
+// Lists the parts of controls whose colour is not as far on its way as the fill behind
+// them, halfway through a change. A part that jumps is ahead. One that eases after a
+// colour it inherits is behind, as its own transition starts only then.
+async function uneven(page, cdp) {
+  const { root } = await cdp.send("DOM.getDocument", { depth: 0 });
+  const selector = `button, select, summary, .pressable, ${rows}`;
+  const { nodeIds } = await cdp.send("DOM.querySelectorAll", {
+    nodeId: root.nodeId,
+    selector,
+  });
+  const force = (forcedPseudoClasses) =>
+    Promise.all(
+      nodeIds.map((nodeId) =>
+        cdp.send("CSS.forcePseudoState", { nodeId, forcedPseudoClasses }).catch((e) => {
+          // A notice can have gone by itself.
+          if (!/Could not find node/.test(e.message)) throw e;
+        }),
+      ),
+    );
+  const look = (at) =>
+    page.evaluate(
+      ([selector, at]) => {
+        const eases = () => document.getAnimations().filter((a) => a instanceof CSSTransition);
+        if (at === "middle")
+          for (const a of eases()) a.currentTime = a.effect.getComputedTiming().duration / 2;
+        // Where one ends, another can start.
+        else for (let all = eases(); all.length; all = eases()) for (const a of all) a.finish();
+        const paint = new OffscreenCanvas(1, 1).getContext("2d", {
+          willReadFrequently: true,
+        });
+        const pixel = (color) => {
+          paint.clearRect(0, 0, 1, 1);
+          paint.fillStyle = color;
+          paint.fillRect(0, 0, 1, 1);
+          const [r, g, b, a] = paint.getImageData(0, 0, 1, 1).data;
+          return [(r * a) / 255, (g * a) / 255, (b * a) / 255, a];
+        };
+        // What is drawn with neither text nor fill has no colour to compare. A box
+        // has its mark in a colour of its own.
+        const parts = [];
+        for (const control of document.querySelectorAll(selector))
+          if (control.checkVisibility() && !control.closest("[inert]"))
+            for (const el of [control, ...control.querySelectorAll("*:not(input, path, use, g)")])
+              if (el.closest(selector) === control) parts.push(el);
+        window.looks ??= {};
+        window.looks[at] = new Map(
+          parts.map((el) => {
+            const { color, backgroundColor } = getComputedStyle(el);
+            return [el, [pixel(color), pixel(backgroundColor)]];
+          }),
+        );
+        if (at !== "end") return;
+        const { start, middle, end } = window.looks;
+        delete window.looks;
+        const way = (el, i) => {
+          const [a, b, c] = [start, middle, end].map((look) => look.get(el)?.[i]);
+          const long = a && b && c && a.reduce((sum, v, j) => sum + (c[j] - v) ** 2, 0);
+          if (long > 200) return a.reduce((sum, v, j) => sum + (b[j] - v) * (c[j] - v), 0) / long;
+        };
+        const apart = [];
+        const compared = [];
+        for (const el of end.keys()) {
+          let behind = el.closest(selector);
+          while (behind && way(behind, 1) === undefined) behind = behind.parentElement;
+          if (!behind) continue;
+          for (const i of [0, 1]) {
+            const own = way(el, i);
+            if (own === undefined || (i && el === behind)) continue;
+            const name = `${el.closest(selector).className} > ${el.localName}.${el.getAttribute("class")}`;
+            compared.push(name);
+            const fill = way(behind, 1);
+            if (Math.abs(own - fill) > 0.15)
+              apart.push(`${name} ${own.toFixed(2)}, not ${fill.toFixed(2)}`);
+          }
+        }
+        return { apart, compared };
+      },
+      [selector, at],
+    );
+  const found = { apart: new Set(), compared: new Set() };
+  // The page has no motion here, and only the colours ease with "Reduced".
+  const motion = await page.evaluate(() => {
+    const { dataset } = document.documentElement;
+    const before = dataset.motion;
+    dataset.motion = "Reduced";
+    return before;
+  });
+  await cdp.send("Animation.enable");
+  await cdp.send("Animation.setPlaybackRate", { playbackRate: 0.0001 });
+  for (const state of [["hover"], ["hover", "active"], []]) {
+    await look("start");
+    await force(state);
+    await look("middle");
+    const { apart, compared } = await look("end");
+    for (const name of apart) found.apart.add(`${state.at(-1) ?? "at rest"} ${name}`);
+    for (const name of compared) found.compared.add(name);
+  }
+  await cdp.send("Animation.setPlaybackRate", { playbackRate: 1 });
+  await page.evaluate((motion) => {
+    const { dataset } = document.documentElement;
+    if (motion) dataset.motion = motion;
+    else delete dataset.motion;
+  }, motion);
+  return { apart: [...found.apart], compared: found.compared.size };
+}
+
 // Lists the text of controls that is hard to read in one of these states, and what
 // loses its colour there: text most of it, and what is no text any.
 async function faint(page, cdp, settled, states) {
@@ -120,7 +229,10 @@ async function faint(page, cdp, settled, states) {
   await settled();
   const { root } = await cdp.send("DOM.getDocument", { depth: 0 });
   const selector = "button, select, summary, .pressable";
-  const { nodeIds } = await cdp.send("DOM.querySelectorAll", { nodeId: root.nodeId, selector });
+  const { nodeIds } = await cdp.send("DOM.querySelectorAll", {
+    nodeId: root.nodeId,
+    selector,
+  });
   const found = [];
   const force = async (forcedPseudoClasses) => {
     for (const nodeId of nodeIds)
@@ -133,7 +245,9 @@ async function faint(page, cdp, settled, states) {
     await force(state);
     const texts = await page.evaluate(
       ([selector, rest]) => {
-        const paint = new OffscreenCanvas(1, 1).getContext("2d", { willReadFrequently: true });
+        const paint = new OffscreenCanvas(1, 1).getContext("2d", {
+          willReadFrequently: true,
+        });
         const luminance = (colors) => {
           for (const color of colors) {
             paint.fillStyle = color;
@@ -151,12 +265,12 @@ async function faint(page, cdp, settled, states) {
           luminance([color]);
           return `${paint.getImageData(0, 0, 1, 1).data}`;
         };
-        for (const [sign, name] of [
-          [".reviewFlag[aria-pressed=true] svg", "--red"],
-          [".panelButton", "--blue"],
+        for (const [sign, name, paints] of [
+          [".reviewFlag[aria-pressed=true] svg", "--red", "stroke"],
+          [".panelButton", "--blue", "color"],
         ])
           for (const el of document.querySelectorAll(sign)) {
-            const now = pixel(getComputedStyle(el).color);
+            const now = pixel(getComputedStyle(el)[paints]);
             const colour = pixel(page.getPropertyValue(name));
             if (el.checkVisibility() && now !== colour)
               texts.push(`${sign} is ${now}, not ${colour}`);
@@ -208,6 +322,9 @@ async function controls(page, settled) {
       [],
       `${window} has controls without a hover or pressed colour, or a hand`,
     );
+    const { apart, compared } = await uneven(page, cdp);
+    assert.ok(compared >= least, `${window} has ${compared} coloured parts`);
+    assert.deepEqual(apart, [], `${window} has parts that change apart from their control`);
   };
   const readable = async () => {
     for (const theme of [
@@ -301,7 +418,10 @@ async function movement(page) {
   await still();
 
   // Resizing the window does not slide the panel.
-  const size = await page.evaluate(() => ({ width: innerWidth, height: innerHeight }));
+  const size = await page.evaluate(() => ({
+    width: innerWidth,
+    height: innerHeight,
+  }));
   const aside = page.locator("aside");
   await hold(true);
   await page.setViewportSize({ ...size, width: 600 });
