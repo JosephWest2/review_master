@@ -179,20 +179,26 @@ impl<'s> Site<'_, '_, 's> {
     }
 
     /// A function of a C++ class. The grammar reads `int count GUARDED_BY(lock)` as one
-    /// too, without a type or with an error for the name of the field. The error in
-    /// `int CALLBACK go()` is the macro.
+    /// too, without a type or with an error for the name of the field, and `API int go()`
+    /// with one for the type. Only the capitals tell which of the two is the macro.
     fn method(&self, i: usize, class: &str) -> Symbol {
-        let declares = self.ancestors[i].node;
+        let small = |node: Node<'_>| {
+            self.source[node.byte_range()].contains(|c: char| c.is_ascii_lowercase())
+        };
         let within = self.ancestors[i + 1..].iter().map(|e| e.node);
-        let field = within.chain([self.node]).any(|node| {
-            let before = node.prev_named_sibling().filter(|node| node.is_error());
-            before.is_some_and(|node| {
-                self.source[node.byte_range()].contains(|c: char| c.is_ascii_lowercase())
-            })
-        });
-        let typed = declares.child_by_field_name("type").is_some();
+        let errors = (within.chain([self.node]))
+            .filter_map(|node| node.prev_named_sibling().filter(|node| node.is_error()));
+        let (mut field, mut other) = (false, false);
+        for error in errors {
+            field |= small(error);
+            // The function itself, as in `Store(int a) : count(a)`.
+            let mut parts = error.walk();
+            other |= (error.named_children(&mut parts)).any(|n| n.kind().ends_with("_declarator"));
+        }
+        let typed = self.ancestors[i].node.child_by_field_name("type").is_some();
         let named = class.rsplit("::").next() == Some(&self.source[self.node.byte_range()]);
-        match !field && (typed || named) {
+        let cpp = self.grammar == Grammar::Cpp;
+        match named || !other && (cpp && small(self.node) || typed && !field) {
             true => Symbol::Method,
             false => Symbol::Unlisted,
         }

@@ -6318,6 +6318,30 @@ void Store::load() {}
 int main() { int local; }",
             "Store class, Store::Store method, Store::load method, Store::CompactMemTable method, Store::called method, Store::read method, Store::K constant, main function",
         ),
+        // A macro before the type, which the grammar reads as the type.
+        (
+            "c.cpp",
+            "class Store {
+  FORCE_INLINE bool open() const { return true; }
+  static FORCE_INLINE int make(int a) { return a; }
+  API_CALL void call(int a);
+  Q_INVOKABLE QString title() const;
+  virtual API_EXPORT void pure() = 0;
+  HRESULT STDMETHODCALLTYPE result(IFile *f) { return 0; }
+  template <typename V> FORCE_INLINE explicit Store(V a) : value(a) {}
+  int count GUARDED_BY(lock);
+  Log* log GUARDED_BY(lock);
+};
+class A { API_EXPORT explicit A(int a); };",
+            "Store class, Store::open method, Store::make method, Store::call method, \
+             Store::title method, Store::pure method, Store::result method, A class, A::A method",
+        ),
+        // A header that is read as C has no methods.
+        (
+            "d.h",
+            "struct Item { Color color = Color(1, 1); };",
+            "Item struct",
+        ),
         // The grammar reads this class as a function.
         (
             "b.cpp",
