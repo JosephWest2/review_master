@@ -408,12 +408,12 @@ impl Api {
                 .get(&id)
                 .filter(|w| w.browser.is_none())
                 .ok_or_else(|| invalid("This window request expired"))?;
-            return Ok(w
-                .queue
-                .front()
-                .map(|v| &v["from"])
-                .unwrap_or(&w.context["snapshot"])
-                .clone());
+            let from = w.queue.front().map(|v| &v["from"]);
+            // Whether what comes next has a place for the reader.
+            let leads = w.queue.iter().any(|v| {
+                !v["item"].is_null() || v["locations"].as_array().is_some_and(|l| !l.is_empty())
+            });
+            return Ok(json!({"snapshot":from.unwrap_or(&w.context["snapshot"]),"leads":leads}));
         }
         let context = input["context"].take();
         let shot = &context["snapshot"];

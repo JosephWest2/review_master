@@ -14,6 +14,7 @@ import {
 } from "solid-js";
 import {
   answerName,
+  explains,
   Hold,
   putBack,
   Respond,
@@ -317,7 +318,10 @@ export function App() {
     });
   });
   const [hidden, setHidden] = starting("viewer.hide_read");
-  const [summary, setSummary] = createSignal<boolean | "revisions">(false);
+  // "first" is one that opened by itself, over a place that nobody has seen yet.
+  const [summary, setSummary] = createSignal<boolean | "revisions" | "first">(
+    false,
+  );
   // Until a person opens or closes the note of an entry, it is open if its card leaves
   // the lines of the entry in view.
   const [noteView, setNoteView] = createSignal<NoteView>();
@@ -629,6 +633,7 @@ export function App() {
     toast(`${read ? "Marked as read" : "No longer marked as read"}${count}`);
     try {
       await save;
+      return true;
     } catch (e) {
       toast(reason(e), "failed");
     }
@@ -1533,6 +1538,9 @@ export function App() {
   }
   // Whether the rows of the place are there, or none will come.
   let drawn = true;
+  // How long `x` rests once the rows it brought are there, and until when.
+  let rest = 0;
+  let rests = 0;
   // Whether the rows to come are those of a Reload.
   let rereads = false;
   let drew = () => {};
@@ -1558,10 +1566,12 @@ export function App() {
       moveOn();
       session.cancelOpeningJump();
       save(from);
+      if (summary() === "first") setSummary(false);
       if (openSince.side <= askedNow()) dismissSidebar();
     }
     focusNext = !initial;
     drawn = !hasRows(next);
+    rest = rests = 0;
     batch(() => {
       nextNote(next);
       setRendered(startRendered(next.target));
@@ -1647,7 +1657,7 @@ export function App() {
     };
   }
   // A place that comes closes what lay over the code when it was asked for.
-  function uncover(asked: number, summary = false) {
+  function uncover(asked: number, summary: false | true | "first" = false) {
     if (openSince.launcher <= asked) setLauncher(false);
     if (openSince.summary <= asked && openSince.indexes <= asked) {
       setSummary(summary);
@@ -1915,12 +1925,28 @@ export function App() {
       );
     else changeSnapshot({ ...submitted, seek });
   }
+  // Whether nobody has opened the newest revision, which is on its way here with
+  // something to read about it.
+  const unopened = (data: View) =>
+    data.entry?.opened === false &&
+    data.revision.revision === data.entry.review.latest_revision &&
+    explains(data);
+  // The place under a summary that opened by itself comes before any other one, and is
+  // not checked off unseen.
+  function leavesSummary() {
+    if (summary() !== "first") return false;
+    setSummary(false);
+    focusReader();
+    return true;
+  }
   let interrupted: { seq: number; id: number; failures: number } | undefined;
   // "shown" is another comparison of the revision on screen, which events keep
   // current.
   type Opening = "restore" | "startup" | "shown";
   // With `newer`, a place of an older version, whose entry can have moved.
-  function open(route: Partial<Place> & { newer?: boolean }, mode?: Opening) {
+  // With `revised`, an item only says where to go on in another revision.
+  type Route = Partial<Place> & { newer?: boolean; revised?: boolean };
+  function open(route: Route, mode?: Opening) {
     drop(mode === "restore" || route.review_id !== review()?.id);
     // A person who goes to a place sees its line, whatever Find covers since.
     if (route.position)
@@ -1928,13 +1954,14 @@ export function App() {
     return load(route, mode);
   }
   async function load(
-    route: Partial<Place> & { seek?: boolean; newer?: boolean },
+    route: Route & { seek?: boolean },
     mode?: Opening | "replace" | { show: number },
     late?: Promise<void>,
   ) {
     const restore = mode === "restore";
     const startup = mode === "startup";
     if (restore || startup) route = sound(route);
+    let leads = !route.revised && !!(route.item || route.target);
     const replace = restore || startup || mode === "replace";
     const seq = typeof mode === "object" ? mode.show : undefined;
     const retry = interrupted?.seq === seq ? interrupted : undefined;
@@ -1970,10 +1997,14 @@ export function App() {
     }
     try {
       if (startup && session.requested) {
-        route = await read(() =>
-          request<Comparison>("viewer_start", { view: session.view }),
+        const start = await read(() =>
+          request<{ snapshot: Comparison; leads: boolean }>("viewer_start", {
+            view: session.view,
+          }),
         );
         if (navigation !== id) return;
+        route = start.snapshot;
+        leads = start.leads;
       }
       if (!route.review_id && !route.exploration_id) {
         setLauncher(true);
@@ -2189,13 +2220,21 @@ export function App() {
         setReady(false);
         if (seq === undefined) session.navigate(next);
         arrive(next);
+        const opens = behaviour("viewer.open_summary");
+        const always = opens === "always" && another;
+        const first =
+          opens === "first" &&
+          !leads &&
+          // An agent chose it, or the page goes on to a newer version by itself.
+          typeof mode !== "object" &&
+          mode !== "replace" &&
+          unopened(data as View);
         uncover(
           asked,
-          behaviour("viewer.open_summary") &&
-            !!route.review_id &&
-            another &&
+          !!route.review_id &&
             !restore &&
-            openSince.panel <= asked,
+            openSince.panel <= asked &&
+            (always || (first && "first")),
         );
       });
       if (completed(data.entry)) void afterAnswer();
@@ -2726,6 +2765,10 @@ export function App() {
         locations.show();
     }),
   );
+  // Several places that an agent names come as a list, and lie under no summary either.
+  createEffect(() => {
+    if (locations.list() && untrack(summary) === "first") setSummary(false);
+  });
   const search = searchTools(
     snapshot,
     newest,
@@ -2882,7 +2925,7 @@ export function App() {
   };
   function switchTo(n: number) {
     const item = place()?.item;
-    open({ review_id: review()?.id, revision: n, item });
+    open({ review_id: review()?.id, revision: n, item, revised: true });
     setAsked(n);
   }
   const ranges = () => (current() ? (display()?.ranges ?? []) : []);
@@ -2966,6 +3009,7 @@ export function App() {
   // Whether the key that runs now only repeats, because it is held.
   let heldDown = false;
   function step(direction: number) {
+    if (leavesSummary()) return;
     const again = !heldDown;
     press({
       kind: "step",
@@ -3040,9 +3084,10 @@ export function App() {
   }
   // Without a list, the changed files are what there is to go through.
   // It passes over those that are hidden because they are marked as read.
-  async function nextFile(direction: number) {
+  async function nextFile(direction: number, skipRead = false) {
     const at = snapshot();
-    const passed = hideMarked() ? readFiles(at).read : new Set();
+    const passed =
+      hideMarked() || skipRead ? readFiles(at, skipRead).read : new Set();
     let here = path() ?? "";
     while (true) {
       const kept = part && sameSnapshot(part.at, at) ? part : undefined;
@@ -3066,7 +3111,8 @@ export function App() {
         offset,
         limit: 4096,
       });
-      const found = page.files.find((f) => !readFiles(at).read.has(f.path));
+      const { read } = readFiles(at, true);
+      const found = page.files.find((f) => !read.has(f.path));
       if (found) return found.path;
       offset = page.next;
     }
@@ -3135,6 +3181,47 @@ export function App() {
       failed(load.id, e);
     }
   }
+  // Marks the file and goes on, as the key does in a reading list. Files outside a list
+  // are only marked.
+  const advances = () =>
+    !items().length && behaviour("review.after_check") !== "stay";
+  async function markFileOn(file: string) {
+    // Nobody has seen a file without rows, or meant one that came just now.
+    if (checking || !drawn || performance.now() < rests) return;
+    if (isMarked(file) || !advances()) return void toggleMark(file);
+    const from = path();
+    checking = true;
+    try {
+      const saved = await toggleMark(file);
+      // They can have gone elsewhere meanwhile.
+      const { read } = readFiles(snapshot(), true);
+      if (saved && !loading && path() === from && read.has(file))
+        await nextUnread();
+    } finally {
+      checking = false;
+    }
+  }
+  async function nextUnread() {
+    const load = begin();
+    try {
+      const below = await nextFile(1, true);
+      const to = below ?? (await firstUnread());
+      if (loading !== load) return;
+      if (to) {
+        goOn(load, () =>
+          move({ ...snapshot(), target: { path: to }, change: "first" }),
+        );
+        rest = below ? 400 : 1000;
+      } else rests = performance.now() + 400;
+      if (to && !below) {
+        const { read, total = 0 } = readFiles(snapshot());
+        toast(`${total - read.size} left, from the top`);
+      }
+      landed();
+    } catch (e) {
+      failed(load.id, e);
+    }
+  }
   // Check writes go out one after another, in click order. The list shows
   // them at once, so the next click acts on what the reader sees.
   const saving = inTurn();
@@ -3167,9 +3254,11 @@ export function App() {
   let round = Number.NEGATIVE_INFINITY;
   const rested = () => performance.now() - round > 1000;
   function tick() {
+    if (leavesSummary()) return;
     const item = current();
     const file = !item && markable();
-    if (file) void toggleMark(file);
+    // A held key neither races through the files nor turns a mark on and off.
+    if (file && !heldDown) void markFileOn(file);
     if (item && rested()) check(item, true, true);
     const away = !item && !file && selectedItem();
     if (away)
@@ -3544,7 +3633,8 @@ export function App() {
   }
   const checkOff = () => {
     const file = !current() && markable();
-    if (file) return isMarked(file) ? "Mark as unread" : "Mark as read";
+    if (file && isMarked(file)) return "Mark as unread";
+    if (file) return advances() ? "Mark as read and next" : "Mark as read";
     return behaviour("review.after_check") === "stay"
       ? "Check off"
       : "Check off and next";
@@ -3653,6 +3743,7 @@ export function App() {
         id: "tick_range",
         enabled: !!unticked(),
         run: () => {
+          if (leavesSummary()) return;
           const at = unticked();
           if (at && rested()) check(at.item, true, false, at.range);
         },
@@ -4660,6 +4751,8 @@ export function App() {
                   }}
                   landed={() => {
                     drawn = true;
+                    if (rest) rests = performance.now() + rest;
+                    rest = 0;
                     rereads = false;
                     drew();
                     afterLanding();
