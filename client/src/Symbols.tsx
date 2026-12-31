@@ -1,7 +1,7 @@
 import { batch, createEffect, createSignal, onCleanup, Show } from "solid-js";
 import { type Comparison, request, type Side } from "./api";
 import { Choices } from "./Choices";
-import { choice, tip } from "./commands";
+import { tip } from "./commands";
 import { marked } from "./Finder";
 import type { Location } from "./locations";
 import { Overlay } from "./Overlay";
@@ -32,14 +32,23 @@ interface Reply {
 const same = (a: Name, b?: Name) =>
   a.path === b?.path && a.line === b.line && a.columns[0] === b.columns[0];
 
+export interface SymbolsFile {
+  path: string;
+  // Its name in the base.
+  previous?: string | null;
+  // The second pane can show the base alone.
+  side?: Side;
+  second?: boolean;
+}
+
 // Finds a function, class, method, type or constant by its name, in the open file or
 // in all of them. The daemon searches, as a project can have a million names.
 export function Symbols(props: {
   snapshot: Comparison;
-  // The open file, with its name in the base.
-  file?: { path: string; previous?: string | null };
+  // The open file, in the active pane.
+  file?: SymbolsFile;
   here: boolean;
-  open: (place: Location) => void;
+  open: (place: Location, second?: boolean) => void;
   close: () => void;
 }) {
   const [here, setHere] = createSignal(props.here && !!props.file);
@@ -62,7 +71,8 @@ export function Symbols(props: {
     current = false;
     setFailure();
     if (!here() && !text) return setReply();
-    const names = here() && file && { ...file, previous: file.previous };
+    const { path, previous, side } = file ?? {};
+    const names = here() && { path, previous, side };
     async function ask(more: boolean) {
       try {
         const next = await request<Reply>(
@@ -98,16 +108,12 @@ export function Symbols(props: {
     const row = rows()[i];
     if (!row) return;
     const { path, line, columns } = row;
-    const side: Side = row.removed ? "base" : "head";
+    const file = here() ? props.file : undefined;
+    const base = row.removed || file?.side === "base";
+    const target = { path, [base ? "base_lines" : "lines"]: [[line, line]] };
+    const place = { target, column: columns[0], lastColumn: columns[1] };
     props.close();
-    props.open({
-      target: {
-        path,
-        [side === "base" ? "base_lines" : "lines"]: [[line, line]],
-      },
-      column: columns[0],
-      lastColumn: columns[1],
-    });
+    props.open(place, file?.second);
   }
   function look(only: boolean) {
     if (only && !props.file) return;
@@ -126,13 +132,17 @@ export function Symbols(props: {
       return "The parser does not read the names in this kind of file.";
     if (here() && found.unread)
       return "The names in this file are not known. It is too large or took too long.";
-    if (here()) return "No matching names in this file";
+    // The parser can miss some, so it is not said that there are none.
+    if (here())
+      return props.file?.path.endsWith(".rs")
+        ? "The parser finds no matching names in this file. It does not read those inside a macro call."
+        : "The parser finds no matching names in this file.";
     const left = found.unread
       ? ` Files that were not read: ${found.unread}.`
       : found.incomplete
         ? " Not all files could be read."
         : "";
-    return `No matching names in the languages that the parser reads.${left}`;
+    return `The parser finds no matching names. It does not read every language, nor inside the macro calls of Rust.${left}`;
   };
   const hint = () => {
     const found = reply();
@@ -149,15 +159,13 @@ export function Symbols(props: {
     here() ? `line ${line}` : `${path}:${line}`;
   const kind = (row: Name) => row.kind + (row.removed ? " · removed" : "");
   return (
-    <Overlay class="lookup" title="Find a symbol" close={props.close}>
-      <search
-        onKeyDown={(e) => {
-          const id = choice(e, "find_symbol", "file_symbols");
-          if (!id) return;
-          e.preventDefault();
-          look(id === "file_symbols");
-        }}
-      >
+    <Overlay
+      class="lookup"
+      title="Find a symbol"
+      close={props.close}
+      symbols={(id) => look(id === "file_symbols")}
+    >
+      <div class="where">
         <div class="segment">
           <button
             type="button"
@@ -180,49 +188,55 @@ export function Symbols(props: {
             All files
           </button>
         </div>
-        <Choices
-          label={here() ? "Find a symbol in the file" : "Find a symbol"}
-          list="Matching names"
-          placeholder="Function, class, method, type or constant"
-          matches={rows()}
-          none={none()}
-          index={index}
-          setIndex={setIndex}
-          name={(row) => [row.name, kind(row), row.path, row.line].join(" ")}
-          title={(row) => `${row.name} · ${row.path}:${row.line}`}
-          type={(text) => {
-            waiting = false;
-            setQuery(text);
-          }}
-          key={() => {
-            waiting = false;
-          }}
-          choose={choose}
-          enter={(i) => {
-            waiting = !current;
-            if (current) choose(i);
-          }}
-        >
-          {(row) => (
-            <>
-              <span class="cut">
-                {marked(row.name, new Set(row.marks))}{" "}
-                <small>{kind(row)}</small>
-              </span>
-              <small class="cut" dir="rtl">
-                <bdi dir="ltr">{place(row)}</bdi>
-              </small>
-            </>
-          )}
-        </Choices>
-        <Show when={hint()}>
-          {(text) => (
-            <div class="hint" role="status">
-              {text()}
-            </div>
+        <Show when={here() && props.file}>
+          {(file) => (
+            <small class="cut" dir="rtl" title={file().path}>
+              <bdi dir="ltr">{file().path}</bdi>
+            </small>
           )}
         </Show>
-      </search>
+      </div>
+      <Choices
+        label={here() ? "Find a symbol in the file" : "Find a symbol"}
+        list="Matching names"
+        placeholder="Function, class, method, type or constant"
+        matches={rows()}
+        none={none()}
+        index={index}
+        setIndex={setIndex}
+        name={(row) => [row.name, kind(row), row.path, row.line].join(" ")}
+        title={(row) => `${row.name} · ${row.path}:${row.line}`}
+        type={(text) => {
+          waiting = false;
+          setQuery(text);
+        }}
+        key={() => {
+          waiting = false;
+        }}
+        choose={choose}
+        enter={(i) => {
+          waiting = !current;
+          if (current) choose(i);
+        }}
+      >
+        {(row) => (
+          <>
+            <span class="symbolName cut">
+              {marked(row.name, new Set(row.marks))} <small>{kind(row)}</small>
+            </span>
+            <small class="cut" dir="rtl">
+              <bdi dir="ltr">{place(row)}</bdi>
+            </small>
+          </>
+        )}
+      </Choices>
+      <Show when={hint()}>
+        {(text) => (
+          <div class="hint" role="status">
+            {text()}
+          </div>
+        )}
+      </Show>
     </Overlay>
   );
 }

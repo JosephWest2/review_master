@@ -10,7 +10,7 @@ import { type Comparison, request } from "./api";
 import { Choices } from "./Choices";
 import { candidate, type File, find } from "./fuzzy";
 import { sameSnapshot } from "./locations";
-import { Overlay } from "./Overlay";
+import { Overlay, type SymbolBox } from "./Overlay";
 import type { FileInfo } from "./viewer/rows";
 
 // The files of the last snapshot, with those that the comparison deletes. The window then opens with them.
@@ -20,6 +20,7 @@ export function Finder(props: {
   snapshot: Comparison;
   open: (path: string) => void;
   close: () => void;
+  symbols: (id: SymbolBox) => void;
 }) {
   let files: File[] = [];
   const [matches, setMatches] = createSignal<ReturnType<typeof find>>([]);
@@ -80,7 +81,12 @@ export function Finder(props: {
     props.open(match.file.path);
   }
   return (
-    <Overlay class="lookup" title="Find a file" close={props.close}>
+    <Overlay
+      class="lookup"
+      title="Find a file"
+      close={props.close}
+      symbols={props.symbols}
+    >
       <Choices
         label="Find a file"
         list="Matching files"

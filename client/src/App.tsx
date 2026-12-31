@@ -102,7 +102,7 @@ import { searchTools } from "./Search";
 import { secondPane } from "./Second";
 import { Selectors } from "./Selectors";
 import { shorten, words } from "./Settings";
-import { Symbols } from "./Symbols";
+import { Symbols, type SymbolsFile } from "./Symbols";
 import "./explore.css";
 import { Icon } from "./Icon";
 import { Indexes } from "./Indexes";
@@ -614,7 +614,13 @@ export function App() {
     }),
     () => scope() + chosen(),
   );
-  const symbolsFile = () => {
+  // The file in the pane that the keys act in.
+  const symbolsFile = (): SymbolsFile | undefined => {
+    const beside = second.active() === "second" && second.shown();
+    if (beside) {
+      const { path, side } = beside;
+      return { path, side, previous: second.page()?.previous, second: true };
+    }
     const page = source();
     const at = page?.path ?? path();
     return at ? { path: at, previous: page?.previous } : undefined;
@@ -4817,7 +4823,12 @@ export function App() {
                 />
               </Match>
               <Match when={panel() === "finder"}>
-                <Finder snapshot={newest()} open={file} close={closePanel} />
+                <Finder
+                  snapshot={newest()}
+                  open={file}
+                  close={closePanel}
+                  symbols={modal}
+                />
               </Match>
               <Match
                 when={panel() === "find_symbol" || panel() === "file_symbols"}
@@ -4826,7 +4837,14 @@ export function App() {
                   snapshot={snapshot()}
                   file={symbolsFile()}
                   here={panel() === "file_symbols"}
-                  open={(place) => visit(snapshot(), place)}
+                  open={(place, there) => {
+                    const { signal } = new AbortController();
+                    if (there)
+                      second
+                        .open(snapshot(), place, signal, () => true)
+                        .catch(fail);
+                    else visit(snapshot(), place);
+                  }}
                   close={closePanel}
                 />
               </Match>
@@ -4838,6 +4856,7 @@ export function App() {
                     modal("settings");
                   }}
                   close={closePanel}
+                  symbols={modal}
                 />
               </Match>
               <Match when={panel() === "add"}>
