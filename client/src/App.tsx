@@ -58,6 +58,7 @@ import {
   unread,
 } from "./behaviour";
 import {
+  type AsPage,
   Code,
   type Display,
   markdown,
@@ -333,15 +334,17 @@ export function App() {
   const [wrap, setWrap] = createSignal(
     localStorage.getItem("rvw.wrap") === "true",
   );
-  const [rendered, setRendered] = createSignal<boolean>();
+  const [rendered, setRendered] = createSignal<AsPage>();
   const [display, setDisplay] = createSignal<Display>();
   const documentMode = () => !!display()?.document;
-  let openMarkdown = "automatic";
-  // Old lines can only be read, and checked off, in the source.
-  const startRendered = (target?: Target) =>
-    openMarkdown === "automatic"
-      ? undefined
-      : openMarkdown === "rendered" && !target?.base_lines?.length;
+  let openMarkdown = "rendered";
+  const startRendered = (lines = false): AsPage => {
+    if (openMarkdown === "rendered") return undefined;
+    return openMarkdown === "automatic" && !lines ? "automatic" : false;
+  };
+  // Other lines of a file that is open do not take its source away.
+  const stayRendered = () =>
+    rendered() === false ? false : startRendered(true);
   const [status, setStatus] = createSignal<Status>({ text: "" });
   const [indexes, setIndexes] = createSignal<Side>();
   const [indexChange, setIndexChange] = createSignal(0);
@@ -1314,6 +1317,7 @@ export function App() {
     if (doc || !display()) return doc?.scrolled() ?? here.scrolled;
   };
   function state(here: Place, column?: number): Place {
+    const opens = rendered();
     const position = viewer()?.position() ?? here.position;
     const active = position?.active;
     const landed = arrival()?.position?.active;
@@ -1334,7 +1338,8 @@ export function App() {
       split: split(),
       newOnly: newOnly(),
       baseVisit: baseVisit(),
-      rendered: rendered() ?? (display() ? documentMode() : undefined),
+      rendered:
+        typeof opens === "boolean" ? opens : display() && documentMode(),
       scrolled: scrolled(here),
       opened: opened()[0](),
       match: search.place(),
@@ -1564,7 +1569,7 @@ export function App() {
     drawn = !hasRows(next);
     batch(() => {
       nextNote(next);
-      setRendered(startRendered(next.target));
+      setRendered(startRendered());
       setDisplay();
       setReady(false);
       show(next);
@@ -1668,6 +1673,7 @@ export function App() {
     const [first, last] = lines;
     const pointed = { side, first, last };
     const closed = noteView() === false;
+    const page = stayRendered();
     batch(() => {
       move({
         ...here,
@@ -1675,7 +1681,7 @@ export function App() {
         range: rangeWith(item, side, first),
         pointed,
       });
-      setRendered(false);
+      setRendered(page);
       setNoteView(closed ? false : undefined);
       uncover(performance.now());
     });
@@ -1683,10 +1689,12 @@ export function App() {
   }
   function goRange(item: Item, range: ItemRange) {
     if (range.gone) return go(item);
+    const page =
+      current()?.id === item.id ? stayRendered() : startRendered(true);
     batch(() => {
       const path = onScreen(item) ? item.target.path : undefined;
       go(item, true, atRange(displayed(item, range), path));
-      setRendered(false);
+      setRendered(page);
     });
   }
   // The entry that a file is on the list with: the one it is open at, or the first
@@ -1997,7 +2005,7 @@ export function App() {
       const another = review()?.id !== route.review_id;
       if (repo && (another || repo !== scope())) {
         layoutSetting = "unified";
-        markdownSetting = "automatic";
+        markdownSetting = "rendered";
         try {
           const keys = ["viewer.default_layout", "viewer.markdown"];
           for (const s of await readSettings(keys, git ? repo : undefined))
@@ -2181,9 +2189,9 @@ export function App() {
         openMarkdown = markdownSetting;
         setRendered(
           next.rendered ??
-            (initial?.lines || initial?.base_lines || next.range
-              ? false
-              : startRendered(next.target)),
+            startRendered(
+              !!(initial?.lines || initial?.base_lines || next.range),
+            ),
         );
         nextNote(next);
         setReady(false);
@@ -2674,6 +2682,7 @@ export function App() {
       changes: false,
       badge: badge && [badge, side, `line ${line}`].join(" · "),
       match: location.match && { side, line, column, end: lastColumn },
+      rendered: false,
     };
     if (!same) {
       open(next);
@@ -2937,9 +2946,10 @@ export function App() {
         : previous + direction;
     const range = list[index];
     if (!range) return;
+    const page = stayRendered();
     batch(() => {
       move({ ...here, ...atRange(range, here.target?.path) });
-      setRendered(false);
+      setRendered(page);
     });
   }
   function nextItem(direction: number, skipRead = false) {
@@ -3081,12 +3091,22 @@ export function App() {
   }
   async function stepFile(
     direction: number,
-    change: Place["change"] = "first",
+    // Set for a step from one change to the next, which the source shows.
+    change?: Place["change"],
     // Whether a second step goes on to the first file that is not read.
     round = false,
   ) {
     if (!compared()) return;
     const load = begin();
+    const to = (path: string) =>
+      batch(() => {
+        move({
+          ...snapshot(),
+          target: { path },
+          change: change ?? "first",
+        });
+        if (change) setRendered(rendered() ?? "automatic");
+      });
     try {
       // The explorer has not told yet which file opens first. The step starts there.
       if (!path()) {
@@ -3096,10 +3116,7 @@ export function App() {
       }
       const next = await nextFile(direction);
       if (loading !== load) return;
-      if (next)
-        goOn(load, () =>
-          move({ ...snapshot(), target: { path: next }, change }),
-        );
+      if (next) goOn(load, () => to(next));
       else {
         const { read, total = 0 } = readFiles(snapshot());
         const here = markable();
@@ -3112,9 +3129,7 @@ export function App() {
             : undefined;
         if (loading !== load) return;
         if (first) {
-          goOn(load, () =>
-            move({ ...snapshot(), target: { path: first }, change }),
-          );
+          goOn(load, () => to(first));
           toast(`${left} not read, from the top`);
         } else {
           const end = direction > 0 ? "last" : "first";
@@ -3200,16 +3215,22 @@ export function App() {
     const old = range ? range.side === "base" : item.target.base_lines?.length;
     // The open entry can be there with the lines of another comparison.
     const other = open && !onScreen(item, range?.side);
+    const leftOut = open && !other && !!display()?.leftOut;
     // Its lines, or another place, are on their way.
     if (advance && other && loading && !loading.looks) return;
     if (
       read &&
       !item.target.missing &&
       // Old lines can only be read, and checked off, in the source.
-      (other || (old && (!open || documentMode() || !display()?.oldRanges)))
+      (other ||
+        leftOut ||
+        (old && (!open || documentMode() || !display()?.oldRanges)))
     ) {
-      if (range) goRange(item, range);
-      else go(item);
+      batch(() => {
+        if (range) goRange(item, range);
+        else go(item);
+        if (leftOut) setRendered(false);
+      });
       const lines = old ? "the old lines" : "the lines of this entry";
       toast(`Showing ${lines}. Check again once read.`);
       return;
@@ -3393,7 +3414,8 @@ export function App() {
     if (!target) return toast(why, "failed");
     const found = target;
     batch(() => {
-      const reads = markdown(found.path) && !line;
+      const page = !line || startRendered(true);
+      const reads = markdown(found.path) && page !== false;
       // Its lines can be outside the changes.
       move({
         ...snapshot(),
@@ -3401,7 +3423,7 @@ export function App() {
         heading,
         ...(!reads && { changes: false }),
       });
-      if (markdown(found.path)) setRendered(reads);
+      if (markdown(found.path)) setRendered(page);
     });
   }
   let copyId = 0;
@@ -3519,9 +3541,27 @@ export function App() {
     if (!snapshot().base_revision) return;
     return known && sameSnapshot(known.at, snapshot()) ? known.ids : [];
   }
+  // The source of the document that is open, at its first or last change.
+  function sourceAtChange(direction = 1) {
+    const here = place();
+    if (!here) return;
+    batch(() => {
+      move({
+        ...here,
+        range: undefined,
+        kept: undefined,
+        pointed: undefined,
+        position: undefined,
+        scrolled: undefined,
+        change: direction > 0 ? "first" : "last",
+      });
+      setRendered(false);
+    });
+  }
   function change(direction: number) {
     locations.seek();
     search.leave();
+    if (display()?.document?.changed) return sourceAtChange(direction);
     const after = behaviour("viewer.after_last_change");
     // On into the next file, where no list says which that is.
     const on =
@@ -4624,6 +4664,7 @@ export function App() {
                   }
                   wrap={wrap()}
                   rendered={rendered()}
+                  toChanges={sourceAtChange}
                   editorPath={setEditorPath}
                   openEditor={
                     editorReason() ? undefined : () => void openEditor(true)
