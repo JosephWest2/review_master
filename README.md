@@ -8,6 +8,12 @@ the suggested files and ranges in the author's order. Expand a note, follow a de
 switch to the explorer to see what the list left out. You can comment as you read. The agent
 can follow the discussion, send a revision and wait for your answer.
 
+![An agent submits a change. The reader follows a name to the code behind it, finds that a customer could pay twice and asks on the line. The agent answers and sends a fix, and the reader approves it.](docs/demo/film.webp)
+
+| A note on each place | Questions on the line | What changed since |
+| --- | --- | --- |
+| ![The reading list, the changed code and the agent's note](docs/demo/reading-list.webp) | ![A comment with the agent's answer over the code](docs/demo/answer.webp) | ![The lines that changed since the reader's comment](docs/demo/changes.webp) |
+
 ## Install from source
 
 Build on Linux or macOS with Git 2.36 or newer, Git LFS, GNU Make, rustup, a C/C++ build

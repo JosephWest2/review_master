@@ -72,6 +72,11 @@ const fix = {
   ],
 };
 
+const missing = rehearse ? undefined : needs();
+if (missing) {
+  console.error(missing);
+  process.exit(1);
+}
 const { root, env } = installation();
 const repo = join(root, "lantern-books");
 Object.assign(env, { RVW_SESSION: "slow-payments", GIT_CONFIG_NOSYSTEM: "1" });
@@ -238,7 +243,6 @@ const story = (film) => {
 };
 
 async function main() {
-  if (!rehearse) needs();
   let film;
   let step = "Prepare the example";
   try {

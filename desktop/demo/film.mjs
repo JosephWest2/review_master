@@ -17,15 +17,14 @@ const picture = { width: 1920, height: 1200 };
 const screen = { x: 90, y: 46, width: 1740, height: 1015 };
 const start = new Date("2026-06-03T09:41:00Z");
 
+// What is missing on this machine, in words.
 export function needs() {
   let encoders = "";
   try {
     encoders = execFileSync("ffmpeg", ["-hide_banner", "-encoders"], { encoding: "utf8" });
   } catch {}
   if (!encoders.includes("libx264"))
-    throw Error(
-      'It needs ffmpeg with libx264. Install it with "apt install ffmpeg" or "brew install ffmpeg".',
-    );
+    return 'make demo needs ffmpeg with libx264: "apt install ffmpeg" or "brew install ffmpeg".';
 }
 
 // As a hand moves: slow to start, slow to stop.
