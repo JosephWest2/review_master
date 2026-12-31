@@ -1022,7 +1022,7 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }, phase
     const code = document.querySelector(".code");
     return code && getComputedStyle(code).tabSize === "2";
   });
-  cli("config", "unset", "--repo", dir, "viewer.tab_width", "viewer.glow");
+  for (const key of ["viewer.tab_width", "viewer.glow"]) cli("config", "unset", "--repo", dir, key);
   await page.waitForFunction(
     () => getComputedStyle(document.querySelector(".code")).tabSize === "6",
   );

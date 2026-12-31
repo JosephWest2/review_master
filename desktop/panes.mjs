@@ -28,6 +28,18 @@ async function cards(page, config) {
     };
   });
   assert.deepEqual(found, { gaps: [7, 7, 7, 7], handles: true, corners: true, picker: true });
+  // Over the code in a narrow window, the lists are still on cards.
+  const usual = page.viewportSize();
+  await page.setViewportSize({ width: 760, height: 700 });
+  await page.keyboard.press("[");
+  await page.locator("aside").waitFor();
+  const behind = await page
+    .locator(".files")
+    .evaluate((el) => getComputedStyle(el).backgroundColor);
+  assert.equal(behind, "rgba(0, 0, 0, 0)");
+  await page.keyboard.press("[");
+  await page.setViewportSize(usual);
+  await page.locator("aside").waitFor();
   const glows = (on) =>
     page.waitForFunction((on) => {
       const { backgroundImage } = getComputedStyle(document.querySelector(".app"));

@@ -2999,8 +2999,10 @@ textarea {
     max-width: 94vw;
     margin: 0;
     padding-inline: var(--space);
-    background: var(--ground);
-    box-shadow: 0 16px 30px #0007;
+    /* Not a background, which the lists would inherit. */
+    box-shadow:
+      0 16px 30px #0007,
+      inset 0 0 0 100vmax var(--ground);
   }
   .panelEdge {
     margin-left: -4px;
