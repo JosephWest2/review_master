@@ -213,9 +213,9 @@ operations! {
         &["items"], &["review_id","revision","repo","list_id","quiet","key"], &["items"];
     SetList, "set_reading_list", "reading-list set", "Show and explain code in reading order: the key files of a project, a module, how something works. Each entry is a place with a note that explains it. The list opens in the person's window at its first entry and stays, with what they have read. Another title begins another list, and what the person added stays. For a change to be read or reviewed use submit_review (rvw submit), which has its own list.",
         &["repo","title","items"], &["list_id","quiet","key"], &["list_id","repo","title","items"];
-    GetList, "get_reading_list", "reading-list get", "Read one of the repository's reading lists. lists names the others. An item with several ranges has progress: what the reader has ticked.",
+    GetList, "get_reading_list", "reading-list get", "Read a repository's reading list. lists names the others. An item with several ranges has progress: what the reader has ticked.",
         &["repo"], &["list_id"], &["list_id","repo","title","items"];
-    RemoveList, "remove_reading_list", "reading-list remove", "Take away a repository list that is not needed. One with entries of the person stays.",
+    RemoveList, "remove_reading_list", "reading-list remove", "Take away a repository list no longer needed. One with entries of the person stays.",
         &["repo"], &["list_id","key"], &["removed"];
     Context, "get_context", "context", "Describe the last window for repo or review_id, including navigation precision, its snapshot, filters, visible lines, selection and pointer target. not_shown is the last show of your session, if it did not reach the screen.",
         &[], &["repo","review_id","view"], &["view","repo","snapshot","at","compare","files"];

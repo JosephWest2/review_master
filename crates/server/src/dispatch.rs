@@ -118,8 +118,11 @@ fn validate(op: &Operation, v: &Value) -> Result<()> {
     {
         return Err(invalid("Give repo or both review_id and revision"));
     }
-    if op.action == Action::Add && obj.contains_key("quiet") && obj.contains_key("review_id") {
-        return Err(invalid("quiet is for a repository's list"));
+    if op.action == Action::Add
+        && obj.contains_key("review_id")
+        && let Some(name) = ["quiet", "list_id"].iter().find(|k| obj.contains_key(**k))
+    {
+        return Err(invalid(format!("{name} is for a repository's list")));
     }
     if op.action == Action::Wait
         && !matches!(

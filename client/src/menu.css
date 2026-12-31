@@ -56,7 +56,7 @@
 .listRow > :first-child {
   flex: 1;
   min-width: 0;
-  padding: 0.35rem 0 0.35rem 0.9rem;
+  padding: 0.35rem 0.5rem 0.35rem 0.9rem;
 }
 .menu .listRow > :first-child > span {
   white-space: normal;

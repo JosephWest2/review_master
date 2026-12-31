@@ -31,7 +31,7 @@ import { tip } from "./commands";
 import { type Thread, within } from "./comments/model";
 import { Heading } from "./Heading";
 import { Icon } from "./Icon";
-import { written } from "./Launcher";
+import { when, writer } from "./Launcher";
 import { Markdown, type MarkdownEvent, noteEvents } from "./Markdown";
 import { Menu } from "./Menu";
 import { nameTip } from "./nameTip";
@@ -626,38 +626,51 @@ function Lists(props: {
         </>
       }
     >
-      <For each={props.lists}>
-        {(list) => (
-          <div class="listRow">
-            <button
-              type="button"
-              role="menuitemradio"
-              aria-checked={list.list_id === props.list}
-              tabindex="-1"
-              onClick={(e) => {
-                e.currentTarget.closest<HTMLElement>(".menu")?.hidePopover();
-                props.open(list.list_id);
-              }}
-            >
-              <Icon name="check" />
-              <span>
-                {list.title}
-                <small>{written(list)}</small>
-              </span>
-              <Count n={list.read} total={list.total} unit="read" />
-            </button>
-            <button
-              type="button"
-              role="menuitem"
-              tabindex="-1"
-              title="Remove this list, with its ticks and your entries"
-              aria-label={`Remove ${list.title}`}
-              onClick={() => props.remove(list)}
-            >
-              <Icon name="close" />
-            </button>
-          </div>
-        )}
+      {/* By their ids, so that a row keeps the focus when its count changes. */}
+      <For each={props.lists.map((l) => l.list_id)}>
+        {(id) => {
+          const list = () => props.lists.find((l) => l.list_id === id);
+          return (
+            <div class="listRow">
+              <button
+                type="button"
+                role="menuitemradio"
+                aria-checked={id === props.list}
+                tabindex="-1"
+                onClick={(e) => {
+                  e.currentTarget.closest<HTMLElement>(".menu")?.hidePopover();
+                  props.open(id);
+                }}
+              >
+                <Icon name="check" />
+                <span>
+                  {list()?.title}
+                  <small>
+                    {writer(list())} · {when(list()?.at ?? 0)}
+                  </small>
+                </span>
+                <Count
+                  n={list()?.read ?? 0}
+                  total={list()?.total ?? 0}
+                  unit="read"
+                />
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                tabindex="-1"
+                title="Remove this list, with its ticks and your entries"
+                aria-label={`Remove ${list()?.title}`}
+                onClick={() => {
+                  const gone = list();
+                  if (gone) props.remove(gone);
+                }}
+              >
+                <Icon name="close" />
+              </button>
+            </div>
+          );
+        }}
       </For>
     </Menu>
   );

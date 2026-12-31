@@ -2843,7 +2843,7 @@ export function App() {
         drop();
       if (item) {
         await load({ ...shot, list, item, itemJump: true }, { show: seq });
-        return selectedId() === item && listId() === list;
+        return selectedId() === item && (!list || listId() === list);
       }
       if (target) {
         if (!chose && same(shot, snapshot()) && pointAt(target)) return true;

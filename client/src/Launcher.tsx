@@ -36,9 +36,9 @@ export function when(time: number) {
   });
 }
 
-/** Who wrote a reading list, and when. */
-export const written = ({ session, at }: ListSummary) =>
-  `${session ? called(session) : "You"} · ${when(at)}`;
+/** Who wrote a reading list. */
+export const writer = (list?: ListSummary) =>
+  list?.session ? called(list.session) : "You";
 
 export function Launcher(props: {
   inbox: Inbox;
@@ -424,7 +424,7 @@ export function Launcher(props: {
                     </>
                   }
                 >
-                  {search() && !history().length
+                  {search() && !history().length && !lists().length
                     ? "Nothing matches"
                     : "No pending reviews"}
                 </Show>
@@ -434,31 +434,37 @@ export function Launcher(props: {
               <div class="flex explanations">
                 <h2>Explanations</h2>
               </div>
-              <For each={lists()}>
-                {(list) => (
-                  <div
-                    class="entry pressable"
-                    classList={{ chosen: chosen() === list.list_id }}
-                  >
-                    <button
-                      type="button"
-                      id={rowId(list.list_id)}
-                      onClick={() => props.openList(list)}
+              <For each={lists().map((l) => l.list_id)}>
+                {(id) => {
+                  const list = () => lists().find((l) => l.list_id === id);
+                  return (
+                    <div
+                      class="entry pressable"
+                      classList={{ chosen: chosen() === id }}
                     >
-                      <span class="cut">
-                        {list.title}
-                        <small class="cut">
-                          {basename(list.repo)} ·{" "}
-                          {list.session ? called(list.session) : "You"}
+                      <button
+                        type="button"
+                        id={rowId(id)}
+                        onClick={() => openList(id)}
+                      >
+                        <span class="cut">
+                          {list()?.title}
+                          <small class="cut">
+                            {basename(list()?.repo ?? "")} · {writer(list())}
+                          </small>
+                        </span>
+                        <small>
+                          <Count
+                            n={list()?.read ?? 0}
+                            total={list()?.total ?? 0}
+                            unit="read"
+                          />
                         </small>
-                      </span>
-                      <small>
-                        <Count n={list.read} total={list.total} unit="read" />
-                      </small>
-                      <small>{when(list.at)}</small>
-                    </button>
-                  </div>
-                )}
+                        <small>{when(list()?.at ?? 0)}</small>
+                      </button>
+                    </div>
+                  );
+                }}
               </For>
             </Show>
             <button
