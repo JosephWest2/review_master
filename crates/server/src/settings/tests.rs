@@ -568,7 +568,7 @@ async fn reader_appearance_uses_global_defaults_and_undo() {
         ("viewer.list_spacing", json!(100)),
         ("viewer.prose_scale", json!(100)),
         ("viewer.note_height", json!(40)),
-        ("viewer.document_width", json!(75)),
+        ("viewer.document_width", json!(90)),
         ("viewer.card_lines", json!(9)),
         ("viewer.show.added_sign", json!(true)),
     ] {

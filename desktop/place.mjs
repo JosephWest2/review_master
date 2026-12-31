@@ -265,13 +265,15 @@ export async function keepsThePlace(page, root, env, rvw) {
   assert.equal(await top(guide), 0);
   await scroll(page.locator(".tree"), 0);
   // Find shows the source. Without a jump, closing it brings the document back.
-  await scroll(guide, 1500);
   const heading = () =>
     guide.evaluate((el) => {
       const pane = el.getBoundingClientRect().top;
       const next = [...el.querySelectorAll("h2")].find((h) => h.getBoundingClientRect().top > pane);
       return [next.textContent, Math.round(next.getBoundingClientRect().top - pane)];
     });
+  // A heading is near the top, however wide the text is.
+  await scroll(guide, 1500);
+  await scroll(guide, 1480 + (await heading())[1]);
   const began = await heading();
   // The first such heading that the source shows, and where.
   const headed = (wanted = "Part ") =>
