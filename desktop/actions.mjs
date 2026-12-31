@@ -207,7 +207,7 @@ export async function initialFeedback(page, root, { agent }) {
   writeFileSync(path, "");
 
   const tree = "**/owner/file_tree";
-  const feedback = page.getByRole("button", { name: /^Feedback/ });
+  const feedback = page.getByRole("button", { name: /^Comments/ });
   const hold = page.getByLabel("Hold until I publish");
   const field = page.locator(".blurb textarea");
   for (const typing of [false, true]) {
@@ -296,7 +296,7 @@ export async function publishedDiscussions(page, root, env, rvw, pair, { agent }
         await release.promise;
         await route.continue();
       };
-      const feedback = page.getByRole("button", { name: /^Feedback/ });
+      const feedback = page.getByRole("button", { name: /^Comments/ });
       const hold = page.getByLabel("Hold until I publish");
       await page.route(rows, pause);
       try {
@@ -375,7 +375,7 @@ export async function publishedDiscussions(page, root, env, rvw, pair, { agent }
     await reply.getByText("reader-helper", { exact: true }).waitFor();
     await page.keyboard.press("Escape");
     if (reviewing) {
-      await page.getByRole("button", { name: /^Feedback.*1 held/ }).waitFor();
+      await page.getByRole("button", { name: /^Comments.*1 held/ }).waitFor();
       continue;
     }
     // Two threads on one line take turns, starting with the unopened one.
