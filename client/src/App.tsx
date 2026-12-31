@@ -1538,6 +1538,9 @@ export function App() {
   }
   // Whether the rows of the place are there, or none will come.
   let drawn = true;
+  // How long `x` rests once the rows it brought are there, and until when.
+  let rest = 0;
+  let rests = 0;
   // Whether the rows to come are those of a Reload.
   let rereads = false;
   let drew = () => {};
@@ -1568,6 +1571,7 @@ export function App() {
     }
     focusNext = !initial;
     drawn = !hasRows(next);
+    rest = rests = 0;
     batch(() => {
       nextNote(next);
       setRendered(startRendered(next.target));
@@ -3181,11 +3185,9 @@ export function App() {
   // are only marked.
   const advances = () =>
     !items().length && behaviour("review.after_check") !== "stay";
-  // A press that follows at once is not for the file that came.
-  let came = { path: path(), until: 0 };
   async function markFileOn(file: string) {
-    const early = came.path === path() && performance.now() < came.until;
-    if (checking || early) return;
+    // Nobody has seen a file without rows, or meant one that came just now.
+    if (checking || !drawn || performance.now() < rests) return;
     if (isMarked(file) || !advances()) return void toggleMark(file);
     const from = path();
     checking = true;
@@ -3205,14 +3207,14 @@ export function App() {
       const below = await nextFile(1, true);
       const to = below ?? (await firstUnread());
       if (loading !== load) return;
-      came = { path: to ?? path(), until: performance.now() + 400 };
-      if (to)
+      if (to) {
         goOn(load, () =>
           move({ ...snapshot(), target: { path: to }, change: "first" }),
         );
+        rest = below ? 400 : 1000;
+      } else rests = performance.now() + 400;
       if (to && !below) {
         const { read, total = 0 } = readFiles(snapshot());
-        came.until += 600;
         toast(`${total - read.size} left, from the top`);
       }
       landed();
@@ -4749,6 +4751,8 @@ export function App() {
                   }}
                   landed={() => {
                     drawn = true;
+                    if (rest) rests = performance.now() + rest;
+                    rest = 0;
                     rereads = false;
                     drew();
                     afterLanding();
