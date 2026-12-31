@@ -56,12 +56,16 @@ sees the agent's chosen path.
 ## D26: A right panel that can be put away
 
 **Decision.** A left and a right panel, each of which can be put away. The right one holds the chat with
-the assistant. The open item's note and the review's summary open at the top right.
+the assistant. The open item's note and the review's summary open at the top right. The first time a
+review or its newest revision is opened, it opens on the summary, unless a link or an agent leads to a place.
 
 **Status.** From the owner 2026-12-11; a working reference, not final. The left panel, item note and
 summary are built. The right panel and the chat are not.
 
-**Reason.** The chat is also how a reading list gets written when there is none.
+**Reason.** The chat is also how a reading list gets written when there is none. Why a change is needed
+comes before the code. Whether it was opened before is what the queue goes by, so opening a link to a
+place counts too. The keys that step or check off first show the place under such a summary, because it
+would be checked off unseen.
 
 **Alternatives.** No right panel: no place for the chat. A summary card over the code: it covered the
 code. Lists of threads and annotations in a panel: dropped in D24.

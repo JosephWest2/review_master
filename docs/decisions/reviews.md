@@ -158,7 +158,8 @@ ticks to ranges that an edit moved: left out, because a wrong match marks unread
 **Decision.** Ticks belong to the items of a reading list. A changed file that is not on the list has
 a mark of its own, which is the person's: agents are not told of it, and an approval does not ask for
 it. `x` sets whichever the open file has. Neither sets the other: only the person marking a file marks
-it as read.
+it as read. Where there is no list, `x` also goes on to the next changed file that is not marked. Neither a
+held key nor a second press at once counts for the file that came.
 
 **Status.** From the owner 2026-12-28. Built.
 
