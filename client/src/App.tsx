@@ -105,6 +105,7 @@ import { searchTools } from "./Search";
 import { secondPane } from "./Second";
 import { Selectors } from "./Selectors";
 import { shorten, words } from "./Settings";
+import { Symbols, type SymbolsFile } from "./Symbols";
 import "./explore.css";
 import { Icon } from "./Icon";
 import { Indexes } from "./Indexes";
@@ -156,6 +157,8 @@ import type { Viewer } from "./viewer/target";
 
 type Panel =
   | "finder"
+  | "find_symbol"
+  | "file_symbols"
   | "settings"
   | "policy"
   | "add"
@@ -626,6 +629,17 @@ export function App() {
     }),
     () => scope() + chosen(),
   );
+  // The file in the pane that the keys act in.
+  const symbolsFile = (): SymbolsFile | undefined => {
+    const beside = second.active() === "second" && second.shown();
+    if (beside) {
+      const { path, side } = beside;
+      return { path, side, previous: second.page()?.previous, second: true };
+    }
+    const page = source();
+    const at = page?.path ?? path();
+    return at ? { path: at, previous: page?.previous } : undefined;
+  };
   // The changed file on screen, unless the reading list has it, whose entries are
   // checked off instead.
   const markable = () => {
@@ -3775,6 +3789,12 @@ export function App() {
       ...second.commands(),
       ...(inSecond ? second.steps() : []),
       { id: "find_file", run: () => modal("finder") },
+      { id: "find_symbol", run: () => modal("find_symbol") },
+      {
+        id: "file_symbols",
+        enabled: !!path(),
+        run: () => modal("file_symbols"),
+      },
       ...second.keysOf(inSecond ? second.viewer() : reader()),
       {
         id: "comment",
@@ -5025,7 +5045,30 @@ export function App() {
                 />
               </Match>
               <Match when={panel() === "finder"}>
-                <Finder snapshot={newest()} open={file} close={closePanel} />
+                <Finder
+                  snapshot={newest()}
+                  open={file}
+                  close={closePanel}
+                  symbols={modal}
+                />
+              </Match>
+              <Match
+                when={panel() === "find_symbol" || panel() === "file_symbols"}
+              >
+                <Symbols
+                  snapshot={snapshot()}
+                  file={symbolsFile()}
+                  here={panel() === "file_symbols"}
+                  open={(place, there) => {
+                    const { signal } = new AbortController();
+                    if (there)
+                      second
+                        .open(snapshot(), place, signal, () => true)
+                        .catch(fail);
+                    else visit(snapshot(), place);
+                  }}
+                  close={closePanel}
+                />
               </Match>
               <Match when={panel() === "commands"}>
                 <Palette
@@ -5035,6 +5078,7 @@ export function App() {
                     modal("settings");
                   }}
                   close={closePanel}
+                  symbols={modal}
                 />
               </Match>
               <Match when={panel() === "add"}>

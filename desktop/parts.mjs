@@ -127,6 +127,7 @@ export const parts = {
     "client responses",
     "lists and Find",
     "files panel",
+    "finding a symbol",
     "empty working tree side",
     "deleted Markdown ranges",
     "shortened reading list file",

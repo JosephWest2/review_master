@@ -96,6 +96,8 @@
     "second_pane": ["Open definition in the second pane", "code", ["v"], "declaration beside"],
     "move_second_pane": ["Move the second pane right or below", "code", ["Shift-v"], "place side bottom"],
     "close_second_pane": ["Close the second pane", "code", [], "dismiss"],
+    "find_symbol": ["Find a symbol", "code", ["Ctrl-o"], "function class method type constant name go to workspace"],
+    "file_symbols": ["Find a symbol in the file", "code", ["Ctrl-Shift-o"], "function class method outline names"],
     "uses": ["Where used", "code", ["w"], "references callers usages"],
     "next_location": ["Next location", "code find", ["F8"], "list result use"],
     "previous_location": ["Previous location", "code find", ["Shift-F8"], "list result use"],

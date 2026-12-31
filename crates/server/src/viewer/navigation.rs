@@ -455,6 +455,22 @@ pub(super) struct Request {
     #[serde(default)]
     offset: usize,
 }
+
+/// The names that a person looks for, in all files or in one.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Names {
+    query: String,
+    path: Option<String>,
+    // Its name in the base.
+    previous: Option<String>,
+    // A pane can show the base alone.
+    side: Option<Which>,
+}
+/// The most rows of one answer. A file is listed as a whole before anything is typed.
+const NAMES: usize = 100;
+const FILE_NAMES: usize = 1000;
+
 impl Subject {
     pub(super) fn new(
         viewer: Weak<Viewer>,
@@ -1046,6 +1062,45 @@ impl Subject {
         parser_response(columns, answer, left_out)
     }
 
+    /// What is there already, also while the index is built. Names that only the base has
+    /// come last.
+    pub(super) fn symbols(&self, names: &Names) -> Result<Vec<u8>> {
+        let path = names.path.as_deref();
+        let most = if path.is_some() { FILE_NAMES } else { NAMES };
+        let compares = !self.revision.payload["base"].is_null();
+        let done = |side: &Side| side.done.load(Ordering::Acquire);
+        // Taken before the names, so that none can come unnoticed.
+        let pending = !done(&self.head) || compares && !done(&self.base);
+        let (head, base) = (
+            self.head.index.read().unwrap(),
+            self.base.index.read().unwrap(),
+        );
+        let alone = compares && names.side == Some(Which::Base);
+        let shown = if alone { &base } else { &head };
+        let (mut found, mut total) = shown.find(&names.query, path, most);
+        // Until all is read, a name can be in a file of the head that is still to come.
+        if compares && !pending && !alone {
+            let path = names.previous.as_deref().or(path);
+            let (removed, n) = base.find_removed(&head, &names.query, path, most);
+            found.extend(removed);
+            found.truncate(most);
+            total += n;
+        }
+        json(serde_json::json!({
+            "names": found,
+            "total": total,
+            "pending": pending,
+            "incomplete": head.incomplete && !pending,
+            "unread": match path {
+                Some(path) => usize::from(shown.left_out(path).is_some()),
+                None => head.unread_count(),
+            },
+            "reads": path.is_none_or(|path| {
+                head.reads(path) || base.reads(names.previous.as_deref().unwrap_or(path))
+            }),
+        }))
+    }
+
     pub(super) fn both(&self, head: &str, base: &str) -> Result<Vec<u8>> {
         let mut bytes = b"{\"head\":".to_vec();
         let attached = self.attached();
@@ -1482,6 +1537,34 @@ mod tests {
     const NEW: (&str, &[u8]) = ("new.ts", b"export const more = 1;\n");
     const LIB: (&str, &[u8]) = ("lib.ts", b"export function price() {}\n");
     const USE: (&str, &[u8]) = ("use.ts", b"import { price } from './lib';\nprice();\n");
+
+    #[test]
+    fn a_name_that_was_not_read_yet_is_not_said_to_be_missing() {
+        let large = "// long\n".repeat(200_000);
+        let files = [LIB, ("notes.txt", b"price"), ("large.ts", large.as_bytes())];
+        let mut reading = Reading::open(&files, Duration::from_secs(60), true);
+        let ask = |reading: &Reading, query: &str, path: Option<&str>| -> Value {
+            let names = json!({"query":query,"path":path});
+            let bytes = reading.job.symbols(&decode(names).unwrap()).unwrap();
+            serde_json::from_slice(&bytes).unwrap()
+        };
+        let early = ask(&reading, "price", None);
+        assert_eq!(json!([early["names"], early["pending"]]), json!([[], true]));
+        reading.step();
+        let found = ask(&reading, "price", None);
+        assert_eq!(found["names"][0]["path"], "lib.ts");
+        assert_eq!(
+            json!([found["total"], found["pending"], found["unread"]]),
+            json!([1, false, 1])
+        );
+        assert_eq!(ask(&reading, "", Some("lib.ts"))["reads"], true);
+        assert_eq!(ask(&reading, "", Some("notes.txt"))["reads"], false);
+        let left_out = ask(&reading, "", Some("large.ts"));
+        assert_eq!(
+            json!([left_out["reads"], left_out["unread"]]),
+            json!([true, 1])
+        );
+    }
 
     #[test]
     fn a_file_that_ran_out_of_time_says_so_and_comes_back() {

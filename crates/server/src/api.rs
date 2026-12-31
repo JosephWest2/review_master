@@ -600,6 +600,7 @@ async fn owner(State(api): State<Api>, Path(name): Path<String>, request: Reques
             | "file_tree"
             | "markdown"
             | "navigation"
+            | "symbols"
             | "source_lines"
             | "editor_status"
             | "open_editor"

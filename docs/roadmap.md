@@ -13,7 +13,7 @@ Decided ([planned.md](planned.md) has the detail):
 - [Precise navigation](planned.md#precise-navigation): found indexes, building one
   ([#491](https://github.com/JosephWest2/review_master/issues/491)), a live language server.
 - [Go to implementation](planned.md#precise-navigation).
-- The [symbols list](planned.md#reading-and-commenting).
+- [Touched symbols](planned.md#reading-and-commenting).
 - Comments and questions on [rendered Markdown](planned.md#reading-and-commenting).
 
 Wanted, design not settled:

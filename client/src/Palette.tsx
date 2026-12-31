@@ -8,11 +8,12 @@ import {
 } from "solid-js";
 import { Choices } from "./Choices";
 import { type Command, finds, nameOf } from "./commands";
-import { Keys, Overlay } from "./Overlay";
+import { Keys, Overlay, type SymbolBox } from "./Overlay";
 export function Palette(props: {
   commands: Command[];
   change: () => void;
   close: () => void;
+  symbols: (id: SymbolBox) => void;
 }) {
   const [search, setSearch] = createSignal("");
   const [index, setIndex] = createSignal(0);
@@ -38,7 +39,12 @@ export function Palette(props: {
     }),
   );
   return (
-    <Overlay class="lookup" title="Commands and keys" close={props.close}>
+    <Overlay
+      class="lookup"
+      title="Commands and keys"
+      close={props.close}
+      symbols={props.symbols}
+    >
       <Choices
         label="Find a command"
         list="Matching commands"

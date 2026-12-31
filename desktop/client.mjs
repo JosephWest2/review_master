@@ -9,6 +9,7 @@ import { removedLines } from "./removed.mjs";
 import { editorReady, layout, news, routesApply, setLayout, showing, since } from "./responses.mjs";
 import { repositoryIndexes } from "./scip.mjs";
 import { latePage, stableWrap } from "./scroll.mjs";
+import { findsSymbols } from "./symbols.mjs";
 import { textAndParts } from "./text.mjs";
 
 // One button for how the code is shown. Its menu lies over the code, which stays as it
@@ -3364,6 +3365,8 @@ Count all three.`,
   await listsAndFind(page, { repo, put, commit, agent });
   phase("files panel");
   await filesPanel(page, repo, agent);
+  phase("finding a symbol");
+  await findsSymbols(page, repo, agent);
   if (process.env.RVW_MEASURE_CLIENT) {
     const { measure } = await import("./measure.mjs");
     await measure(page, { repo, git, put, agent, run });

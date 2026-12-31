@@ -3,12 +3,14 @@ mod conditions;
 mod css;
 mod documentation;
 mod rust;
+mod symbol;
 use super::*;
 use crate::{
     Limit,
     tree_sitter::{Node, Tree},
 };
 use std::time::{Duration, Instant};
+pub(super) use symbol::Symbol;
 
 // Only the parameters of the definition itself extend into its body.
 // In `int run(int (*f)(int n))`, f belongs to run, but n belongs to
@@ -989,6 +991,7 @@ impl Grammar {
                     if node.start_byte() < misread_end {
                         n.kind = OccurrenceKind::Unbound;
                     }
+                    let exported = site.exported();
                     if let Some(mut def) = site.binding(
                         &n,
                         &mut pool,
@@ -1036,6 +1039,27 @@ impl Grammar {
                         out.csharp.implicit_accessors.push(n.byte);
                     } else if self == Grammar::CSharp && site.csharp_outside_primary(&n.name) {
                         out.csharp.outside_primary.push(n.byte);
+                    }
+                    if let Some((body, symbol)) = exported {
+                        let names = &out.definitions;
+                        let pos = out.names.len() as u32;
+                        let known = names.get(&n.name).and_then(|defs| defs.last());
+                        // The index has none if the class has a base, whose name it
+                        // takes for that of the function.
+                        let namespace = site.namespace().map(|name| intern(&mut pool, name));
+                        let own = known.is_none_or(|d| d.pos != pos).then(|| Definition {
+                            pos,
+                            symbol,
+                            owner: namespace.clone(),
+                            ..Default::default()
+                        });
+                        let name = n.name.clone();
+                        out.cpp.exported.push(ExportedClass {
+                            body,
+                            name,
+                            namespace,
+                            own,
+                        });
                     }
                     out.names.push(n);
                 }

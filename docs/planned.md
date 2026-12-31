@@ -130,10 +130,8 @@ Language goals, by level:
 
 ## Reading and commenting
 
-- **The symbols list** ([D15](decisions/reading.md#d15-pointing-not-a-cursor)): the open file's
-  functions, types and methods, nested, in file order. Hidden until asked for, then kept in the
-  right panel. Selecting scrolls, typing narrows, the symbol around the target is marked. With a
-  comparison, touched symbols are marked and a toggle shows only those.
+- **Touched symbols:** with a comparison, the list of the open file's names marks those that changed,
+  and a toggle shows only them.
 - **Rendered Markdown** takes pointing, comments and questions on a block; a comment is anchored
   to its file lines, and changed blocks get a margin bar. Repository images are shown, and a few
   harmless README tags are kept.

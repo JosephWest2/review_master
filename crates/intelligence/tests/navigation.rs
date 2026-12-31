@@ -6208,3 +6208,359 @@ fn the_names_of_skipped_stylesheets_leave_room_for_those_of_code() {
         Answer::Matches { .. }
     ));
 }
+
+/// What a person can look for in each language, in the order of the file.
+#[test]
+fn the_names_of_a_file_are_its_functions_types_and_constants() {
+    for (path, source, names) in [
+        (
+            "a.rs",
+            "const LIMIT: u8 = 1;
+struct Store<T> { path: T }
+enum Shape { Round }
+impl Store {
+  fn load(&self) { let local = 1; fn nested() {} mod m { fn deeper() {} } }
+}
+macro_rules! mac { () => {} }
+mod inner { pub fn deep() {} pub struct In; const K: u8 = 1; }",
+            "LIMIT constant, Store struct, Shape enum, Shape::Round constant, Store::load method, \
+             mac macro, deep function, In struct, K constant",
+        ),
+        (
+            "a.ts",
+            "const LIMIT = 1;
+export const go = async ({
+  label,
+}: Props) => { const inner = () => 1; };
+const { a, b: c } = go;
+let count = 0;
+interface Shape { area(): number; }
+class Store {
+  path = 1;
+  load(id: string) {}
+  keep = (
+    a: string,
+  ) => {};
+}
+const Kept = class {};
+function main<T>(a: T) {}
+type Size = { class: string };
+namespace Tools { export function deep() {} }
+exports.K = 1;",
+            "LIMIT constant, go function, a constant, c constant, Shape interface, Shape.area method, \
+             Store class, Store.load method, Store.keep function, Kept class, main function, \
+             Size type, Tools.deep function, K constant",
+        ),
+        (
+            "a.py",
+            "LIMIT = 1
+logger = get()
+class Store:
+    def load(self, id):
+        self.x = 1
+        def nested(): pass
+if LIMIT:
+    def late(): pass
+def makes():
+    class Made:
+        def add(self): pass",
+            "LIMIT constant, Store class, Store.load method, late function, makes function, \
+             Made.add method",
+        ),
+        (
+            "a.go",
+            "package a
+const Limit = 1
+var count int
+type Store struct { path string }
+type Shape interface { Area() int }
+type Id int
+func (s *Store) Load() { x := 1 }
+func main() {}",
+            "Limit constant, Store struct, Shape interface, Shape.Area method, Id type, \
+             Store.Load method, main function",
+        ),
+        (
+            "a.c",
+            "#define MAX 1
+struct list { const char *name; const int size; };
+enum color { RED };
+typedef struct { int a; } node;
+int count;
+const char *where;
+static const char *const NAMES[] = {0};
+int outside(int a);
+static int load(int a) {
+  #define INNER 2
+  int local; return 1; }",
+            "MAX macro, list struct, color enum, color.RED constant, node struct, NAMES constant, \
+             outside declaration, load function, INNER macro",
+        ),
+        (
+            "a.cpp",
+            "class Store {
+ public:
+  Store(int a);
+  virtual void load() = 0;
+  int count GUARDED_BY(lock);
+  std::set<int> kept GUARDED_BY(lock);
+  Log* log GUARDED_BY(lock);
+  void CompactMemTable() EXCLUSIVE_LOCKS_REQUIRED(lock);
+  int CALLBACK called(int a);
+  char* read(int a = 1) const;
+  void (*back)(int);
+  static const int K = 1;
+ private:
+  Env* const env_;
+  const Policy* policy_;
+};
+void Store::load() {}
+int main() { int local; }",
+            "Store class, Store::Store method, Store::load method, Store::CompactMemTable method, Store::called method, Store::read method, Store::K constant, main function",
+        ),
+        // A macro before the type, which the grammar reads as the type.
+        (
+            "c.cpp",
+            "class Store {
+  FORCE_INLINE bool open() const { return true; }
+  static FORCE_INLINE int make(int a) { return a; }
+  API_CALL void call(int a);
+  Q_INVOKABLE QString title() const;
+  virtual API_EXPORT void pure() = 0;
+  HRESULT STDMETHODCALLTYPE result(IFile *f) { return 0; }
+  template <typename V> FORCE_INLINE explicit Store(V a) : value(a) {}
+  int count GUARDED_BY(lock);
+  Log* log GUARDED_BY(lock);
+};
+class A { API_EXPORT explicit A(int a); };",
+            "Store class, Store::open method, Store::make method, Store::call method, \
+             Store::title method, Store::pure method, Store::result method, A class, A::A method",
+        ),
+        // A header that is read as C has no methods.
+        (
+            "d.h",
+            "struct Item { Color color = Color(1, 1); };",
+            "Item struct",
+        ),
+        // The grammar reads this class as a function.
+        (
+            "b.cpp",
+            "namespace db {
+class API DB : public Base {
+ public:
+  virtual int Get(int a) = 0;
+  int size() const { int local; return 1; }
+  static const int K = 1;
+ private:
+  Env* const env_;
+};
+struct API Options { int a; };
+class API Other {
+  Other(const Other&) = delete;
+  struct Part { void go(); };
+};
+}",
+            "db::DB class, DB::Get method, DB::size method, DB::K constant, db::Options struct, \
+             db::Other class, Other::Other method, Other::Part struct, Part::go method",
+        ),
+        (
+            "A.java",
+            "class A {
+  static final int LIMIT = 1;
+  final int p;
+  void load(int a) { int l; }
+  interface Shape { int area(); }
+}",
+            "A class, A.LIMIT constant, A.load method, A.Shape interface, Shape.area method",
+        ),
+        (
+            "a.cs",
+            "class Store {
+  const int Limit = 1;
+  static readonly int R = 2;
+  readonly int p;
+  string Path { get; set; }
+  void Load(int a) { int l; }
+}
+record Point(int X);",
+            "Store class, Store.Limit constant, Store.R constant, Store.Load method, Point record",
+        ),
+        (
+            "a.php",
+            "<?php
+const LIMIT = 1;
+if (! function_exists('collect')) {
+  function collect($a) { $l = 1; }
+}
+trait Can {
+  const K = 1;
+  private $p;
+  function go() {}
+}",
+            "LIMIT constant, collect function, Can trait, Can::K constant, Can::go method",
+        ),
+        ("a.css", ".box { --main: 1px }", ""),
+    ] {
+        let mut index = Index::default();
+        add(&mut index, path, source, false);
+        let (found, total) = index.find("", Some(path), 100);
+        let found: Vec<_> = found
+            .iter()
+            .map(|f| format!("{} {}", f.name, f.kind))
+            .collect();
+        assert_eq!(found.join(", "), names, "{path}");
+        assert_eq!(total, found.len());
+        assert_eq!(index.reads(path), !names.is_empty());
+    }
+}
+
+/// As in *Find a file*, whose checks are in `client/tests/fuzzy.test.js`.
+#[test]
+fn names_match_by_words_in_any_order_and_the_best_come_first() {
+    let mut index = Index::default();
+    let sources = [
+        (
+            "a.py",
+            "class SessionMiddleware:\n    def load(self): pass\nclass Sessions: pass\n",
+        ),
+        (
+            "b.py",
+            "def session_load(): pass\ndef mission(): pass\ndef Load(): pass\n",
+        ),
+        ("c.py", "class SessionMiddleware: pass\ndef größe(): pass\n"),
+    ];
+    for (path, source) in sources {
+        add(&mut index, path, source, false);
+    }
+    let first = |query: &str| {
+        let (found, total) = index.find(query, None, 2);
+        let marks: String = found.first().map_or("".into(), |f| {
+            let marked = |(i, _): &(usize, char)| f.marks.contains(&(*i as u32));
+            f.name
+                .chars()
+                .enumerate()
+                .filter(marked)
+                .map(|(_, c)| c)
+                .collect()
+        });
+        let found: Vec<_> = found
+            .iter()
+            .map(|f| format!("{} {}", f.path, f.name))
+            .collect();
+        (found.join(", "), marks, total)
+    };
+    for (query, found, marks, total) in [
+        ("sessions", "a.py Sessions", "Sessions", 1),
+        (
+            "middle ses",
+            "a.py SessionMiddleware, c.py SessionMiddleware",
+            "SesMiddle",
+            3,
+        ),
+        (
+            "SM",
+            "a.py SessionMiddleware, c.py SessionMiddleware",
+            "SM",
+            3,
+        ),
+        (
+            "load middleware",
+            "a.py SessionMiddleware.load",
+            "Middlewareload",
+            1,
+        ),
+        ("Load", "b.py Load", "Load", 1),
+        ("load", "b.py Load, a.py SessionMiddleware.load", "Load", 3),
+        (
+            "sload",
+            "b.py session_load, a.py SessionMiddleware.load",
+            "sload",
+            2,
+        ),
+        ("GRÖ", "", "", 0),
+        ("grö", "c.py größe", "grö", 1),
+        ("nothing", "", "", 0),
+        ("'sload", "", "", 0),
+        ("^load", "b.py Load, a.py SessionMiddleware.load", "Load", 2),
+        ("ion$", "b.py mission", "ion", 1),
+        ("load !session", "b.py Load", "Load", 1),
+    ] {
+        assert_eq!(first(query), (found.into(), marks.into(), total), "{query}");
+    }
+}
+
+#[test]
+fn what_was_typed_comes_first_then_definitions_and_short_names() {
+    let mut index = Index::default();
+    for (path, source) in [
+        (
+            "a.py",
+            "def gettext(): pass\ndef get_all(): pass\nclass Query:\n  def get(self): pass\n",
+        ),
+        (
+            "a.h",
+            "int outside(int a);\nint loader_of_all(int a) { return 1; }\n",
+        ),
+        (
+            "b.c",
+            "int outside(int a) { return 1; }\nint loader(int a) { return 1; }\n",
+        ),
+        ("c.rs", "struct Lock;\nimpl Lock { fn take(&self) {} }\n"),
+    ] {
+        add(&mut index, path, source, false);
+    }
+    for (query, wanted) in [
+        ("get", "Query.get, gettext, get_all"),
+        ("query.get", "Query.get"),
+        // The separator of any language.
+        ("Lock.take", "Lock::take"),
+        ("Lock->take", "Lock::take"),
+        ("query::get", "Query.get"),
+        ("outside", "outside b.c, outside a.h"),
+        ("load", "loader, loader_of_all"),
+    ] {
+        let (found, _) = index.find(query, None, 10);
+        let found: Vec<_> = (found.iter())
+            .map(|f| match query {
+                "outside" => format!("{} {}", f.name, f.path),
+                _ => f.name.clone(),
+            })
+            .collect();
+        assert_eq!(found.join(", "), wanted, "{query}");
+    }
+}
+
+#[test]
+fn only_what_the_changed_files_no_longer_have_is_removed() {
+    let (mut head, mut base) = (Index::default(), Index::default());
+    add(
+        &mut base,
+        "a.py",
+        "def stays(): pass\ndef moves(): pass\ndef goes(): pass\n",
+        true,
+    );
+    add(
+        &mut base,
+        "old.py",
+        "class Named:\n    def deep(self): pass\n",
+        true,
+    );
+    add(&mut base, "same.py", "def goes(): pass\n", false);
+    add(&mut base, "a.rs", "mod inner { fn kept() {} }\n", true);
+    add(&mut head, "a.rs", "mod inner { fn kept() {} }\n", true);
+    add(&mut head, "a.py", "def stays(): pass\n", true);
+    add(&mut head, "b.py", "def moves(): pass\n", true);
+    add(
+        &mut head,
+        "new.py",
+        "class Named:\n    def deep(self): pass\n",
+        true,
+    );
+    add(&mut head, "same.py", "def goes(): pass\n", false);
+    let (found, total) = base.find_removed(&head, "", None, 10);
+    let found: Vec<_> = found
+        .iter()
+        .map(|f| (f.path, &*f.name, f.removed))
+        .collect();
+    assert_eq!((found, total), (vec![("a.py", "goes", true)], 1));
+}

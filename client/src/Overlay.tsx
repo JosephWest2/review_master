@@ -7,6 +7,7 @@ import {
   onMount,
 } from "solid-js";
 import {
+  choice,
   closes,
   edits,
   keepOpen,
@@ -65,6 +66,7 @@ export function Keys(props: {
   );
 }
 
+export type SymbolBox = "find_symbol" | "file_symbols";
 export function Overlay(props: {
   title: string;
   close: () => void;
@@ -74,6 +76,8 @@ export function Overlay(props: {
   area?: string;
   // Letters are text in it, so that only the other keys close it.
   writes?: boolean;
+  // Goes on with the box for names, where nothing written is lost by it.
+  symbols?: (id: SymbolBox) => void;
 }) {
   let dialog!: HTMLDialogElement;
   // The browser turns Escape into a cancel event for the dialog on top. Only a
@@ -83,6 +87,13 @@ export function Overlay(props: {
   // dialog went away.
   function key(e: KeyboardEvent) {
     keepOpen(e);
+    // The browser would open a window of its own for these.
+    const names = choice(e, "find_symbol", "file_symbols");
+    if (names && !e.defaultPrevented) {
+      e.preventDefault();
+      props.symbols?.(names);
+      return;
+    }
     const search =
       e.target instanceof HTMLInputElement &&
       e.target.type === "search" &&
