@@ -532,7 +532,7 @@ async function run() {
       titleBarOverlay: { height: 40 },
       trafficLightPosition: { x: 14, y: 13 },
     }),
-    backgroundColor: "#282c34",
+    backgroundColor: "#353942",
     show: false,
     icon: join(__dirname, "review-master.png"),
     webPreferences: {

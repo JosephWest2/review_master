@@ -257,7 +257,7 @@ async function faint(page, cdp, settled, states) {
         };
         for (const [sign, name, paints] of [
           [".reviewFlag[aria-pressed=true] svg", "--red", "stroke"],
-          [".panelButton", "--blue", "color"],
+          [".panelButton", "--strong", "color"],
         ])
           for (const el of document.querySelectorAll(sign)) {
             const now = pixel(getComputedStyle(el)[paints]);
@@ -426,7 +426,7 @@ async function movement(page) {
   assert.ok(open > 100);
   await hold(true);
   await panel.click();
-  assert.equal(await left(), 0);
+  assert.equal(await left(), 7);
   assert.ok((await moving("aside")).includes("translate"));
   assert.ok((await moving(".shade")).includes("transform"));
   assert.deepEqual(await moving("main"), []);
@@ -455,14 +455,14 @@ async function movement(page) {
   assert.ok(!(await moving(".tree")).includes("arrive"));
   await hold(false);
   const rows = page.locator(".tree .file:not(.current)");
-  await rows.nth(3).hover();
+  await rows.nth(-4).hover();
   await still();
   await hold(true);
-  await rows.nth(4).hover();
+  await rows.nth(-3).hover();
   const fading = () => document.getAnimations().map(({ effect }) => effect.target.dataset.path);
   assert.deepEqual(
     [...new Set(await page.evaluate(fading))],
-    [await rows.nth(4).getAttribute("data-path")],
+    [await rows.nth(-3).getAttribute("data-path")],
   );
   await hold(false);
 

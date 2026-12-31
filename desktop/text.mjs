@@ -1003,23 +1003,30 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }, phase
   await page.goto(review.items[0].url);
   await code.locator(".source").first().waitFor();
 
-  // A repository's own tab width counts in its window only.
+  // A repository's own tab width counts in its window only, and so does its glow.
   const tabs = () => code.evaluate((el) => getComputedStyle(el).tabSize);
   await wear({ tab_width: 6 });
   assert.equal(await tabs(), "6");
-  cli("config", "set", "--repo", dir, "viewer.tab_width=2");
+  const glow = (color) =>
+    page.waitForFunction(
+      (color) => getComputedStyle(document.documentElement).getPropertyValue("--glow") === color,
+      color,
+    );
+  cli("config", "set", "--repo", dir, "viewer.tab_width=2", "viewer.glow=#123456");
   await page.waitForFunction(
     () => getComputedStyle(document.querySelector(".code")).tabSize === "2",
   );
+  await glow("#123456ff");
   await page.reload();
   await page.waitForFunction(() => {
     const code = document.querySelector(".code");
     return code && getComputedStyle(code).tabSize === "2";
   });
-  cli("config", "unset", "--repo", dir, "viewer.tab_width");
+  for (const key of ["viewer.tab_width", "viewer.glow"]) cli("config", "unset", "--repo", dir, key);
   await page.waitForFunction(
     () => getComputedStyle(document.querySelector(".code")).tabSize === "6",
   );
+  await glow("#2f5866");
 
   // The key chooses over the setting, until the setting changes. That also
   // counts for a change while the window was closed.

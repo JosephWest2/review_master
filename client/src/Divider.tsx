@@ -67,7 +67,7 @@ createRoot(() => {
   createRenderEffect(() => {
     const width = panelWidth.value() ? `${panelWidth.value()}px` : "22rem";
     aside.width = `min(${width}, var(--panel-max))`;
-    panelEdge.left = `calc(${aside.width} - 3px)`;
+    panelEdge.left = aside.width;
   });
   createRenderEffect(() => {
     list.height = listHeight.value() ? share(listHeight) : "";
@@ -357,12 +357,15 @@ function measure(handle: Element, pane: Size) {
     return { sign: -1, unit, initial, min, max: pane.max, most: 0 };
   }
   const initial = vertical
-    ? edge.left + (panel ? edge.width / 2 : 0) - box.left
+    ? panel
+      ? (handle.previousElementSibling?.getBoundingClientRect().width ?? 0)
+      : edge.left - box.left
     : (handle.previousElementSibling?.getBoundingClientRect().height ?? 0);
   let { min, max } = pane;
   if (panel) {
-    const fraction = compactWindow() ? 0.94 : 0.65;
-    max = Math.min(max, Math.floor(box.width * fraction));
+    const gaps = 3 * parseFloat(getComputedStyle(parent).paddingLeft);
+    const room = compactWindow() ? box.width * 0.94 : box.width * 0.65 - gaps;
+    max = Math.min(max, Math.floor(room));
   } else if (pane === splitWidth) {
     const floor = parseFloat(
       getComputedStyle(parent).getPropertyValue("--split-min"),

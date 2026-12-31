@@ -263,7 +263,19 @@ async function sameHeight(page, url) {
         await page.mouse.down();
         await page.mouse.move(cx + 60, cy + 60, { steps: 4 });
         await frames(page);
-        assert.ok(before - (await size()) > 40, "the border did not follow the pointer");
+        const moved = before - (await size());
+        // A low window ends a drag below at the least height, which holds against any greatest.
+        const least = await pane.evaluate((el) => {
+          el.style.maxHeight = "0";
+          const { height } = el.getBoundingClientRect();
+          el.style.maxHeight = "";
+          return height;
+        });
+        const wanted = place === "right" ? 60 : Math.min(60, before - least);
+        assert.ok(
+          wanted > 20 && Math.abs(moved - wanted) <= 2,
+          `the border moved by ${moved}, not ${wanted}: ${JSON.stringify({ place, before, least })}`,
+        );
         await kept("Dragging");
         await press("Escape");
         await page.mouse.up();
@@ -720,9 +732,22 @@ async function place(page, url, noted) {
     const after = await y(main(page), text);
     assert.ok(Math.abs(after - before) <= 1.5, `Closing moved the line from ${before} to ${after}`);
   }
+  await page.goto(noted);
+  await page.locator("#source .source").first().waitFor();
+  // The gaps between the cards put the path on no row of its own, which the code would miss.
+  await page.setViewportSize({ width: 1024, height: 679 });
+  const bars = await page.evaluate(() => {
+    const { style } = document.querySelector(".workspace");
+    const height = () => document.querySelector(".readerHead").offsetHeight;
+    const now = height();
+    style.setProperty("--space", "0px");
+    const without = height();
+    style.removeProperty("--space");
+    return [now, without];
+  });
+  assert.equal(bars[0], bars[1], "the gaps gave the bar another row");
   // A note that was dragged to a large size leaves some of the code above the pane.
   await page.setViewportSize({ width: 900, height: 440 });
-  await page.goto(noted);
   await point(page, "return add0(count) + 1", "add0");
   await page.keyboard.press("v");
   await second(page).locator(".currentRange").first().waitFor();
