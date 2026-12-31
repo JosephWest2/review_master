@@ -646,7 +646,7 @@ export function feedback(
         save(d, "", false);
         setDrafts(saved);
       } else remember(d, undefined);
-      // The draft can have been opened again from Feedback meanwhile.
+      // The draft can have been opened again from Comments meanwhile.
       const now = open();
       if (now && now !== d && sent && key(now) === key(d)) close();
       if (open() === d && !pushing) close();
@@ -986,8 +986,8 @@ export function feedback(
       class="feedbackButton"
       ref={opener}
       classList={{ warning: hold() || threads().some(unread) }}
-      aria-label={["Feedback", says()].filter(Boolean).join(" · ")}
-      title="Feedback"
+      aria-label={["Comments", says()].filter(Boolean).join(" · ")}
+      title="Comments"
       aria-expanded={menu()}
       onClick={() => {
         toggleMenu();
@@ -996,7 +996,7 @@ export function feedback(
       }}
     >
       <Icon name="feedback" />
-      <span class="word">Feedback{says() ? " ·" : ""}</span>
+      <span class="word">Comments{says() ? " ·" : ""}</span>
       <Show when={says()}>
         <span class="says cut">{says()}</span>
       </Show>
@@ -1026,7 +1026,7 @@ export function feedback(
           }}
         >
           <div class="feedbackHeading">
-            <b>Feedback · {unsent().length + threads().length}</b>
+            <b>Comments · {unsent().length + threads().length}</b>
             <small>
               <Keys id="choose_previous" first />
               <Keys id="choose_next" first />
@@ -1038,7 +1038,7 @@ export function feedback(
           <div
             class="feedbackRows"
             role="listbox"
-            aria-label="Feedback"
+            aria-label="Comments"
             tabindex="0"
             style={{ "--row-height": `${height()}px` }}
             ref={list}

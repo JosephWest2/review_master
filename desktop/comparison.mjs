@@ -198,7 +198,7 @@ export async function reviewComparison(page, repo, agent, path) {
   const { data, source: written } = threads[1].original;
   assert.equal(data, null);
   assert.deepEqual([written.path, written.side, written.lines], [path, "head", [1, 1]]);
-  await page.getByRole("button", { name: /^Feedback/ }).click();
+  await page.getByRole("button", { name: /^Comments/ }).click();
   await page.getByRole("option").filter({ hasText: "Outside the review" }).click();
   await page.locator(".threadState").getByText("Outside the review · Working tree").waitFor();
   assert.equal(await title.textContent(), `${path} · head line 1`);

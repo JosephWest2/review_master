@@ -113,7 +113,7 @@
     "previous_match": ["Previous match", "find", ["Shift-Enter", "Ctrl-Shift-Enter"], "find result"]
   },
   "Comments": {
-    "feedback": ["Feedback", "code", ["t"], "threads list"],
+    "feedback": ["Comments", "code", ["t"], "feedback threads list"],
     "comment": ["Comment on target", "code", ["c"], "line new"],
     "push": ["Push target to agent", "code", ["p"], "send"],
     "post": ["Post comment, push, reply or answer", "comment", ["Ctrl-Enter", "Ctrl-Shift-Enter"], "send submit record response"],
@@ -128,9 +128,9 @@
     "annotations": ["Toggle annotations", "code", ["n"], "notes agent"]
   },
   "Lists and dividers": {
-    "choose_next": ["Next choice", "choices launcher", ["ArrowDown", "j"], "down finder picker feedback"],
-    "choose_previous": ["Previous choice", "choices launcher", ["ArrowUp", "k"], "up finder picker feedback"],
-    "open": ["Open the choice", "choices launcher", ["Enter"], "run finder picker palette feedback"],
+    "choose_next": ["Next choice", "choices launcher", ["ArrowDown", "j"], "down finder picker comments"],
+    "choose_previous": ["Previous choice", "choices launcher", ["ArrowUp", "k"], "up finder picker comments"],
+    "open": ["Open the choice", "choices launcher", ["Enter"], "run finder picker palette comments"],
     "divider_left": ["Move divider left", "divider", ["ArrowLeft"], "resize width panel"],
     "divider_right": ["Move divider right", "divider", ["ArrowRight"], "resize width panel"],
     "divider_up": ["Move divider up", "divider", ["ArrowUp"], "resize height panel"],

@@ -4233,7 +4233,8 @@ export function App() {
     act("undo_response", { review_id }, () => {
       if (held) putBack(review_id, held);
     });
-  const latest = () => review()?.latest_revision ?? 1;
+  // A repository has no revisions, so nothing there is older than the newest.
+  const latest = () => review()?.latest_revision ?? num();
   const stale = () => num() !== latest();
   const outcome = () => {
     const label = answerName(view()?.response) ?? review()?.status;
@@ -4873,7 +4874,7 @@ export function App() {
                   source={setSource}
                   viewer={(v) => {
                     // Leaving a file dismisses its comments. Arriving in the
-                    // same file must leave an already open Feedback menu alone.
+                    // same file must leave an already open Comments menu alone.
                     if (!v) comments.close(false);
                     setViewer(v);
                     if (v && takeFocus()) {
