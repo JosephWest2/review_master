@@ -464,6 +464,8 @@ pub(super) struct Names {
     path: Option<String>,
     // Its name in the base.
     previous: Option<String>,
+    // A pane can show the base alone.
+    side: Option<Which>,
 }
 /// The most rows of one answer. A file is listed as a whole before anything is typed.
 const NAMES: usize = 100;
@@ -1073,9 +1075,11 @@ impl Subject {
             self.head.index.read().unwrap(),
             self.base.index.read().unwrap(),
         );
-        let (mut found, mut total) = head.find(&names.query, path, most);
+        let alone = compares && names.side == Some(Which::Base);
+        let shown = if alone { &base } else { &head };
+        let (mut found, mut total) = shown.find(&names.query, path, most);
         // Until all is read, a name can be in a file of the head that is still to come.
-        if compares && !pending {
+        if compares && !pending && !alone {
             let path = names.previous.as_deref().or(path);
             let (removed, n) = base.find_removed(&head, &names.query, path, most);
             found.extend(removed);
@@ -1088,7 +1092,7 @@ impl Subject {
             "pending": pending,
             "incomplete": head.incomplete && !pending,
             "unread": match path {
-                Some(path) => usize::from(head.left_out(path).is_some()),
+                Some(path) => usize::from(shown.left_out(path).is_some()),
                 None => head.unread_count(),
             },
             "reads": path.is_none_or(|path| {

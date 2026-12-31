@@ -153,6 +153,8 @@ struct Definition {
     java_access: JavaAccess,
     pos: u32,
     kind: Kind,
+    // What a list of names calls it.
+    symbol: extract::Symbol,
     scope: std::ops::Range<u32>,
     // Usually the prefix before a declaration takes effect. A Python
     // comprehension also has a visible result expression before this gap.
@@ -409,6 +411,16 @@ pub struct Symbols {
     php_const_imports: HashSet<Name>,
 }
 
+/// A C++ class behind an export macro, which navigation reads as a function. Only a list
+/// of names uses this.
+struct ExportedClass {
+    body: std::ops::Range<u32>,
+    name: Name,
+    namespace: Option<Name>,
+    // If no other declaration has its name.
+    own: Option<Definition>,
+}
+
 // What a C++ file that parsed cleanly says about the classes and namespaces
 // a name can belong to.
 #[derive(Default)]
@@ -423,6 +435,7 @@ struct CppScopes {
     // namespace, or None when the file has more than one by that name.
     scopes: HashMap<Name, Option<(std::ops::Range<u32>, bool)>>,
     friends: Vec<std::ops::Range<u32>>,
+    exported: Vec<ExportedClass>,
     // The names of calls with arguments.
     calls: HashSet<u32>,
     // Each `using` from its start to the end of the scope around it: the
@@ -572,6 +585,7 @@ impl Symbols {
             + (self.containers.capacity() + self.cpp.bodies.capacity()) * 64
             + (self.cpp.namespaces.capacity() + self.cpp.scopes.capacity()) * 64
             + self.cpp.friends.capacity() * 8
+            + self.cpp.exported.capacity() * size_of::<ExportedClass>()
             + self.cpp.directives.capacity() * 24
             + (self.cpp.calls.capacity() + self.cpp.directive_bytes.capacity()) * 8
             + self.cpp.usings.capacity() * 48

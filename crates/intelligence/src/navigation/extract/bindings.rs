@@ -1531,9 +1531,17 @@ impl<'t, 's> Site<'_, 't, 's> {
                 }
             }
         }
+        let type_parameter = generic.is_some()
+            || template_value
+            || matches!(k, "type_parameter" | "ERROR") && kind == Type;
+        let symbol = match type_parameter {
+            true => Symbol::Unlisted,
+            false => self.symbol(i, kind),
+        };
         Some(Definition {
             java_access,
             kind,
+            symbol,
             pos: 0,
             scope,
             hidden,
@@ -1551,9 +1559,7 @@ impl<'t, 's> Site<'_, 't, 's> {
             exported,
             reach,
             js_member,
-            type_parameter: generic.is_some()
-                || template_value
-                || matches!(k, "type_parameter" | "ERROR") && kind == Type,
+            type_parameter,
             class_global: None,
             c_key: if g != Grammar::C {
                 0

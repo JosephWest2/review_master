@@ -1,9 +1,12 @@
 //! Finds declarations by a part of their name. It reads the names where the index
 //! has them, so that there is no second copy of all names in memory.
-use super::{Definition, File, Index, Kind, Span, Symbols, resolve};
+use super::{Definition, File, Index, Span, Symbols, extract::Symbol, resolve};
 use crate::Grammar;
 use serde::Serialize;
-use std::cmp::{Ordering, Reverse};
+use std::{
+    cmp::{Ordering, Reverse},
+    collections::HashSet,
+};
 
 #[derive(Debug, Serialize)]
 pub struct Found<'a> {
@@ -20,104 +23,19 @@ pub struct Found<'a> {
     pub removed: bool,
 }
 
-/// Whether a declaration that is not local belongs in a list of names, so no fields,
-/// variables and modules.
-fn listed(grammar: Grammar, name: &str, d: &Definition) -> bool {
-    if d.type_parameter {
-        return false;
+/// What a declaration is inside of. For the members of a class that the index reads as
+/// a function, it only knows the namespace around that.
+fn owner<'a>(symbols: &'a Symbols, d: &'a Definition) -> Option<&'a str> {
+    let own = d.owner.as_deref().filter(|owner| !owner.is_empty());
+    if symbols.cpp.exported.is_empty() {
+        return own;
     }
-    match d.kind {
-        // A prototype in C is a declaration, whose definition can be elsewhere.
-        Kind::Function
-        | Kind::Method
-        | Kind::Type
-        | Kind::Constant
-        | Kind::Macro
-        | Kind::Declaration => true,
-        // Only a word or how they are written says that these are constants.
-        Kind::Variable | Kind::Field => {
-            function_value(grammar, d)
-                || prototype(grammar, d)
-                || match grammar {
-                    Grammar::Python => {
-                        name.chars().any(char::is_uppercase)
-                            && !name.chars().any(char::is_lowercase)
-                    }
-                    Grammar::Java => says(d, "static") && says(d, "final"),
-                    Grammar::CSharp => says(d, "const") || says(d, "static") && says(d, "readonly"),
-                    _ => says(d, "const") || says(d, "constexpr"),
-                }
-        }
-        _ => false,
-    }
-}
-
-/// Whether the declaration has this word among its first ones.
-fn says(d: &Definition, word: &str) -> bool {
-    d.signature.split_whitespace().take(6).any(|w| w == word)
-}
-
-/// `const load = () => …` and the like are the functions of JavaScript.
-fn function_value(grammar: Grammar, d: &Definition) -> bool {
-    if resolve::family(grammar) != Grammar::Typescript {
-        return false;
-    }
-    let Some((_, value)) = d.signature.split_once(" = ") else {
-        return false;
-    };
-    let value = value.trim_start().trim_start_matches("async ");
-    let one = value
-        .split_once(" =>")
-        .map_or("", |(parameter, _)| parameter);
-    value.starts_with("function")
-        || value.starts_with(['(', '<']) && value.contains("=>")
-        || !one.is_empty() && one.chars().all(|c| c.is_alphanumeric() || "_$".contains(c))
-}
-
-/// `void load();` in a class of C++, whose body is elsewhere.
-fn prototype(grammar: Grammar, d: &Definition) -> bool {
-    grammar == Grammar::Cpp
-        && d.kind == Kind::Field
-        && d.owner.is_some()
-        && (d.signature.split_once('(')).is_some_and(|(_, rest)| !rest.starts_with(['*', '&']))
-        && !d.signature.contains('=')
-}
-
-/// What a list calls it.
-fn label(grammar: Grammar, name: &str, d: &Definition) -> &'static str {
-    match d.kind {
-        Kind::Method => "method",
-        Kind::Macro => "macro",
-        Kind::Declaration => "declaration",
-        Kind::Type => {
-            const TYPES: [&str; 7] = [
-                "class",
-                "interface",
-                "struct",
-                "enum",
-                "trait",
-                "union",
-                "record",
-            ];
-            // Before the name, or right after it in Go. What follows is not about it, as in
-            // `type A = { class: B }`.
-            let words = d
-                .signature
-                .split(|c: char| !c.is_alphanumeric() && c != '_');
-            let words: Vec<_> = words.collect();
-            let at = words.iter().position(|word| *word == name);
-            let near = words.iter().take(at.map_or(0, |at| at + 2));
-            let word = near
-                .copied()
-                .find_map(|word| TYPES.into_iter().find(|t| *t == word));
-            word.unwrap_or("type")
-        }
-        // `exports.LIMIT = 1` is one for the index.
-        Kind::Function if !d.signature.starts_with("exports.") => "function",
-        _ if function_value(grammar, d) => "function",
-        _ if prototype(grammar, d) => "method",
-        _ => "constant",
-    }
+    let byte = symbols.names[d.pos as usize].byte;
+    let classes = symbols.cpp.exported.iter();
+    let around = classes.filter(|class| class.body.contains(&byte));
+    let class = around.min_by_key(|class| class.body.len());
+    let class = class.filter(|class| own.is_none() || own == class.namespace.as_deref());
+    class.map(|class| &*class.name).or(own)
 }
 
 struct Term {
@@ -290,43 +208,71 @@ fn best(text: &[char], base: usize, term: &Term, hits: &mut Vec<Hit>) -> Option<
 
 struct Query {
     terms: Vec<Term>,
+    separator: &'static str,
 }
 
 impl Query {
-    fn new(text: &str) -> Self {
+    /// The separator of one language in what is typed is that of any other.
+    fn new(text: &str, separator: &'static str) -> Self {
+        let text = text.replace("->", ".").replace("::", ".");
         Self {
-            terms: text.split_whitespace().map(Term::new).collect(),
+            terms: (text.replace('.', separator).split_whitespace())
+                .map(Term::new)
+                .collect(),
+            separator,
         }
     }
     /// Most names fail here, before anything is copied.
-    fn possible(&self, grammar: Grammar, name: &str, owner: Option<&str>) -> bool {
-        let before = match owner {
-            Some(owner) if !owner.is_empty() => [owner, separator(grammar)],
-            _ => ["", ""],
-        };
+    fn possible(&self, name: &str, owner: Option<&str>) -> bool {
+        let before = owner.map_or(["", ""], |owner| [owner, self.separator]);
         (self.terms.iter()).all(|term| term.exclude || term.within([before[0], before[1], name]))
     }
-}
-
-fn separator(grammar: Grammar) -> &'static str {
-    match grammar {
-        Grammar::Rust | Grammar::Cpp | Grammar::Php => "::",
-        _ => ".",
+    /// The name as a list shows it, and where the name itself starts.
+    fn whole(&self, name: &str, owner: Option<&str>, text: &mut Vec<char>) -> usize {
+        text.clear();
+        if let Some(owner) = owner {
+            text.extend(owner.chars().chain(self.separator.chars()));
+        }
+        let base = text.len();
+        text.extend(name.chars());
+        base
+    }
+    /// Whether the name is just what was typed, with what it is inside of or without.
+    fn exact(&self, text: &[char], base: usize) -> bool {
+        let [term] = &self.terms[..] else {
+            return false;
+        };
+        !term.exclude
+            && [&text[base..], text].into_iter().any(|text| {
+                text.len() == term.word.len()
+                    && (text.iter().zip(&term.word)).all(|(&c, &wanted)| term.is(c, wanted))
+            })
     }
 }
 
-/// The name as a list shows it, and where the name itself starts.
-fn whole(symbols: &Symbols, name: &str, owner: Option<&str>, text: &mut Vec<char>) -> usize {
-    text.clear();
-    if let Some(owner) = owner.filter(|owner| !owner.is_empty()) {
-        text.extend(owner.chars().chain(separator(symbols.grammar).chars()));
+/// What was typed, as it is in each language.
+struct Queries {
+    colons: Query,
+    dots: Query,
+}
+
+impl Queries {
+    fn new(text: &str) -> Self {
+        Self {
+            colons: Query::new(text, "::"),
+            dots: Query::new(text, "."),
+        }
     }
-    let base = text.len();
-    text.extend(name.chars());
-    base
+    fn of(&self, file: &File) -> &Query {
+        match file.symbols.grammar {
+            Grammar::Rust | Grammar::Cpp | Grammar::Php => &self.colons,
+            _ => &self.dots,
+        }
+    }
 }
 
 struct Row<'a> {
+    exact: bool,
     rank: i32,
     file: &'a File,
     name: &'a str,
@@ -337,13 +283,13 @@ impl Row<'_> {
     fn span(&self) -> Span {
         self.file.symbols.names[self.d.pos as usize].span
     }
-    /// The best first, then the short ones, then in a fixed order.
+    /// What was typed first, then the best, then the short ones, then in a fixed order.
     fn order(&self, other: &Self) -> Ordering {
         let key = |r: &Self| {
-            let owner = r.d.owner.as_deref().map_or(0, str::len);
+            let owner = owner(&r.file.symbols, r.d).map_or(0, str::len);
             (
-                Reverse(r.rank),
-                r.d.kind == Kind::Declaration,
+                Reverse((r.exact, r.rank)),
+                r.d.symbol == Symbol::Declaration,
                 r.name.len() + owner,
             )
         };
@@ -372,21 +318,6 @@ impl Index {
         self.find_without(Some(head), query, path, most)
     }
 
-    fn changed_has(&self, grammar: Grammar, name: &str, d: &Definition) -> bool {
-        let files = self.definitions.get(&resolve::family(grammar));
-        let mut files = files
-            .and_then(|names| names.get(name))
-            .into_iter()
-            .flatten();
-        files.any(|&id| {
-            let file = &self.files[id];
-            file.changed
-                && file
-                    .named(name)
-                    .any(|other| !other.local && other.owner == d.owner)
-        })
-    }
-
     /// Whether the parser reads the names in this kind of file. A limit can still have
     /// left this one out.
     pub fn reads(&self, path: &str) -> bool {
@@ -406,7 +337,12 @@ impl Index {
         path: Option<&str>,
         most: usize,
     ) -> (Vec<Found<'_>>, usize) {
-        let query = Query::new(query);
+        let query = Queries::new(query);
+        let still: HashSet<_> = (head.iter())
+            .flat_map(|head| head.files.iter().filter(|file| file.changed))
+            .flat_map(|file| listed(file, query.of(file)).map(|(name, d)| key(file, name, d)))
+            .collect();
+        let still = head.map(|_| &still);
         let files = match path {
             Some(path) => match self.paths.get(path) {
                 Some(&id) => &self.files[id..=id],
@@ -419,7 +355,7 @@ impl Index {
         let mut parts: Vec<_> = std::thread::scope(|scope| {
             let work = |files| {
                 let query = &query;
-                move || matching(files, head, query, most)
+                move || matching(files, still, query, most)
             };
             let mut chunks = files.chunks(each);
             let first = chunks.next();
@@ -440,65 +376,82 @@ impl Index {
     }
 }
 
+/// The names of a file that can match.
+fn listed<'a>(file: &'a File, query: &Query) -> impl Iterator<Item = (&'a str, &'a Definition)> {
+    let all = file.symbols.definitions.iter();
+    let classes = file.symbols.cpp.exported.iter();
+    all.flat_map(|(name, defs)| defs.iter().map(move |d| (&**name, d)))
+        .chain(classes.filter_map(|class| Some((&*class.name, class.own.as_ref()?))))
+        .filter(|(name, d)| {
+            d.symbol != Symbol::Unlisted
+                && query.possible(name, owner(&file.symbols, d))
+                && !(file.cppm && file.symbols.directive(d))
+        })
+}
+
+/// What makes a name of the base the same in the head, also in another file.
+fn key<'a>(
+    file: &'a File,
+    name: &'a str,
+    d: &'a Definition,
+) -> (Grammar, &'a str, Option<&'a str>) {
+    let family = resolve::family(file.symbols.grammar);
+    (family, name, owner(&file.symbols, d))
+}
+
 fn matching<'a>(
     files: &'a [File],
-    head: Option<&Index>,
-    query: &Query,
+    still: Option<&HashSet<(Grammar, &str, Option<&str>)>>,
+    query: &Queries,
     most: usize,
 ) -> (Vec<Row<'a>>, usize) {
     let (mut rows, mut total): (Vec<Row>, _) = (vec![], 0);
     let (mut text, mut hits) = (vec![], vec![]);
-    for file in files.iter().filter(|f| head.is_none() || f.changed) {
-        for (name, defs) in &file.symbols.definitions {
-            for d in defs {
-                let owner = d.owner.as_deref();
-                if d.local || !query.possible(file.symbols.grammar, name, owner) {
-                    continue;
-                }
-                if !listed(file.symbols.grammar, name, d)
-                    || file.cppm && file.symbols.directive(d)
-                    || head.is_some_and(|h| h.changed_has(file.symbols.grammar, name, d))
-                {
-                    continue;
-                }
-                let mut rank = i32::from(file.changed);
-                if query.terms.is_empty() {
-                    rank = -(d.pos.min(i32::MAX as u32) as i32);
-                } else {
-                    let base = whole(&file.symbols, name, owner, &mut text);
-                    let worth = query.terms.iter().map(|term| {
-                        let hit = best(&text, base, term, &mut hits);
-                        match term.exclude {
-                            true => hit.is_none().then_some(0),
-                            false => Some(hit?.score),
-                        }
-                    });
-                    let Some(worth) = worth.sum::<Option<i32>>() else {
-                        continue;
-                    };
-                    rank += worth;
-                }
-                total += 1;
-                rows.push(Row {
-                    rank,
-                    file,
-                    name,
-                    d,
+    for file in files.iter().filter(|f| still.is_none() || f.changed) {
+        let query = query.of(file);
+        for (name, d) in listed(file, query) {
+            if still.is_some_and(|still| still.contains(&key(file, name, d))) {
+                continue;
+            }
+            let (mut exact, mut rank) = (false, i32::from(file.changed));
+            if query.terms.is_empty() {
+                rank = -(d.pos.min(i32::MAX as u32) as i32);
+            } else {
+                let base = query.whole(name, owner(&file.symbols, d), &mut text);
+                exact = query.exact(&text, base);
+                let worth = query.terms.iter().map(|term| {
+                    let hit = best(&text, base, term, &mut hits);
+                    match term.exclude {
+                        true => hit.is_none().then_some(0),
+                        false => Some(hit?.score),
+                    }
                 });
-                if rows.len() >= 4 * most.max(1) {
-                    rows.select_nth_unstable_by(most, Row::order);
-                    rows.truncate(most);
-                }
+                let Some(worth) = worth.sum::<Option<i32>>() else {
+                    continue;
+                };
+                rank += worth;
+            }
+            total += 1;
+            rows.push(Row {
+                exact,
+                rank,
+                file,
+                name,
+                d,
+            });
+            if rows.len() >= 4 * most.max(1) {
+                rows.select_nth_unstable_by(most, Row::order);
+                rows.truncate(most);
             }
         }
     }
     (rows, total)
 }
 
-fn found<'a>(row: &Row<'a>, query: &Query, removed: bool) -> Found<'a> {
+fn found<'a>(row: &Row<'a>, query: &Queries, removed: bool) -> Found<'a> {
+    let query = query.of(row.file);
     let (mut text, mut hits) = (vec![], vec![]);
-    let owner = row.d.owner.as_deref();
-    let base = whole(&row.file.symbols, row.name, owner, &mut text);
+    let base = query.whole(row.name, owner(&row.file.symbols, row.d), &mut text);
     let mut marks = vec![];
     for term in &query.terms {
         let mut hit = best(&text, base, term, &mut hits);
@@ -512,7 +465,7 @@ fn found<'a>(row: &Row<'a>, query: &Query, removed: bool) -> Found<'a> {
     Found {
         name: text.into_iter().collect(),
         marks,
-        kind: label(row.file.symbols.grammar, row.name, row.d),
+        kind: row.d.symbol.word(),
         path: &row.file.path,
         span: row.span(),
         removed,
