@@ -29,17 +29,22 @@
    the code keeps its place when the second one opens. */
 main:has(.panes[data-place]) {
   background: none;
-  > :is(.readerHead, .banner, .findBar) {
+  > .readerHead,
+  > .banner,
+  > .findBar {
     background: var(--code-paper);
   }
   > .readerHead {
     border-radius: var(--radius) var(--radius) 0 0;
   }
 }
-main:has(.panes[data-place="right"])
-  > :is(.readerHead, .banner, .findBar):has(+ .otherFiles) {
-  border-end-end-radius: var(--radius);
-  box-shadow: none;
+main:has(.panes[data-place="right"]) {
+  > .readerHead:has(+ .otherFiles),
+  > .banner:has(+ .otherFiles),
+  > .findBar:has(+ .otherFiles) {
+    border-end-end-radius: var(--radius);
+    box-shadow: none;
+  }
 }
 .panes[data-place] {
   gap: var(--space);

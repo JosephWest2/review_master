@@ -493,24 +493,23 @@ kbd {
   font-size: var(--bar-text);
   gap: 0.45rem;
 }
-:is(.top, footer, .toolbar, .secondHead, .findBar, aside .cap) {
+/* Lists of rules like these are not in :is(), which the browser would try on each new row
+   of code. */
+.top,
+footer,
+.toolbar,
+.secondHead,
+.findBar,
+aside .cap {
   --lift: 4px;
   --side: 2px;
   --round: 6px;
 }
-:is(.picker, .menu) {
+.picker,
+.menu {
   --lift: 0px;
   --side: 0px;
   --round: 0px;
-}
-/* A round corner takes no click, and these reach that of the window. */
-:where(.top, footer) > :where(button:first-child, button:last-child) {
-  position: relative;
-  &::before {
-    content: "";
-    position: absolute;
-    inset: calc(-1 * var(--lift)) calc(-1 * var(--side));
-  }
 }
 .btn.primary {
   --rest: var(--primary);
@@ -540,7 +539,9 @@ kbd {
   color: var(--strong);
 }
 /* Its fill ends before the edges of the card. All of the row takes the click. */
-:is(.item, .rangeRow, .file) {
+.item,
+.rangeRow,
+.file {
   --end: 6px;
   border-inline: var(--end) solid transparent;
   border-radius: calc(var(--end) + 6px) / 6px;
@@ -549,13 +550,13 @@ kbd {
     box-shadow: none;
   }
 }
-:is(.item, .rangeRow) {
-  > :first-child {
-    margin-left: calc(-1 * var(--end));
-  }
-  > :last-child {
-    margin-right: calc(-1 * var(--end));
-  }
+.item > label,
+.rangeRow > label {
+  margin-left: calc(-1 * var(--end));
+}
+.item > button:last-child,
+.rangeRow > button:last-child {
+  margin-right: calc(-1 * var(--end));
 }
 /* An entry and its open range are one. */
 .item.current:has(+ .itemRanges > .current:first-child) {
@@ -596,7 +597,8 @@ kbd {
     --card: var(--code-paper);
   }
 }
-:is(.top, footer) {
+.top,
+footer {
   --ink: var(--far-ink);
   --muted: var(--far-muted);
   --blue: var(--far-blue);
@@ -855,7 +857,11 @@ aside {
   overflow: auto;
   isolation: isolate;
 }
-:is(.reading, .files, .waiting, .startList, .policy) {
+.reading,
+.files,
+.waiting,
+.startList,
+.policy {
   border-radius: var(--radius);
 }
 /* A person's own background for the panel is on both lists, over that of the card. */
@@ -863,16 +869,17 @@ aside {
 .files {
   position: relative;
   background: inherit;
-  &::before {
-    content: "";
-    position: absolute;
-    inset: 0;
-    z-index: -1;
-    border-radius: inherit;
-    background: var(--card);
-  }
   /* A scroll bar ends before the corner. */
   padding-bottom: calc(var(--radius) / 2);
+}
+.reading::before,
+.files::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  background: var(--card);
 }
 .reading,
 .files,
@@ -1557,9 +1564,9 @@ main {
 .workspace {
   --grip: max(8px, var(--space));
 }
-:is(.panelEdge, .listEdge, .secondEdge):where(
-  :not(:hover, :focus-visible, :active)
-) {
+.panelEdge:not(:hover, :focus-visible, :active),
+.listEdge:not(:hover, :focus-visible, :active),
+.secondEdge:not(:hover, :focus-visible, :active) {
   background-image: none;
 }
 .panelEdge {
@@ -2940,4 +2947,20 @@ textarea {
   &::before {
     font: calc(1.07rem * var(--prose-scale)) / 1.6 var(--sans);
   }
+}
+
+/* A round corner takes no click, and these reach that of the window. */
+footer > button:first-child,
+footer > button:last-child,
+.top > button:first-child,
+.top > button:last-child {
+  position: relative;
+}
+footer > button:first-child::before,
+footer > button:last-child::before,
+.top > button:first-child::before,
+.top > button:last-child::before {
+  content: "";
+  position: absolute;
+  inset: calc(-1 * var(--lift)) calc(-1 * var(--side));
 }
