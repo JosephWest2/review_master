@@ -2415,7 +2415,7 @@ async function reviewsInBrowser(
 ) {
   const submission = fixture(root, env, rvw);
   phase("resize reader panes");
-  await resizePanes(tab, submission.review);
+  await resizePanes(tab, submission.review, (...args) => cli("config", ...args));
   await browserSelections(tab, submission, phase);
   phase("browser comments");
   await browserComments(tab, submission);

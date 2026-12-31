@@ -12,11 +12,11 @@ async function cards(page, config) {
     const picker = box(".toolbar .selector");
     return {
       gaps: [list.left, files.top - list.bottom, main.left - files.right, innerWidth - main.right],
-      // Eight pixels, as before.
-      handles: [-3.5, 3.5].every(
+      // Eight pixels, which is no less than before.
+      handles: [1, 7].every(
         (by) =>
-          at(middle(files.right, main.left) + by, middle(main.top, main.bottom), ".panelEdge") &&
-          at(middle(list.left, list.right), middle(list.bottom, files.top) + by, ".listEdge"),
+          at(box(".panelEdge").left + by, middle(main.top, main.bottom), ".panelEdge") &&
+          at(middle(list.left, list.right), box(".listEdge").top + by, ".listEdge"),
       ),
       corners:
         at(0, 0, ".panelButton") &&

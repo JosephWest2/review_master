@@ -19,12 +19,10 @@
   padding-block: 0.75rem;
 }
 :is(button, select).selector {
+  --rest: color-mix(in srgb, var(--ink) 8%, transparent);
   flex: none;
   max-width: clamp(6rem, 16vw, 14rem);
   color: var(--ink);
-}
-:where(.selector) {
-  --rest: color-mix(in srgb, var(--ink) 8%, transparent);
 }
 /* A native list that looks like the pickers beside it. */
 .revision {
