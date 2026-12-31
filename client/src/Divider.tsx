@@ -189,11 +189,14 @@ export function Divider(props: {
   function settle(axes: Axis[]) {
     preview(axes);
     save(
-      axes.map(({ pane, next, original, unit, most }) => {
+      axes.map(({ pane, next, original, unit, initial, most }) => {
         if (next !== undefined && pane === noteHeight) {
-          // The card ends with its text. A growth beyond that is not kept.
+          // The card ends with its text. A pull beyond that is not kept, unless it made
+          // a card lower that was cut off before.
           const shown = noteOf(handle).offsetHeight;
-          if (next * unit > Math.max(shown + 1, most))
+          const asked = next * unit;
+          const lower = initial > most - 1 && asked < most;
+          if (asked > shown + 1 && !lower)
             next =
               most >= shown ? original : Math.ceil((shown / unit) * 100) / 100;
         }

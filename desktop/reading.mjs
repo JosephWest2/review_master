@@ -3,7 +3,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { changeAndRead } from "./installation.mjs";
+import { change, changeAndRead } from "./installation.mjs";
 import { frames } from "./navigation.mjs";
 import { news, openRevision, setLayout, since, whole as wholeReview } from "./responses.mjs";
 
@@ -991,7 +991,14 @@ export async function readReview(page, root, env, rvw) {
   const [open, same] = await heights();
   assert.ok(open > 0.35 * 720 && open > closed, `${open} px of note`);
   assert.equal(same, top);
-  await resizesNote(page);
+  const lengths = submit("A long and a short note", [
+    { path: "store/count.txt", note: long },
+    { path: "basket/count.txt", note: "Some words of a note. ".repeat(10) },
+  ]);
+  await resizesNote(page, lengths.items[0].url);
+  agent("withdraw", { review_id: lengths.review_id });
+  await page.goto(review.items[1].url);
+  await page.locator(".note.expanded").waitFor();
   // The button and the key do the same. The keys scroll what is open, and Escape closes it.
   const full = page.locator(".note.expanded");
   const focused = (selector) =>
@@ -1346,7 +1353,7 @@ export async function readReview(page, root, env, rvw) {
 }
 
 // The edges of an open note follow the pointer, over code that stays where it is.
-async function resizesNote(page) {
+async function resizesNote(page, lengths) {
   const note = page.locator(".note.expanded");
   const edge = (label) => page.getByRole("separator", { name: label, exact: true });
   const [lower, left] = [edge("Resize the note height"), edge("Resize the note width")];
@@ -1424,4 +1431,68 @@ async function resizesNote(page) {
   await lower.dblclick();
   await left.dblclick();
   assert.deepEqual(await size(), start);
+  await keepsNoteHeight(page, lengths);
+}
+
+// A short note ends with its text. A pull beyond that leaves the height for the others.
+async function keepsNoteHeight(page, url) {
+  const note = page.locator(".note.expanded");
+  const size = async () => {
+    await frames(page);
+    const { x, y, width, height } = await note.boundingBox();
+    return { x, y, width, height };
+  };
+  const go = async (key, name) => {
+    await page.keyboard.press(key);
+    await page.locator(`.code[aria-label="${name}/count.txt"] .source`).first().waitFor();
+    if (!(await note.count())) await page.keyboard.press("Shift+n");
+    return size();
+  };
+  // From the corner, or from the lower edge.
+  const pull = async ({ x, y, width, height }, dx, dy) => {
+    const from = [dx ? x + 3 : x + width / 2, y + height - (dx ? 3 : 1)];
+    await page.mouse.move(...from);
+    await page.mouse.down();
+    await page.mouse.move(from[0] + dx, from[1] + dy, { steps: 3 });
+    await page.mouse.up();
+  };
+  const near = (a, b, what) => assert.ok(Math.abs(a - b) <= 1, `${what}: ${a} px, not ${b}`);
+  await page.goto(url);
+  await note.waitFor();
+  for (const kept of [undefined, 60]) {
+    await change(page, "viewer.note_card_height", kept);
+    if (kept) await page.waitForFunction(() => document.querySelector(".note").offsetHeight > 400);
+    for (const [dx, dy] of [
+      [-60, 3],
+      [-60, -3],
+      [0, 40],
+      [0, 200],
+    ]) {
+      const what = `${kept} % after ${dx}, ${dy}`;
+      const before = await size();
+      const short = await go("j", "basket");
+      assert.ok(short.height < before.height - 60, `${short.height} px of a short note`);
+      await pull(short, dx, dy);
+      const after = await go("k", "store");
+      near(after.height, before.height, `the height, ${what}`);
+      near(after.width, before.width - dx, `the width, ${what}`);
+    }
+    await change(page, "viewer.note_card_width");
+    await page.waitForFunction(() => {
+      const { offsetWidth } = document.querySelector(".note");
+      return offsetWidth === document.querySelector(".noteSlot").offsetWidth;
+    });
+  }
+  // One that makes the card lower is kept, also where a wider one ends before that.
+  const tall = await size();
+  await pull(tall, -300, -100);
+  await frames(page);
+  await change(page, "viewer.note_card_width");
+  await page.waitForFunction((height) => {
+    return Math.abs(document.querySelector(".note").offsetHeight - height) <= 1;
+  }, tall.height - 100);
+  const short = await go("j", "basket");
+  await pull(short, 0, -20);
+  near((await go("k", "store")).height, short.height - 20, "a short note made lower");
+  await change(page, "viewer.note_card_height");
 }
