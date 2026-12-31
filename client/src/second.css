@@ -27,7 +27,7 @@
 }
 /* Each pane is a card. The bar above stays on that of the main one, over both, so that
    the code keeps its place when the second one opens. */
-main:has(.panes[data-place]) {
+main[data-second] {
   background: none;
   > .readerHead,
   > .banner,
@@ -38,7 +38,7 @@ main:has(.panes[data-place]) {
     border-radius: var(--radius) var(--radius) 0 0;
   }
 }
-main:has(.panes[data-place="right"]) {
+main[data-second="right"] {
   > .readerHead:has(+ .otherFiles),
   > .banner:has(+ .otherFiles),
   > .findBar:has(+ .otherFiles) {
@@ -61,7 +61,7 @@ main:has(.panes[data-place="right"]) {
   min-height: min(12.8rem, 67%);
 }
 /* There the card of a note gives way too. In a higher window it keeps its height. */
-main:has(.panes[data-place="bottom"]) :is(.noteSlot, .note.expanded) {
+main[data-second="bottom"] :is(.noteSlot, .note.expanded) {
   max-height: var(
     --card-height,
     min(var(--note-height, 40vh), max(5rem, 100vh - 28rem))

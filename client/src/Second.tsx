@@ -535,6 +535,7 @@ export function secondPane(
     commands,
     steps,
     Panes,
+    place: () => (shown() ? place() : undefined),
   };
 }
 export type Second = ReturnType<typeof secondPane>;
