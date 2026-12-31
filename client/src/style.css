@@ -1488,6 +1488,12 @@ main {
   height: 1.1rem;
   cursor: nesw-resize;
 }
+/* There the card reaches the edge of the window. */
+@container window (width < 60rem) {
+  .divider.noteEdge:not(.flat) {
+    left: 0;
+  }
+}
 .divider.noteEdge:where(:hover, :focus-visible, :active) {
   background-image: linear-gradient(var(--blue), var(--blue));
 }

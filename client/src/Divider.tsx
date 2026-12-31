@@ -328,7 +328,8 @@ function measure(handle: Element, pane: Size) {
     return { sign: 1, unit, initial, min, max, most };
   }
   if (pane === noteWidth) {
-    const max = parent.closest(".readerHead")?.clientWidth ?? pane.max;
+    const widest = getComputedStyle(parent).getPropertyValue("--card-widest");
+    const max = parseFloat(widest);
     const min = Math.min(max, pane.min);
     const initial = parent.offsetWidth;
     return { sign: -1, unit: 1, initial, min, max, most: max };

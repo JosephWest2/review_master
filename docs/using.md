@@ -38,7 +38,8 @@ setting does stands beside it in Settings. What is decided but not built is in [
 - *Summary* (`i`) shows why the change is needed and what the agent says of it, and can make the review
   blocking or not. A review or new revision opens on it the first time (`viewer.open_summary`).
 - The reading list has the places the agent chose. `j` and `k` go through them, `Shift-j` and `Shift-k`
-  through the line ranges of one. Its note is at the top right, and `Shift-n` shows a long note whole.
+  through the line ranges of one. Its note is at the top right. `Shift-n` opens a long one over
+  the code, where its left and lower edges can be dragged.
 - `x` checks an item off and goes on, and `Shift-x` ticks one range. A check means "read" and is no
   verdict. Agents see it and cannot change it.
 - A changed file that the agent did not list is in the explorer only. `+` adds a file or lines to the

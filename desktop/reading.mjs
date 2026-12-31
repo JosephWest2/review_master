@@ -1342,6 +1342,12 @@ async function resizesNote(page) {
   const { x, width } = await note.getByRole("button", { name: "Collapse" }).boundingBox();
   assert.ok(x >= 0 && x + width <= 500, `the button at ${x} px`);
   await page.setViewportSize(usual);
+  // The widest card leaves its edge beside that of the side panel.
+  await page.mouse.move(kept.left, kept.bottom - 60);
+  await page.mouse.down();
+  await page.mouse.move(0, kept.bottom - 60);
+  await page.mouse.up();
+  assert.ok((await size()).left < 330);
   // A double click goes back to the size of the start.
   await lower.dblclick();
   await left.dblclick();
