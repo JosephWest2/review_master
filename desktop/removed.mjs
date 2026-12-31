@@ -1013,7 +1013,8 @@ async function liveTree(page, { dir, git, put, some, config }, phase) {
   await keepsReading(page, (n) => put("other.js", some("other", n, n)));
   await tellsOfNewer(page, { dir, put });
   put("runs.js", kept);
-  config("unset", "viewer.refresh_ms", "review.after_check");
+  config("unset", "viewer.refresh_ms");
+  config("unset", "review.after_check");
   for (const name of ["other.js", "z.js", "latest.js"]) unlinkSync(join(dir, name));
 }
 
