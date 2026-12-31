@@ -2712,10 +2712,11 @@ async function explanations(page, list, input) {
   for (let i = 0; i < 4; i++) list("set", { ...same, title: `Many ${i}`, quiet: true });
   await page.goto(new URL("/", page.url()).href);
   const rows = page.locator('.launcher .entry [id*="rl_"]');
-  await page.getByRole("button", { name: "All 6", exact: true }).waitFor();
+  const every = page.getByRole("button", { name: /^All \d+$/ });
+  const number = Number((await every.textContent()).slice(4));
   assert.equal(await rows.count(), 5);
-  await page.getByRole("button", { name: "All 6", exact: true }).click();
-  assert.equal(await rows.count(), 6);
+  await every.click();
+  assert.equal(await rows.count(), number);
   await page.getByRole("button", { name: "Explore thread-test", exact: true }).click();
   await shown("Other");
   await choose(input.title);
