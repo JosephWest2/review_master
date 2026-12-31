@@ -3289,15 +3289,23 @@ export function App() {
   );
   function removed(repo: string, list: string, title = "", reopens = false) {
     const repeats = `removed ${list}`;
-    const undone = () => {
-      if (reopens && !review() && !launcher() && scope() === repo)
-        void open({ ...snapshot(), list });
-    };
+    async function undo() {
+      try {
+        await request("restore_list", { repo, list_id: list });
+        await refresh();
+        if (reopens && !review() && !launcher() && scope() === repo)
+          await open({ ...snapshot(), list });
+      } catch (e) {
+        fail(e);
+        // The daemon can be back in a moment.
+        removed(repo, list, title, reopens);
+      }
+    }
     const notice = passing({
       text: `Removed ${title}`,
       repeats,
       action: "Undo",
-      run: () => act("restore_list", { repo, list_id: list }, undone),
+      run: () => void undo(),
     });
     setMessages((all) => [...all.filter((m) => m.repeats !== repeats), notice]);
   }
