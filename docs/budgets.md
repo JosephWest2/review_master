@@ -29,9 +29,9 @@ there.
 | Ready parser definition jump, key to DOM | Next frame, no request | 1.50 / 5.20 / 13.00 | 1.30 / 4.50 / 7.10 | 0 / 0 | 2026-12-13, a77cdb08 |
 | Ready indexed definition jump, key to DOM | One request, 50 ms at p95 | TypeScript fixture · 27.55 / 57.20 / 102.40 | — | p95 missed in 3 of 3 runs | 2026-12-22, 0496c616 |
 | Fetched definition list, key to presentation | 50 ms at p95 | 36.70 / 41.20 / 67.20 | 36.50 / 49.10 / 108.90 | p95 met on both | 2026-12-13, a77cdb08 |
-| Find a name, key to rows, all files¹ | As *Find a file*, at most 100 ms | Django · 35 / 42 / 51 | 84 / 111 / 175 | — / p95 missed | 2026-12-31, 6fbcd9f4 |
-| The same for *Find a file*¹ | — | Django · 22 / 33 / 38 | 48 / 100 / 105 | — | 2026-12-31, 6fbcd9f4 |
-| List the names of the open file¹ | 150 ms | Django, 170 names · 62 / 71 / 71 | 250 names · 75 / 83 / 83 | 0 / 0 | 2026-12-31, 6fbcd9f4 |
+| Find a name, key to rows, all files¹ | As *Find a file*, at most 100 ms | Django · 39 / 58 / 61 | 103 / 142 / 204 | 0 / missed | 2026-12-31, 0caafdbf |
+| The same for *Find a file*¹ | — | Django · 26 / 40 / 49 | 64 / 123 / 163 | — | 2026-12-31, 0caafdbf |
+| List the names of the open file¹ | 150 ms | Django, 170 names · 78 / 109 / 109 | 250 names · 91 / 112 / 112 | 0 / 0 | 2026-12-31, 0caafdbf |
 | Submit 20 files and 5,000 changed lines | 1 s | 86.92 / 92.91 / 455.54 | 355.24 / 394.87 / 403.23 | 0 / 0 | 2026-12-13, a77cdb08 |
 | Idle daemon memory | Under 50 MB | 28.90 MB | 30.69 MB | 0 / 0 | 2026-12-13, a77cdb08 |
 
@@ -41,7 +41,8 @@ there.
   TypeScript (2026-12-26, 4e8a2484). With a precise index, 5,000 lines of a large C# test take 30 ms¹,
   and the first read of a Go file whose names are in another module 41 to 49 ms¹ (2026-12-28 and 29).
 - **Finding a name** was measured in Django 5.1 (6,798 files, 38,000 names) and in a Rust tree of 66,542
-  files with 820,000 names. It adds no memory: with the index and after use the daemon took 1,445 to
+  files with 820,000 names, where it was 84 / 111 / 175 in an earlier run and *Find a file* 48 / 100 / 105.
+  It adds no memory: with the index and after use the daemon took 1,445 to
   1,517 MB¹ in Rust, 1,472 to 1,669 MB without this, and 42 to 45 MB with either once the window had closed.
 - Scrolling counts the main-thread work of the application. No row was blank.
 - The location list is timed over MCP `show`, without a model's own time.
