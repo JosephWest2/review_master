@@ -1471,6 +1471,7 @@ main {
   --collapse: 7.6rem;
   /* How far inside the card of the code an open one is. */
   --in: 5px;
+  --beside: var(--in);
 }
 /* All of the closed bar opens it, and lights up as one. */
 .noteFrame:has(> .expandable)::before {
@@ -1546,11 +1547,12 @@ main {
 .noteFrame > button[aria-expanded="true"]::before {
   content: "";
   position: absolute;
-  inset: calc(-1 * var(--in) - 1px) calc(-1 * var(--in) - 1px) 0 0;
+  inset: calc(-1 * var(--in) - 1px);
 }
 .note > div {
   flex: 1;
   min-width: 0;
+  margin: var(--up, 0) 0 0 var(--back, 0);
 }
 /* The last line in view fades while there are more below it, so that it is not
    cut in half. The fade takes no room: a note that grew while a key scrolls it
@@ -1583,6 +1585,13 @@ main {
 }
 .note.expanded:not(.measuring) {
   padding-right: calc(var(--collapse) + 0.6rem);
+  /* The text stays where it was in the bar. */
+  --up: calc(-1 * var(--in) - 1px);
+}
+@container window (width < 60rem) {
+  .note.expanded:not(.measuring) {
+    --back: calc(-1 * var(--beside) - 1px);
+  }
 }
 @container scroll-state(scrollable: bottom) {
   .note.expanded > div::after {
@@ -1603,12 +1612,12 @@ main {
 }
 /* A width of its own goes over the bar too. */
 .noteFrame:has(> .expanded:not(.measuring)) {
-  inset: var(--in) var(--in) auto auto;
-  width: var(--card-width, calc(100% - var(--in)));
+  inset: var(--in) var(--beside) auto auto;
+  width: var(--card-width, calc(100% - var(--beside)));
 }
 @container window (width < 60rem) {
   .noteFrame:has(> .expanded:not(.measuring)) {
-    width: var(--card-width, calc(100% - 2 * var(--in)));
+    width: var(--card-width, calc(100% - 2 * var(--beside)));
   }
 }
 /* An arrow turns with what it opens. */
@@ -3026,6 +3035,9 @@ textarea {
   .workspace {
     padding-inline: 0;
   }
+  .noteFrame {
+    --beside: 0px;
+  }
 }
 @container window (max-width: 33.24rem) {
   footer.bar {
@@ -3079,13 +3091,4 @@ textarea {
 .item > button:last-child,
 .rangeRow > button:last-child {
   margin-right: calc(-1 * var(--end));
-}
-/* The text of a note that opens stays where it was in the bar. */
-.note.expanded:not(.measuring) > .markdown {
-  margin-top: calc(-1 * var(--in) - 1px);
-}
-@container window (width < 60rem) {
-  .note.expanded:not(.measuring) > .markdown {
-    margin-left: calc(-1 * var(--in) - 1px);
-  }
 }
