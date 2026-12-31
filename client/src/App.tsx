@@ -3215,7 +3215,7 @@ export function App() {
     const old = range ? range.side === "base" : item.target.base_lines?.length;
     // The open entry can be there with the lines of another comparison.
     const other = open && !onScreen(item, range?.side);
-    const leftOut = open && !other && !!display()?.leftOut;
+    const leftOut = open && !other && !!display()?.leftOut.length;
     // Its lines, or another place, are on their way.
     if (advance && other && loading && !loading.looks) return;
     if (
@@ -3541,8 +3541,8 @@ export function App() {
     if (!snapshot().base_revision) return;
     return known && sameSnapshot(known.at, snapshot()) ? known.ids : [];
   }
-  // The source of the document that is open, at its first or last change.
-  function sourceAtChange(direction = 1) {
+  // The source of the document that is open, at another place in it.
+  function sourceAt(position?: Position) {
     const here = place();
     if (!here) return;
     batch(() => {
@@ -3551,12 +3551,20 @@ export function App() {
         range: undefined,
         kept: undefined,
         pointed: undefined,
-        position: undefined,
         scrolled: undefined,
-        change: direction > 0 ? "first" : "last",
+        change: undefined,
+        position,
       });
       setRendered(false);
     });
+  }
+  // The next change from where the page is.
+  function sourceAtChange(direction = 1) {
+    sourceAt(inView());
+    const id = navigation;
+    afterLanding = () => {
+      if (navigation === id) viewer()?.change(direction, true, false, true);
+    };
   }
   function change(direction: number) {
     locations.seek();
@@ -4665,6 +4673,10 @@ export function App() {
                   wrap={wrap()}
                   rendered={rendered()}
                   toChanges={sourceAtChange}
+                  toLine={(side, line) =>
+                    sourceAt({ side, line, active: { side, line, column: 1 } })
+                  }
+                  discussions={comments.openOn}
                   editorPath={setEditorPath}
                   openEditor={
                     editorReason() ? undefined : () => void openEditor(true)

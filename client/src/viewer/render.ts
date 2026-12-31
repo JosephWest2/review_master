@@ -1496,7 +1496,12 @@ export function renderCode(
     host.scrollTop += box.top - top - roomAbove(bottom - top, box.height);
     draw();
   }
-  function change(direction: number, round = true, opening = false) {
+  function change(
+    direction: number,
+    round = true,
+    opening = false,
+    inclusive = false,
+  ) {
     const { changes = [], steps = [] } = page.marks ?? {};
     const places = changes.map(([from], i) => ({ from, step: steps[i] }));
     // From a removed line, a step down goes through those that are not on screen yet.
@@ -1512,7 +1517,9 @@ export function renderCode(
     const next = opening
       ? places[0]
       : places.find(({ from, step }) =>
-          direction > 0 ? from > active : from < active && step !== active,
+          direction > 0
+            ? from > active || (inclusive && step >= active)
+            : from < active && step !== active,
         );
     const place = on ?? next ?? (round ? places[0] : undefined);
     if (!place) return false;

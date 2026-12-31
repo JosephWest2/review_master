@@ -68,7 +68,8 @@ setting does stands beside it in Settings. What is decided but not built is in [
 - `o` opens the file in your editor, always as it is on disk now. Choose the editor in *Settings →
   Reading → Editor command*, or it opens in the system's own.
 - Markdown opens as a page, with the lines of an entry marked, and `m` switches to its source and back.
-  The page of a changed file says so, and *Show changes* leads to them. Diagrams in Mermaid are drawn.
+  The line above it leads to what the page does not show: changes, text in HTML and open discussions.
+  Diagrams in Mermaid are drawn.
 - Drag the borders between the panes, or reach them with Tab and use the arrow keys. A double click puts
   one back.
 - A working tree goes on to each new version by itself. If the lines on screen changed, or you have

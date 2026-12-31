@@ -30,10 +30,12 @@ export async function markdownPages(page, root, env, rvw) {
   put("guide.md", guide("two"));
   put("late.md", "# Late\n\nApples\n");
   put("old.md", "# Old\n");
+  put("mixed.md", "# Plums\n\n<p>Weigh once.</p>\n\nWash.\n");
   commit();
   put("guide.md", `${guide("ten")}The end.\n`);
   put("late.md", "# Late\n\nPlums\n");
   put("new.md", "# New\n");
+  put("mixed.md", "# Figs\n\n<p>Weigh twice.</p>\n\nWash.\n");
   unlinkSync(join(repo, "old.md"));
   commit();
   const items = [
@@ -45,12 +47,12 @@ export async function markdownPages(page, root, env, rvw) {
         [12, 12],
       ],
     },
-    { id: "html", path: "guide.md", lines: [[3, 5]] },
+    { id: "html", path: "guide.md", lines: [[4, 7]] },
     { id: "before", path: "guide.md", lines: [[7, 8]], base_lines: [[3, 3]] },
     { id: "gone", path: "old.md" },
     { id: "new", path: "new.md" },
     { id: "late", path: "late.md" },
-    { id: "comment", path: "guide.md", lines: [[6, 6]] },
+    { id: "mixed", path: "mixed.md", lines: [[2, 5]] },
   ];
   const submit = ["submit", "--json", "--input", "-"];
   const input = { repo, base: "HEAD~", head: "HEAD", mode: "non_blocking", items };
@@ -79,17 +81,21 @@ export async function markdownPages(page, root, env, rvw) {
   await doc.getByText("Pick ten pears.").waitFor();
   await banner("Changed in this comparison");
   assert.deepEqual(await marked(), ["9-9", "10-11", "12-12"]);
-  const change = page.locator(".code .row.active").filter({ hasText: /Pick (two|ten) pears/ });
-  await page.getByRole("button", { name: "Show changes" }).click();
-  await change.waitFor();
-  await press("Alt+ArrowLeft");
-  await doc.waitFor();
-  // The next change is one of this file, and then of the next file.
+  // The next change is the next one from there, then of the next file.
+  const at = (text) => page.locator(".code .row.active").filter({ hasText: text }).waitFor();
+  const back = async () => {
+    await press("Alt+ArrowLeft");
+    await doc.waitFor();
+  };
   await changeAndRead(page, { "viewer.after_last_change": "next_file" });
+  await page.getByRole("button", { name: "Show changes" }).click();
+  await at("The end.");
+  await back();
+  await press("Alt+ArrowUp");
+  await at(/Pick (two|ten) pears/);
+  await back();
   await press("Alt+ArrowDown");
-  await change.waitFor();
-  await press("Alt+ArrowDown");
-  await page.locator(".code .row.active").filter({ hasText: "The end." }).waitFor();
+  await at("The end.");
   await press("Alt+ArrowDown");
   await source("late.md");
 
@@ -118,21 +124,47 @@ export async function markdownPages(page, root, env, rvw) {
   execFileSync(rvw, ["show", "--review", review_id, "--locations", locations], options);
   await doc.locator(".md-range").filter({ hasText: "Plums" }).waitFor();
 
-  // From the source it is checked off at once.
-  await open("comment");
-  await source("guide.md");
-  await press("x");
-  await saved(read, 1);
-
-  // An entry is not checked off from a page without all of its lines.
-  await open("html");
-  await source("guide.md");
-  await press("m");
+  // A page says what it lacks, all in one line.
+  const anchor = { path: "mixed.md", side: "head", lines: [5, 5] };
+  const thread = { review_id, revision: 1, anchor, body: "How dry?" };
+  execFileSync(rvw, ["thread", "start", "--input", "-"], {
+    ...options,
+    input: JSON.stringify(thread),
+  });
+  const show = (name) => page.getByRole("button", { name, exact: true }).click();
+  await open("mixed");
+  await banner(/Changed in this .*Not on this page: line 3.*1 open discussion/);
+  assert.equal(await page.locator(".mainPane .banner").count(), 1);
+  assert.deepEqual(await marked(), ["5-5"]);
+  await show("Show");
+  await at("Weigh twice.");
+  await back();
+  // An agent can point at just those lines, which the page cannot show.
+  const missing = JSON.stringify([
+    { path: "mixed.md", lines: [3, 3], quote: "<p>Weigh twice.</p>" },
+  ]);
+  execFileSync(rvw, ["show", "--review", review_id, "--locations", missing], options);
+  await at("Weigh twice.");
+  await open("mixed");
   await doc.waitFor();
+  // The change at the top of the page counts.
+  await show("Show changes");
+  await at(/Plums|Figs/);
+  await back();
+  await show("Open");
+  await page.locator(".blurb").getByText("How dry?").waitFor();
+  await source("mixed.md");
+  await press("Escape");
+
+  // An entry is not checked off from a page without all of its text.
+  await open("mixed");
+  await doc.getByText("Wash.").waitFor();
   await press("x");
   await page.getByText("Showing the lines of this entry. Check again once read.").waitFor();
-  await source("guide.md");
-  assert.equal(read(), 1);
+  await source("mixed.md");
+  assert.equal(read(), 0);
+  await press("x");
+  await saved(read, 1);
 
   await set(page, "viewer.markdown", "automatic");
   await page.goto("about:blank");

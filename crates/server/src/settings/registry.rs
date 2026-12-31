@@ -803,7 +803,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
             "alert system notification"),
         ("viewer.markdown", OPENING, "Markdown files", json!("rendered"),
             json!(["automatic", "rendered", "source"]),
-            "How they open, from the next review or repository on. Rendered shows the page, and the source where the page lacks the lines that are meant, such as old ones. Automatic shows the source for links to lines and in a comparison, except for added files, and the page otherwise.",
+            "How they open, from the next review or repository on. Rendered shows the page, and the source where the page has none of the lines that are meant, such as old ones. Automatic shows the source for links to lines and in a comparison, except for added files, and the page otherwise.",
             "document preview md"),
     ];
     for (key, place, label, default, accepted, description, aliases) in behaviour {

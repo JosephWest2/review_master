@@ -1247,6 +1247,11 @@ main {
   overflow: auto;
   max-height: 32%;
 }
+/* It wraps with its button. */
+.elsewhere {
+  display: inline-block;
+  white-space: pre;
+}
 /* Over the code, which stays where it is. */
 .otherFiles {
   position: relative;
