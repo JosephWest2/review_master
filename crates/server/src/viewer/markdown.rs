@@ -32,10 +32,11 @@ pub(super) fn render(text: &str) -> Result<Vec<u8>> {
     #[derive(Serialize)]
     struct Document {
         events: Vec<Value>,
+        /// Lines whose text is not on the page, such as HTML.
+        hidden: Vec<[usize; 2]>,
     }
-    json(Document {
-        events: events(text)?,
-    })
+    let (events, hidden) = parse(text, HIGHLIGHT)?;
+    json(Document { events, hidden })
 }
 
 pub(super) fn check_size(bytes: u64) -> Result<()> {
@@ -45,8 +46,10 @@ pub(super) fn check_size(bytes: u64) -> Result<()> {
     Ok(())
 }
 
+const HIGHLIGHT: usize = 64 * 1024;
+
 pub(super) fn events(text: &str) -> Result<Vec<Value>> {
-    parse(text, 64 * 1024)
+    Ok(parse(text, HIGHLIGHT)?.0)
 }
 
 /// Source bytes of notes parsed with their list. The document of a formatted
@@ -64,7 +67,7 @@ pub(crate) fn note_events(items: &mut Value) {
             continue;
         };
         remaining -= note.len();
-        if let Ok(events) = parse(note, 0) {
+        if let Ok((events, _)) = parse(note, 0) {
             item["note_events"] = Value::Array(events);
         }
     }
@@ -92,7 +95,7 @@ fn front_matter(text: &str) -> Option<std::ops::Range<usize>> {
     yaml.then_some(4..4 + ended)
 }
 
-fn parse(text: &str, mut highlight_bytes: usize) -> Result<Vec<Value>> {
+fn parse(text: &str, mut highlight_bytes: usize) -> Result<(Vec<Value>, Vec<[usize; 2]>)> {
     check_size(text.len() as u64)?;
     // Give the parser and the line map the same CommonMark line endings.
     // Only the rendered document uses this copy.
@@ -126,11 +129,35 @@ fn parse(text: &str, mut highlight_bytes: usize) -> Result<Vec<Value>> {
     let mut code = String::new();
     let deadline = Instant::now() + HIGHLIGHT_TIME;
     let mut remaining = 2 << 20;
-    for (event, span) in Parser::new_ext(&text[start..], opts).into_offset_iter() {
-        let lines = json!([
+    let lines_of = |span: &std::ops::Range<usize>| {
+        [
             line(start + span.start),
-            line(start + span.end.saturating_sub(1).max(span.start))
-        ]);
+            line(start + span.end.saturating_sub(1).max(span.start)),
+        ]
+    };
+    let parser = Parser::new_ext(&text[start..], opts);
+    // What the page leaves out, and the lines that have something on it all the same.
+    let mut dropped = parser
+        .reference_definitions()
+        .iter()
+        .map(|(_, definition)| lines_of(&definition.span))
+        .collect::<Vec<_>>();
+    let mut shown = vec![false; breaks.len() + 2];
+    for (event, span) in parser.into_offset_iter() {
+        let at = lines_of(&span);
+        match &event {
+            Event::InlineHtml(html) if is_break(html) => {}
+            Event::Html(_) | Event::InlineHtml(_) | Event::Start(Tag::Image { .. }) => {
+                dropped.push(at);
+            }
+            Event::Text(t) if t.trim().is_empty() => {}
+            Event::Text(_)
+            | Event::Code(_)
+            | Event::FootnoteReference(_)
+            | Event::TaskListMarker(_) => shown[at[0]..=at[1]].fill(true),
+            _ => {}
+        }
+        let lines = json!(at);
         // GitHub's notes, such as `> [!NOTE]`, begin with their name.
         let mut heading = None;
         let mut data = match event {
@@ -230,9 +257,19 @@ fn parse(text: &str, mut highlight_bytes: usize) -> Result<Vec<Value>> {
         }
     }
     if footnotes {
-        return Ok(number_notes(events, breaks.len() + 1));
+        events = number_notes(events, breaks.len() + 1);
     }
-    Ok(events)
+    let mut hidden = Vec::<[usize; 2]>::new();
+    dropped.sort_unstable();
+    for line in dropped.into_iter().flat_map(|[first, last]| first..=last) {
+        match hidden.last_mut() {
+            _ if shown[line] => {}
+            Some([_, last]) if line <= *last => {}
+            Some([_, last]) if line == *last + 1 => *last = line,
+            _ => hidden.push([line, line]),
+        }
+    }
+    Ok((events, hidden))
 }
 
 /// A path, a heading or both: a colon before them would name a scheme.
@@ -341,6 +378,37 @@ mod tests {
                 .map(|e| e["lines"].clone())
                 .collect();
             assert_eq!(blocks, [json!([1, 4]), json!([5, 5]), json!([6, 6])]);
+        }
+    }
+
+    #[test]
+    fn lines_without_a_place_on_the_page_are_named() {
+        let hidden = |source: &str| {
+            let doc: Value = serde_json::from_slice(&render(source).unwrap()).unwrap();
+            doc["hidden"].clone()
+        };
+        for (source, lines) in [
+            ("# One\n\n- two\n\n| a |\n|---|\n| b |\n", json!([])),
+            ("One\n\n<!-- two\n\nthree -->\n\nFour\n", json!([[3, 5]])),
+            (
+                "<details>\n<summary>One</summary>\n\nTwo\n\n</details>\n",
+                json!([[1, 2], [6, 6]]),
+            ),
+            (
+                "One [two].\n\n[two]: https://example.com\n",
+                json!([[3, 3]]),
+            ),
+            // Its text is on the page without the tags.
+            (
+                "Press <kbd>x</kbd><br>\n<img src=a>\nnow\n",
+                json!([[2, 2]]),
+            ),
+            ("![](a.png)\n\n![Pears](b.png)\n", json!([[1, 1]])),
+            // An example of HTML is text.
+            ("```html\n<p>\n```\n", json!([])),
+            ("---\na: b\n---\n\n<p>\n", json!([[5, 5]])),
+        ] {
+            assert_eq!(hidden(source), lines, "{source}");
         }
     }
 
