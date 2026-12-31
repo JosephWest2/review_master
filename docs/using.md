@@ -101,8 +101,8 @@ setting does stands beside it in Settings. What is decided but not built is in [
 - `Ctrl-P` finds a file. Type words in any order: `'word` has to match letter for letter, `^word` and
   `word$` at the start or end of the path, and `!word` leaves files out. `Ctrl-G` goes to a line.
 - `Ctrl-O` finds a function, class, method, type or constant of the version you read by its name, with the
-  same words, and `Ctrl-Shift-O` lists those of the open file. Each key also switches while the box is
-  open. In a comparison, *removed* marks what only the old side has.
+  same words, and `Ctrl-Shift-O` lists those of the file in the active pane. Each key also
+  switches while the box is open. In a comparison, *removed* marks what only the old side has.
 - The explorer shows every file, with those that changed marked. `e` finds the open file in it.
 - `Shift-E` filters it by path and by the text in files. `*.yaml` and `docs/` match at any depth,
   `./docs/` only at the top, `**` crosses folders, `*.{ts,tsx}` is either, and commas separate patterns.
