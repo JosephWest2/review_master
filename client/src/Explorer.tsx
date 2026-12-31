@@ -231,6 +231,8 @@ export function Explorer(props: {
   open: (path: string) => void;
   bind: (actions: ExplorerActions) => void;
   first: (path: string, changed: boolean) => void;
+  // The repository's reading list whose entries are marked.
+  list?: string;
   // The reading list's entries for the changed files of the snapshot.
   touched: (ids: string[], empty: boolean) => void;
 }) {
@@ -421,6 +423,7 @@ export function Explorer(props: {
     try {
       const page = await request<Page>("file_tree", {
         ...snapshot,
+        list_id: props.list,
         folders: asked,
         limit,
       });
@@ -553,6 +556,7 @@ export function Explorer(props: {
     const folders_first = behaviour("explorer.order") === "folders_first";
     // Membership is independent of check-offs and notes.
     const membership = props.membership;
+    const list_id = untrack(() => props.list);
     const needle = contains();
     const absent = lacks();
     const contentFilters = Number(!!needle) + Number(!!absent);
@@ -621,7 +625,7 @@ export function Explorer(props: {
             const ask = async () => {
               const { files } = await request<Page>(
                 "file_tree",
-                { ...snapshot, ...filters, paths, limit: many },
+                { ...snapshot, list_id, ...filters, paths, limit: many },
                 signal,
               );
               for (const file of files) add(file);
@@ -652,6 +656,7 @@ export function Explorer(props: {
             "file_tree",
             {
               ...snapshot,
+              list_id,
               ...filters,
               folders_first,
               navigation,

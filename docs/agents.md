@@ -22,8 +22,8 @@ contract, and `rvw guidance show [--repo <path>]` exactly what an agent is told.
 | Start a published discussion | `start_thread` | `rvw thread start` |
 | Reply, claim, release, address, decline, resolve, reopen | `reply_to_thread` | `rvw reply` |
 | Change or discard a comment that the reader holds, given its text | none: done by a person | `rvw thread edit` |
-| Add to a review's or the repository's reading list | `add_items` | `rvw add-items` |
-| Write, read or remove the repository reading list | `set_reading_list`, `get_reading_list`, `remove_reading_list` | `rvw reading-list set`, `get`, `remove` |
+| Add to a review's or a repository's reading list | `add_items` | `rvw add-items` |
+| Write, read or remove a repository's reading lists | `set_reading_list`, `get_reading_list`, `remove_reading_list` | `rvw reading-list set`, `get`, `remove` |
 | Open a repository, read and steer the window | `get_context`, `show`, `annotate` | `rvw context`, `rvw show`, `rvw annotate` |
 | Attach a SCIP file; detach by language, project or all | `attach_index`, `detach_index` | `rvw index attach`, `rvw index detach` |
 | Build every project or one, list or cancel builds | `build_index`, `list_indexers`, `cancel_index_build` | `rvw index build`, `list`, `cancel` |
@@ -85,8 +85,10 @@ place as `found`, `corrected` or `unverified`, and one that is unverified cannot
 Writing or adding to a repository's list shows it too, unless `quiet` is given. While a review is on
 screen, that waits in a notice as well, because the list is not part of the review.
 
-**Lists of several agents.** A repository has one list. `set_reading_list` refuses to drop another
-session's entries, and the answer names the two ways on: `add_items`, or `replace`.
+**A list for each explanation.** `set_reading_list` begins a new list, and its answer has the `list_id`
+to change, add to, read or remove it by. Without one it writes the session's own list of the same title
+again. The other calls then take the session's last list, or to read and add the newest one
+([D43](decisions/reviews.md#d43-each-explanation-has-a-reading-list-of-its-own)).
 
 **A response without an answer.** The reader can finish without choosing. `option` is then `null`, `note`
 and the threads say what they want, and nothing is approved. An answer from the repository is in

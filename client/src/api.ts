@@ -195,6 +195,18 @@ export interface Inbox {
   queue: Entry[];
   history: Entry[];
   repositories: string[];
+  lists: ListSummary[];
+}
+/** One of the reading lists of a repository. */
+export interface ListSummary {
+  list_id: string;
+  repo: string;
+  title: string;
+  // Nobody's name for one that the reader began.
+  session?: string;
+  at: number;
+  read: number;
+  total: number;
 }
 interface Snapshot {
   compare?: "direct" | "merge_base";
@@ -265,7 +277,7 @@ export interface Comparison {
   base_revision?: number | null;
   exploration_id?: string;
 }
-export type ListDestination = Destination | { repo: string };
+export type ListDestination = Destination | { repo: string; list_id?: string };
 export function checked(checks: Checks, item: Item) {
   return Object.hasOwn(checks, item.id);
 }

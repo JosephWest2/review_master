@@ -132,6 +132,7 @@ fn operation(
             "session" => "session-label".into(),
             "review_id" => "review".into(),
             "thread_id" => "thread".into(),
+            "list_id" => "list".into(),
             "all_repositories" => "all".into(),
             s => s.replace('_', "-"),
         };
@@ -442,7 +443,6 @@ fn arguments(op: &Operation, m: &ArgMatches) -> Result<Value> {
                 | "claim"
                 | "release"
                 | "modified"
-                | "replace"
                 | "quiet"
                 | "clear"
                 | "discard"

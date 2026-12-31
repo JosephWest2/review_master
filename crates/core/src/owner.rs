@@ -36,7 +36,8 @@ impl Store {
         self.read(|db| {
             let mut q = db.sql.prepare(
                 "SELECT name,rowid AS used FROM scopes UNION ALL SELECT scope,0 FROM reviews
-                 UNION ALL SELECT scope,0 FROM reading_lists ORDER BY used DESC,name",
+                 UNION ALL SELECT scope,0 FROM reading_lists
+                 WHERE removed IS NULL ORDER BY used DESC,name",
             )?;
             let mut all: Vec<String> = q
                 .query_map([], |r| r.get(0))?

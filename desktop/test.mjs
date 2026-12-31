@@ -2476,7 +2476,7 @@ async function reviewsInBrowser(
   phase("pages brought back");
   await pagesBroughtBack(openBrowser, root, env, rvw, submission);
   phase("range ticks");
-  await rangeTicks(browser, tab, root, env, rvw, submission);
+  await rangeTicks(browser, tab, root, env, rvw, submission, phase);
   submission.agent("withdraw", { review_id: submission.review.review_id });
   phase("browser feedback before file selection");
   await initialFeedback(tab, root, submission);

@@ -42,6 +42,8 @@ export interface Position {
   };
 }
 export interface Place extends Comparison {
+  // The repository's reading list that was open.
+  list?: string;
   item?: string;
   itemJump?: boolean;
   range?: { index: number; side: Side; first: number; last: number };

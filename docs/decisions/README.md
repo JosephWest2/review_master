@@ -53,3 +53,4 @@ consideration* are not yet agreed. Only the owner moves a decision to *Accepted*
 | D40 | [Any changed file can be marked as read](reviews.md#d40-any-changed-file-can-be-marked-as-read) | From the owner 2026-12-28; built | reviews |
 | D41 | [A second pane instead of Peek](reading.md#d41-a-second-pane-instead-of-peek) | From the owner 2026-12-28; built | reading |
 | D42 | [Markdown opens as a page](reading.md#d42-markdown-opens-as-a-page) | From the owner 2026-12-31 | reading |
+| D43 | [Each explanation has a reading list of its own](reviews.md#d43-each-explanation-has-a-reading-list-of-its-own) | From the owner 2026-12-30; built | reviews |

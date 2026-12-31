@@ -59,6 +59,8 @@ export interface ShowAction extends Author {
   title_events?: MarkdownEvent[];
   // The entry of the repository's reading list to open.
   item: string | null;
+  // The one that this entry, or the open one, is on.
+  list?: string | null;
   // The open entry that the lines are in.
   keeps?: string | null;
   locations: Checked[];
@@ -98,7 +100,7 @@ export function agents(
   path: () => string | undefined,
   // The entry of the reading list that is open, and the sides that show the version
   // its lines are from.
-  item: () => (Item & { sides: Side[] }) | undefined,
+  item: () => (Item & { sides: Side[]; list?: string }) | undefined,
   viewer: () => Viewer | undefined,
   source: () => Page | undefined,
   explorer: () => ExplorerActions | undefined,
@@ -174,6 +176,7 @@ export function agents(
       note: open?.note ?? null,
       entry: open && {
         id: open.id,
+        list_id: open.list,
         path: open.target.path,
         lines: open.target.lines,
         base_lines: open.target.base_lines,

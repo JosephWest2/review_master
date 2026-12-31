@@ -19,6 +19,7 @@ import {
   type ItemRange,
   itemRanges,
   type ListDestination,
+  type ListSummary,
   present,
   request,
   type Target,
@@ -30,7 +31,9 @@ import { tip } from "./commands";
 import { type Thread, within } from "./comments/model";
 import { Heading } from "./Heading";
 import { Icon } from "./Icon";
+import { when, writer } from "./Launcher";
 import { Markdown, type MarkdownEvent, noteEvents } from "./Markdown";
+import { Menu } from "./Menu";
 import { nameTip } from "./nameTip";
 import { Keys, Overlay } from "./Overlay";
 
@@ -253,6 +256,11 @@ function Tick(props: {
 }
 export function Reading(props: {
   title?: string;
+  // Those of the repository, and the one that is open.
+  lists: ListSummary[];
+  list?: string;
+  openList: (id: string) => void;
+  removeList: (list: ListSummary) => void;
   items: Item[];
   checks: Checks;
   partial?: Ticks;
@@ -272,6 +280,10 @@ export function Reading(props: {
   add: () => void;
 }) {
   const [expanded, setExpanded] = starting("viewer.reading_list");
+  // The rows of the menu stay as they are from a removal until it closes, so that
+  // another click at the same place meets no other list.
+  const [removing, setRemoving] = createSignal<ListSummary[]>();
+  const rows = () => removing() ?? props.lists;
   // An entry unfolds its ranges when it is first opened and stays that way,
   // so opening another one does not move the rows above it.
   const [unfolded, setUnfolded] = createSignal<Record<string, boolean>>({});
@@ -356,8 +368,28 @@ export function Reading(props: {
         </Show>
       </div>
       <div class="items" hidden={!expanded()}>
-        <Show when={props.title && props.title !== "Reading list"}>
-          <h3>{props.title}</h3>
+        <Show
+          when={rows().length > 1}
+          fallback={
+            <Show when={props.title && props.title !== "Reading list"}>
+              <h3>{props.title}</h3>
+            </Show>
+          }
+        >
+          <h3>
+            <Lists
+              title={props.title}
+              lists={props.lists}
+              rows={rows()}
+              closed={() => setRemoving()}
+              list={props.list}
+              open={props.openList}
+              remove={(list) => {
+                setRemoving(rows());
+                props.removeList(list);
+              }}
+            />
+          </h3>
         </Show>
         <For
           each={Array.from(list().keys())}
@@ -580,6 +612,85 @@ export function Reading(props: {
         </For>
       </div>
     </section>
+  );
+}
+
+// The title of the list, with the others under it.
+function Lists(props: {
+  title?: string;
+  lists: ListSummary[];
+  rows: ListSummary[];
+  list?: string;
+  open: (id: string) => void;
+  remove: (list: ListSummary) => void;
+  closed: () => void;
+}) {
+  return (
+    <Menu
+      id="lists"
+      class="listTitle"
+      closed={props.closed}
+      label={`Reading lists: ${props.title}`}
+      button={
+        <>
+          <span>{props.title}</span>
+          <Icon name="down" />
+        </>
+      }
+    >
+      {/* By their ids, so that a row keeps the focus when its count changes. */}
+      <For each={props.rows.map((l) => l.list_id)}>
+        {(id) => {
+          const listed = () => props.lists.find((l) => l.list_id === id);
+          const list = () =>
+            listed() ?? props.rows.find((l) => l.list_id === id);
+          return (
+            <div class="listRow">
+              <button
+                type="button"
+                role="menuitemradio"
+                aria-checked={id === props.list}
+                aria-disabled={!listed()}
+                tabindex="-1"
+                onClick={(e) => {
+                  if (!listed()) return;
+                  e.currentTarget.closest<HTMLElement>(".menu")?.hidePopover();
+                  props.open(id);
+                }}
+              >
+                <Icon name="check" />
+                <span>
+                  {list()?.title}
+                  <small>
+                    {writer(list())} · {when(list()?.at ?? 0)}
+                  </small>
+                </span>
+                <Count
+                  n={list()?.read ?? 0}
+                  total={list()?.total ?? 0}
+                  unit="read"
+                />
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                data-beside
+                aria-disabled={!listed()}
+                tabindex="-1"
+                title="Remove this list, with its ticks and your entries"
+                aria-label={`Remove ${list()?.title}`}
+                onClick={() => {
+                  const gone = listed();
+                  if (gone) props.remove(gone);
+                }}
+              >
+                <Icon name="close" />
+              </button>
+            </div>
+          );
+        }}
+      </For>
+    </Menu>
   );
 }
 

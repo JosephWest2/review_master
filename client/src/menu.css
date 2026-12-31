@@ -44,3 +44,31 @@
   flex: 1;
   text-align: start;
 }
+#lists {
+  --width: min(24rem, 100vw - 12px);
+}
+.menu .listRow {
+  display: flex;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.listRow > :first-child {
+  flex: 1;
+  min-width: 0;
+  padding: 0.35rem 0.5rem 0.35rem 0.9rem;
+}
+.menu .listRow > :first-child > span {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.menu .listRow > :first-child > [role="img"] {
+  flex: none;
+}
+.listRow [aria-disabled="true"] {
+  color: var(--subtle);
+}
+.listRow small {
+  display: block;
+  color: var(--muted);
+}

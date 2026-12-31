@@ -30,7 +30,7 @@ fn chooses(action: &str, v: &Value) -> bool {
 pub(crate) fn line_of(action: &str, v: &Value) -> String {
     let marks = action == "read_files";
     let version = marks.then(|| &v["exploration_id"]);
-    json!([marks, v["repo"], v["review_id"], version]).to_string()
+    json!([marks, v["repo"], v["list_id"], v["review_id"], version]).to_string()
 }
 pub(super) fn review(v: &Value) -> Result<Id> {
     core::review_id::parse::<serde_json::Error>(v.as_str().unwrap_or_default())
@@ -118,8 +118,11 @@ fn validate(op: &Operation, v: &Value) -> Result<()> {
     {
         return Err(invalid("Give repo or both review_id and revision"));
     }
-    if op.action == Action::Add && obj.contains_key("quiet") && obj.contains_key("review_id") {
-        return Err(invalid("quiet is for a repository's list"));
+    if op.action == Action::Add
+        && obj.contains_key("review_id")
+        && let Some(name) = ["quiet", "list_id"].iter().find(|k| obj.contains_key(**k))
+    {
+        return Err(invalid(format!("{name} is for a repository's list")));
     }
     if op.action == Action::Wait
         && !matches!(
@@ -227,7 +230,18 @@ fn add_progress(
     }
 }
 fn list(value: core::ReadingList) -> Value {
-    json!({"repo":value.scope,"title":value.title,"items":items(&value.items,None)})
+    json!({"list_id":core::list_id::format(value.id),"repo":value.scope,"title":value.title,
+        "items":items(&value.items,None)})
+}
+/// The list with the id in the call, or the one that the store takes without it.
+pub(crate) fn list_target(scope: String, id: Option<&Value>) -> Result<Target> {
+    let kind = "code".into();
+    let Some(id) = id else {
+        return Ok(Target::Scope { scope, kind });
+    };
+    let list = core::list_id::parse::<serde_json::Error>(id.as_str().unwrap_or_default())
+        .map_err(|_| invalid("Expected a list id such as rl_1"))?;
+    Ok(Target::List { scope, list })
 }
 fn revision(r: &core::Revision, url: Option<&str>) -> Value {
     let mut result = r.payload.clone();
@@ -560,55 +574,72 @@ impl Api {
                         Some(self.url(id)),
                     )
                 } else {
-                    let scope = scope.clone();
-                    (Target::Scope { scope, kind }, None)
+                    (list_target(scope.clone(), v.get("list_id"))?, None)
                 };
                 let added = db
-                    .add_items(session.clone(), key, target, decode(v["items"].take())?)
+                    .add_items(
+                        session.clone(),
+                        key,
+                        target.clone(),
+                        decode(v["items"].take())?,
+                    )
                     .await?;
                 let mut result = json!({"items":items(&added,url.as_deref())});
                 // A retry can come after the list was removed.
                 if url.is_none()
-                    && v["quiet"] != true
-                    && let Ok(list) = db.reading_list(scope).await
+                    && let Ok(view) = db.list_view_for(Some(session.clone()), target).await
+                    && added
+                        .first()
+                        .is_some_and(|new| view.list.items.iter().any(|i| i.id == new.id))
                 {
-                    self.show_list(session, list.scope, &list.title, added.first(), &mut result)
-                        .await;
+                    result["list_id"] = json!(core::list_id::format(view.list.id));
+                    result["title"] = json!(view.list.title);
+                    if v["quiet"] != true {
+                        self.show_list(session, &view.list, added.first(), &mut result)
+                            .await;
+                    }
                 }
                 result
             }
             SetList => {
+                let id = match list_target(String::new(), v.get("list_id"))? {
+                    Target::List { list, .. } => list,
+                    _ => 0,
+                };
                 let input = core::ReadingList {
+                    id,
                     scope,
                     kind,
                     title: decode(v["title"].take())?,
                     items: decode(v["items"].take())?,
                 };
                 let shows = v["quiet"] != true && !input.items.is_empty();
-                let saved = if v["replace"] == true {
-                    db.replace_reading_list(session.clone(), key, input).await?
-                } else {
-                    db.set_reading_list(session.clone(), key, input).await?
-                };
+                let saved = db.set_reading_list(session.clone(), key, input).await?;
                 let saved = self.items_now(saved).await?;
                 let mut result = list(saved.clone());
                 if shows {
-                    let first = saved.items.first();
-                    self.show_list(session, saved.scope, &saved.title, first, &mut result)
+                    self.show_list(session, &saved, saved.items.first(), &mut result)
                         .await;
                 }
                 result
             }
             GetList => {
-                let mut view = db.list_view(scope).await?;
+                let target = list_target(scope.clone(), v.get("list_id"))?;
+                let mut view = db.list_view_for(Some(session), target).await?;
                 view.list = self.items_now(view.list).await?;
-                let items = view.list.items.clone();
+                let (id, items) = (view.list.id, view.list.items.clone());
                 let mut result = list(view.list);
                 add_progress(&mut result["items"], &items, &view.checks, &view.partial);
+                let mut others = db.reading_lists(Some(scope)).await?;
+                others.retain(|list| list.id != id);
+                if !others.is_empty() {
+                    result["lists"] = json!(others);
+                }
                 result
             }
             RemoveList => {
-                db.remove_reading_list(session, key, scope).await?;
+                let target = list_target(scope, v.get("list_id"))?;
+                db.remove_reading_list(session, key, target).await?;
                 json!({"removed":true})
             }
             EditHeld => {
@@ -920,10 +951,8 @@ impl Api {
         let path = repo
             .as_str()
             .ok_or_else(|| invalid("Expected a repository path"))?;
-        Ok(Target::Scope {
-            scope: self.scope(path, Action::GetList).await?,
-            kind: "code".into(),
-        })
+        let id = v.get("list_id").filter(|id| !id.is_null());
+        list_target(self.scope(path, Action::GetList).await?, id)
     }
 
     /// A tick or a mark. It has its turn before anything is asked of Git, which can take
@@ -967,9 +996,14 @@ impl Api {
         if !expected.is_object() {
             return Err(invalid("Include the item's target from the owner view"));
         }
-        if let Target::Scope { scope, .. } = &target {
+        if matches!(target, Target::Scope { .. }) {
+            // A page from before there were several. Its entry can be on another one too.
+            return Err(invalid("Reload the page to check this off"));
+        }
+        if matches!(target, Target::List { .. }) {
             let shown = decode(v["exploration_id"].take())?;
-            expected = self.stored_target(scope, shown, &item, expected).await?;
+            let target = target.clone();
+            expected = self.stored_target(target, shown, &item, expected).await?;
         }
         self.store
             .check_item(target, item, expected, range, read)
@@ -1101,9 +1135,8 @@ impl Api {
             return self.explore(v).await;
         }
         if action == "get_exploration" {
-            return self
-                .get_exploration(&decode::<String>(v["exploration_id"].take())?)
-                .await;
+            let id: String = decode(v["exploration_id"].take())?;
+            return self.get_exploration(&id, v.get("list_id")).await;
         }
         if action == "place_drafts" {
             return self.place_drafts(v).await;
@@ -1127,7 +1160,8 @@ impl Api {
         if action == "inbox" {
             let (queue, history) = self.store.inbox().await?;
             return Ok(
-                json!({"queue":queue,"history":history,"repositories":self.repositories().await?}),
+                json!({"queue":queue,"history":history,"repositories":self.repositories().await?,
+                    "lists":self.store.reading_lists(None).await?}),
             );
         }
         if action == "events" {
@@ -1136,18 +1170,30 @@ impl Api {
         if action == "read_files" {
             return self.read_files(v).await;
         }
-        if matches!(action, "add_items" | "remove_own_item" | "get_reading_list") {
+        if matches!(
+            action,
+            "add_items" | "remove_own_item" | "get_reading_list" | "remove_list" | "restore_list"
+        ) {
             let target = self.list_of(&mut v).await?;
-            if action == "get_reading_list"
-                && let Target::Scope { scope, .. } = target
+            if action == "remove_list" && matches!(target, Target::List { .. }) {
+                self.store.remove_own_reading_list(None, target).await?;
+                return Ok(json!({"received":true}));
+            }
+            if action == "restore_list"
+                && let Target::List { scope, list } = target
             {
-                return Ok(json!(self.store.list_view(scope).await?));
+                self.store.restore_reading_list(scope, list).await?;
+                return Ok(json!({"received":true}));
+            }
+            if action == "get_reading_list" && !matches!(target, Target::Review { .. }) {
+                return Ok(json!(self.store.list_view(target).await?));
             }
             if action == "add_items" {
                 unpack_items(&mut v)?;
                 if let Some(value) = v.get("exploration_id") {
                     let (_, shot) = self.exploration(&decode::<String>(value.clone())?).await?;
-                    if !matches!(&target, Target::Scope {scope,..} if *scope==shot.repo) {
+                    if !matches!(&target, Target::Scope { scope, .. } | Target::List { scope, .. } if *scope == shot.repo)
+                    {
                         return Err(invalid("Choose this repository's reading list"));
                     }
                     let revision = core::Revision {
@@ -1158,7 +1204,7 @@ impl Api {
                         .store
                         .add_exploration_items(
                             decode(v["key"].take())?,
-                            shot.repo,
+                            target,
                             decode(v["items"].take())?,
                             revision,
                         )
