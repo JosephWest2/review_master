@@ -1,8 +1,8 @@
-# Agents
+# Agents and CLI reference
 
-Agents reach the daemon two ways, and neither is a fallback: MCP tools, served over stdio by `rvw mcp`,
-and the `rvw` command. Both come from one operation table. `rvw <command> --schema` prints an operation's
-contract, and `rvw guidance show [--repo <path>]` exactly what an agent is told.
+Looking to connect a coding agent? Start with [Connect an agent](../README.md#connect-an-agent) and [Work with agents in your window](using.md#work-with-agents-in-your-window).
+
+Agents talk to the daemon through two first-class interfaces built from one operation table: MCP tools over stdio (`rvw mcp`) and the `rvw` CLI. Run `rvw <command> --schema` for an operation's contract, or `rvw guidance show [--repo <path>]` for the exact instructions agents receive.
 
 ## Which operations are where
 
@@ -35,118 +35,44 @@ contract, and `rvw guidance show [--repo <path>]` exactly what an agent is told.
 | Open a path for exploration | none | `rvw <path>[:line] [--at] [--compare] [--browser]` |
 | Install, uninstall, browser sessions, serve, stop, open, the MCP server | none: done by a person or script | `rvw install`, `uninstall`, `sessions [revoke]`, `serve`, `stop`, `open`, `mcp` |
 
-A new operation goes into `crates/server/src/operations.rs` and into this table.
+Add any new operation to both `crates/server/src/operations.rs` and this table.
 
 ## Rules across tools
 
-**Sessions.** The agent token authenticates the caller, and a name connects its work. Each `rvw mcp`
-connection gets one. On the command line `RVW_SESSION` or `--session` gives it, and the same name keeps
-claims and retry keys across commands and connections. `rvw submit` without one makes up a name and
-returns it as `session`.
-
-**Retries.** Calls that write to a review, a discussion or a reading list take an optional `key`, so that a
-repeat is no second change. A failed call leaves its key free. After a review is removed, a retry says
-so and does not create it again.
-
-**State.** State is the truth and events are notifications: `get_review` always returns the current
-state. A failed call changes nothing. A call that names a `revision` needs the latest one. An older
-revision, a closed or withdrawn review, or a list that was replaced meanwhile is a conflict.
-
-**Amending from a submission.** `amend_review` takes what `submit_review` does, so one file serves both.
-It changes the title, reasons, summary, mode and items that are given. What belongs to the review, such
-as its code and author, has to match and is refused otherwise, never ignored.
-
-**Reasons.** `why` is the reason for the whole change and is shown before the summary. On a revision it
-is that revision's own, returned as `notes_why`.
-
-**Policy.** A repository can require a blocking review for itself or for paths that a revision touches. A
-request for `non_blocking` is then overridden on submit and revise, and refused on amend.
-
-**The cursor.** Pass back the cursor from your last wait. It keeps a position per review and repository,
-because one position would lose events when the watched set changes. It never expires. Each filter has
-its own.
-
-**Pushes.** A push is a `thread.created` event with `thread.comments[0].push` set, and its question is
-the `body`. With no question, explain the selection. A push from a review and one from standalone
-exploration arrive in separate feeds. Several listeners can see one, so claim `thread.id` before or with
-the answer. A new listener is offered every push that nobody answered. `thread.original.source` says what
-the reader saw, also if the checkout has changed since or the review does not hold the file.
-
-**Paths.** MCP needs absolute paths. A directory inside a working tree stands for the root of that tree.
-Linked worktrees and submodules have reviews, lists and gates of their own, and a submodule that is not
-checked out is refused, so that a review never goes to the outer repository by mistake. Reviews and the
-gate need a working tree. Reading lists and repository waits also work in a plain directory.
-
-**Quotes.** The daemon quotes the saved source, not the caller's text. `show` and `annotate` report each
-place as `found`, `corrected` or `unverified`, and one that is unverified cannot be opened.
-
-**Showing.** While the person writes in the window, a `show` waits there in a notice and answers with
-`offered`. `get_context` has `not_shown` when the session's last `show` did not reach the screen.
-Writing or adding to a repository's list shows it too, unless `quiet` is given. While a review is on
-screen, that waits in a notice as well, because the list is not part of the review.
-
-**A list for each explanation.** `set_reading_list` begins a new list, and its answer has the `list_id`
-to change, add to, read or remove it by. Without one it writes the session's own list of the same title
-again. The other calls then take the session's last list, or to read and add the newest one
-([D43](decisions/reviews.md#d43-each-explanation-has-a-reading-list-of-its-own)).
-
-**A response without an answer.** The reader can finish without choosing. `option` is then `null`, `note`
-and the threads say what they want, and nothing is approved. An answer from the repository is in
-`repository.option` instead. An agent that records one for the reader gives a note.
-
-**What stays with the reader.** Drafts, held comments and answers in the undo window are private.
-`rvw thread edit` takes the text of the held comment that it changes, so it tells nobody what is held.
-Check-offs are the reader's to set, and agents can read them
-([D39](decisions/reviews.md#d39-agents-can-read-the-readers-ticks)). An agent may record the reader's
-decision, or resolve and reopen threads, at the reader's request. Items the reader added stay the
-reader's ([D33](decisions/reviews.md#d33-an-item-the-owner-added-is-the-owners)).
-
-**Waiting.** Feedback arrives by waiting, or later through `list_reviews` with `open_threads`. Run long
-waits as `rvw wait` in the background. Nothing depends on server notifications, sampling or tasks,
-because clients differ in what they support. While a blocking review has no answer, `next` in a result
-gives the call that waits.
-
-**Indexes.** Opening a project says in `navigation` what state its index is in and what to do about it.
-The window makes the offer to build one, and an agent builds if the person has asked for an index.
-`language` and `project` build or detach a part. Wait with `list_indexers`. With `repo`, its
-`parser` names the projects without a current index, and `partly_covered` and `unanswered` say what an
-index leaves out. What a project needs is in [indexes.md](indexes.md).
-
-**What agents are told** is configuration
-([D19](decisions/principles.md#d19-mechanism-in-the-core-behaviour-in-configuration)). Changed
-instructions and tool descriptions reach clients that connect afterwards, changed guidelines at once. The
-person's own words are in `guidance.custom_instructions`. They come first, and with the default
-instructions stay within 2,048 characters, where some clients stop reading.
-
-**Settings.** The whole registry would fill an agent's context, so only a setting asked for by name comes
-with everything about it. A long value is cut and then called `value_start`, so that nobody saves the cut
-text. A batch is validated whole and applied together. `repo` limits a change to that repository. Undo
-goes by change id, and is refused if the setting changed since.
-
-**The gate** ([D4](decisions/reviews.md#d4-enforcing-a-blocking-review)). `rvw gate` allows only the
-given answer, on the latest revision of a review in this repository whose tree is that of the commit,
-with no pending blocking review of the tree. A withdrawn review never passes, closing keeps the answer,
-and an answer in its undo window counts as pending. It denies a response without an answer, and `reason`
-says so. A rebase or squash that keeps the files still
-matches. Use `pre-push`: `pre-merge-commit` skips fast-forward merges and conflicts resolved by hand. The
-gate does not work in hosted CI.
-
-**Exit status** of a command: 0 success, 1 the gate denied, 2 the call failed. A change that was made is
-a success even if its reply could not be written, so that a retry does not make it twice.
+- **Sessions.** The agent token authenticates callers; a session name links their work. Each `rvw mcp` connection gets one. On the CLI, pass `--session` or `RVW_SESSION` to preserve claims and retry keys across calls (`rvw submit` invents and returns `session` if omitted).
+- **Retries.** Write operations accept an optional `key` so repeats are idempotent. Failed calls leave keys unused; retrying after a review is removed reports that instead of recreating it.
+- **State.** State is truth and events are notifications: `get_review` returns current state, failed calls change nothing, and calls specifying `revision` require the latest one. Stale revisions, closed/withdrawn reviews, or replaced lists return a conflict.
+- **Amending from a submission.** `amend_review` accepts the same payload as `submit_review` to update title, reasons, summary, mode, or items. Review-level fields (code, author, etc.) must match and are refused otherwise, never silently ignored.
+- **Reasons.** `why` explains the whole change and displays before the summary; on a revision it explains that revision (`notes_why`).
+- **Policy.** When a repository requires blocking reviews for itself or touched paths, `non_blocking` is overridden on submit/revise and refused on amend.
+- **Cursors.** Pass back the cursor returned by your last wait. It tracks positions per review and repository (never expires, one cursor per filter) so changing the watched set never drops events.
+- **Pushes.** A push is a `thread.created` event with `thread.comments[0].push` set and the question in `body` (if empty, explain the selection). Review and exploration pushes arrive on separate feeds. Claim `thread.id` before or with your reply when multiple listeners exist. New listeners receive all unanswered pushes; `thread.original.source` captures what the reader saw even if the checkout changed or the file is outside the review.
+- **Paths.** MCP requires absolute paths; any path inside a working tree resolves to that tree's root. Linked worktrees and submodules have separate reviews, lists, and gates, and uninitialized submodules are refused. Reviews and `rvw gate` require a working tree; reading lists and repository waits also work in plain directories.
+- **Quotes.** The daemon quotes saved snapshots rather than caller text. `show` and `annotate` tag each location `found`, `corrected`, or `unverified` (unverified locations cannot open).
+- **Showing.** While the reader is typing, `show` queues in a notice and returns `offered` (`get_context` reports `not_shown` when your last `show` did not reach the screen). Writing or adding to a repository list displays it unless `quiet` is set, or queues in a notice while a review is open.
+- **Explanation lists.** `set_reading_list` creates a list and returns `list_id` (without `list_id`, it updates the session's own list with the same title). Other list calls default to the session's last list, or the newest list for reads and additions ([D43](decisions/reviews.md#d43-each-explanation-has-a-reading-list-of-its-own)).
+- **Responses without an option.** Readers may finish without picking an option (`option: null`, approving nothing); read `note` and threads for what they want. Repository-configured answers appear in `repository.option`. Recording a decision on the reader's behalf requires a `note`.
+- **Reader privacy and ownership.** Drafts, held comments, and responses inside the undo window stay private (`rvw thread edit` requires the held comment's current text so it reveals nothing). Only readers toggle check-offs, though agents can read them ([D39](decisions/reviews.md#d39-agents-can-read-the-readers-ticks)). Reader-added items stay theirs ([D33](decisions/reviews.md#d33-an-item-the-owner-added-is-the-owners)). Agents may record decisions or resolve/reopen threads only at the reader's request.
+- **Waiting.** Poll feedback via `wait_for_feedback` / `rvw wait`, or check later via `list_reviews` (`open_threads`). Run long waits as `rvw wait` in the background; nothing relies on MCP server notifications, sampling, or tasks. While a blocking review awaits an answer, `next` gives the wait call.
+- **Indexes.** Opening a project reports index status in `navigation`. The window offers builds; agents build when asked (`language` / `project` target a subset; wait via `list_indexers`). With `repo`, `parser` lists unindexed projects, and `partly_covered` / `unanswered` report gaps. See [indexes.md](indexes.md).
+- **Agent guidance.** Configurable ([D19](decisions/principles.md#d19-mechanism-in-the-core-behaviour-in-configuration)). Edits to instructions and tool descriptions apply to new client connections; guideline edits apply immediately. `guidance.custom_instructions` comes first and, with default instructions, fits within 2,048 characters (where some clients stop reading).
+- **Settings.** Only settings requested by key return full metadata so registries do not flood context. Truncated values return as `value_start` to prevent saving partial text. Batches validate and apply atomically; `repo` scopes a change to one repository; undo takes a change id and fails if the setting changed since.
+- **The gate** ([D4](decisions/reviews.md#d4-enforcing-a-blocking-review)). `rvw gate` passes only when the commit's tree matches the latest revision of the named review with the expected option and no pending blocking review of that tree (withdrawn reviews fail, closing preserves the answer, undo-window answers count as pending, and null options are denied with `reason`). Tree-preserving rebases or squashes still match. Install in `pre-push` (`pre-merge-commit` misses fast-forwards and manual conflict resolutions); not usable in hosted CI.
+- **Exit status.** `0` success, `1` gate denied, `2` call failed. A completed mutation exits `0` even if stdout fails, preventing duplicate retries.
 
 ## Limits an agent can hit
 
-`find_settings` with `keys` gives the value and range of those that are settings.
+Use `find_settings` with `keys` to inspect setting values and ranges.
 
 | Limit | Value or setting | What happens |
 | --- | --- | --- |
-| A line to `rvw mcp`, a command's `--input` | 2 MiB | Refused |
-| A call | 90 s, `install_indexer` 10 minutes more | It fails. A write that timed out has an unknown outcome, so retry it with its key |
-| A held wait | `server.wait_ms` | Returns `timed_out: true` with the same cursor |
-| Events per wait | 100 | `more: true`; wait again at once |
-| A thread claim | `review.claim_ms` | Lapses without activity; the session's activity, a wait included, renews it |
-| The reader's undo window | `review.undo_ms` | While an answer is held, decide, close and mode changes conflict |
-| Line ranges per item | 256 (`lines` plus `base_lines`) | The item is refused |
+| Input line to `rvw mcp` or CLI `--input` | 2 MiB | Refused |
+| Single call timeout | 90 s (`install_indexer` +10 min) | Fails; retry writes with the same `key` |
+| Held wait duration | `server.wait_ms` | Returns `timed_out: true` with same cursor |
+| Events per wait | 100 | Returns `more: true`; wait again immediately |
+| Thread claim duration | `review.claim_ms` | Expires on inactivity; session activity (including waits) renews it |
+| Reader undo window | `review.undo_ms` | Decide, close, and mode changes conflict while held |
+| Line ranges per item | 256 (`lines` + `base_lines`) | Item refused |
 | Places per `show`, notes per `annotate` | 256 | Refused |
-| Correcting a quote's position | within 80 lines | Otherwise the place is `unverified` |
-| An index build | `index.memory_mb`, `index.timeout_minutes` | The build is stopped |
+| Quote position correction | ±80 lines | Beyond that, marked `unverified` |
+| Index build | `index.memory_mb`, `index.timeout_minutes` | Build stopped |
