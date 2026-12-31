@@ -1049,9 +1049,10 @@ export async function readReview(page, root, env, rvw) {
   await page.keyboard.press("Shift+n");
   await focused(".note");
   await page.setViewportSize({ width: 1280, height: 420 });
-  // Its diagram is drawn on the way, and is higher than its text.
+  // Its diagram is drawn on the way, and is higher than its text. It is the first of this
+  // page, so the library is loaded for it too.
   await page.keyboard.press("End");
-  await full.locator("canvas").waitFor();
+  await full.locator("canvas").waitFor({ timeout: 11_000 });
   await page.keyboard.press("End");
   await page.waitForFunction(() => {
     const { scrollTop, scrollHeight, clientHeight } = document.querySelector(".note");
