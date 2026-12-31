@@ -138,7 +138,7 @@ const SCHEME_COLORS: &[(&str, &[SchemeColor])] = &[
     ]),
     ("Window", &[
         ["backdrop", "scrim", "Backdrop", "Shade over the window behind a dialog.", "overlay dim"],
-        ["background", "paper", "Background", "Page and text fields. The code follows it unless Code background is set.", "white black dark light page"],
+        ["background", "paper", "Background", "Page and text fields. The code follows it unless Code background is set, and what the lists and the code lie on is a shade of it.", "white black dark light page"],
         ["hover", "hover", "Hover", "Fill under the pointer.", "pointer button"],
         ["panel", "panel", "Panels", "Side panels and the launcher. The lists beside the code have the code background until this is set.", "sidebar file tree"],
         ["popup", "raised", "Pop-ups and buttons", "Fill of dialogs, menus, cards and buttons.", "dialog menu tooltip card"],

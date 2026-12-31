@@ -197,8 +197,9 @@ export function Divider(props: {
       : (handle.previousElementSibling?.getBoundingClientRect().height ?? 0);
     let { min, max } = pane;
     if (panel) {
-      const fraction = compactWindow() ? 0.94 : 0.65;
-      max = Math.min(max, Math.floor(box.width * fraction));
+      const gaps = 3 * parseFloat(getComputedStyle(parent).paddingLeft);
+      const room = compactWindow() ? box.width * 0.94 : box.width * 0.65 - gaps;
+      max = Math.min(max, Math.floor(room));
     } else if (pane === splitWidth) {
       const floor = parseFloat(
         getComputedStyle(parent).getPropertyValue("--split-min"),

@@ -1,7 +1,46 @@
 import assert from "node:assert/strict";
 import { setLayout } from "./responses.mjs";
 
-export async function resizePanes(page, review) {
+// The code and the lists are on cards. Their gaps, the bars and the corners of the window
+// take the pointer as the edges did before.
+async function cards(page, config) {
+  const found = await page.evaluate(() => {
+    const box = (name) => document.querySelector(name).getBoundingClientRect();
+    const [list, files, main] = [".reading", ".files", "main"].map(box);
+    const at = (x, y, name) => !!document.elementFromPoint(x, y)?.closest(name);
+    const middle = (from, to) => (from + to) / 2;
+    const picker = box(".toolbar .selector");
+    return {
+      gaps: [list.left, files.top - list.bottom, main.left - files.right, innerWidth - main.right],
+      // Eight pixels, as before.
+      handles: [-3.5, 3.5].every(
+        (by) =>
+          at(middle(files.right, main.left) + by, middle(main.top, main.bottom), ".panelEdge") &&
+          at(middle(list.left, list.right), middle(list.bottom, files.top) + by, ".listEdge"),
+      ),
+      corners:
+        at(0, 0, ".panelButton") &&
+        at(0, innerHeight - 1, "footer button") &&
+        at(innerWidth - 1, innerHeight - 1, "footer button"),
+      picker: [picker.top + 1, picker.bottom - 1].every((y) =>
+        at(middle(picker.left, picker.right), y, ".selector"),
+      ),
+    };
+  });
+  assert.deepEqual(found, { gaps: [7, 7, 7, 7], handles: true, corners: true, picker: true });
+  const glows = (on) =>
+    page.waitForFunction((on) => {
+      const { backgroundImage } = getComputedStyle(document.querySelector(".app"));
+      return backgroundImage.includes("rgb(1, 2, 3)") === on;
+    }, on);
+  config("set", "viewer.glow=rgb(1 2 3)");
+  await glows(true);
+  config("set", "viewer.glow=Off");
+  await glows(false);
+  config("unset", "viewer.glow");
+}
+
+export async function resizePanes(page, review, config) {
   async function open() {
     await page.goto(review.items[0].url);
     await page.locator(".code .row").first().waitFor();
@@ -9,6 +48,7 @@ export async function resizePanes(page, review) {
     await page.locator(".code.split .row").first().waitFor();
   }
   await open();
+  await cards(page, config);
   // The handle of the list leaves the whole bar below it to its button, and the
   // list above it to its rows. In the narrowest panel a long count leaves the
   // title whole, and the largest size leaves it beside its arrow.

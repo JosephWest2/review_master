@@ -180,12 +180,12 @@ select {
      it takes to read it there, by the numbers of the scheme in themes.css. */
   /* Text on the ground, which is nearer to it in lightness than a card, and under the
      glow more so. */
-  --far-ink: color-mix(in srgb, var(--strong) 35%, var(--ink));
-  --far-muted: color-mix(in srgb, var(--strong) 35%, var(--muted));
-  --far-blue: color-mix(in srgb, var(--strong) 35%, var(--blue));
-  --far-green: color-mix(in srgb, var(--strong) 35%, var(--green));
-  --far-red: color-mix(in srgb, var(--strong) 35%, var(--red));
-  --far-amber: color-mix(in srgb, var(--strong) 35%, var(--amber));
+  --far-ink: color-mix(in srgb, var(--strong) 50%, var(--ink));
+  --far-muted: color-mix(in srgb, var(--strong) 50%, var(--muted));
+  --far-blue: color-mix(in srgb, var(--strong) 50%, var(--blue));
+  --far-green: color-mix(in srgb, var(--strong) 50%, var(--green));
+  --far-red: color-mix(in srgb, var(--strong) 50%, var(--red));
+  --far-amber: color-mix(in srgb, var(--strong) 50%, var(--amber));
 
   --lit-ink: oklch(
     from var(--ink) clamp(var(--lit-least), l, var(--lit-most)) c h /
@@ -503,8 +503,8 @@ kbd {
   --side: 0px;
   --round: 0px;
 }
-/* A round corner takes no click, and these can reach that of the window. */
-:is(.top, footer) button {
+/* A round corner takes no click, and these reach that of the window. */
+:where(.top, footer) > :where(button:first-child, button:last-child) {
   position: relative;
   &::before {
     content: "";
@@ -709,6 +709,8 @@ header {
   min-width: min-content;
 }
 .top .hold {
+  /* In a narrow window its button is under the answer, in the height of the bar. */
+  --lift: 0px;
   min-width: min-content;
   gap: 0.35rem;
 }
@@ -808,7 +810,9 @@ header {
   position: relative;
   min-height: 0;
   padding-inline: var(--space);
-  --panel-max: 65vw;
+  --panel-left: var(--space);
+  /* Without the three gaps, which the code would miss. */
+  --panel-max: calc(65vw - 3 * var(--space));
 }
 /* The page is laid out once. Only the panel moves, over the code. */
 .slides :is(aside, .scrim) {
@@ -818,12 +822,12 @@ header {
     display var(--move) allow-discrete;
   &[hidden] {
     position: absolute;
-    inset: 0 auto 0 0;
+    inset: 0 auto 0 var(--panel-left);
     z-index: 2;
-    translate: -100%;
+    translate: calc(-100% - var(--panel-left));
   }
   @starting-style {
-    translate: -100%;
+    translate: calc(-100% - var(--panel-left));
   }
 }
 .slides .scrim {
@@ -849,9 +853,22 @@ aside {
 :is(.reading, .files, .waiting, .startList, .policy) {
   border-radius: var(--radius);
 }
+aside {
+  isolation: isolate;
+}
+/* A person's own background for the panel is on both lists, over that of the card. */
 .reading,
 .files {
-  background: var(--card);
+  position: relative;
+  background: inherit;
+  &::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    border-radius: inherit;
+    background: var(--card);
+  }
   /* A scroll bar ends before the corner. */
   padding-bottom: calc(var(--radius) / 2);
 }
@@ -2825,6 +2842,7 @@ textarea {
   }
   .workspace {
     --panel-max: 94vw;
+    --panel-left: 0px;
     --space: min(var(--gap), 4px);
   }
   aside {
@@ -2863,6 +2881,12 @@ textarea {
   }
   footer > button:nth-child(n + 3):not(.indexSource) {
     display: none;
+  }
+}
+/* The code needs all of the width here. */
+@container window (max-width: 48rem) {
+  .workspace {
+    padding-inline: 0;
   }
 }
 @container window (max-width: 33.24rem) {

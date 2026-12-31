@@ -1175,7 +1175,7 @@ async function schemeColors(page, config) {
       [theme, among, overridden],
     );
   const background = () =>
-    page.evaluate(() => getComputedStyle(document.documentElement).backgroundColor);
+    page.evaluate(() => getComputedStyle(document.querySelector(".canvas")).backgroundColor);
   const original = await background();
   // Menus and check boxes, which the browser draws, go by the background.
   const drawn = () => page.evaluate(() => getComputedStyle(document.documentElement).colorScheme);
@@ -1499,7 +1499,7 @@ async function appearance(page, dialog) {
           [...document.fonts].some(
             (f) => f.family.replaceAll('"', "") === family && f.status === "loaded",
           ) &&
-          getComputedStyle(document.documentElement).backgroundColor === paper &&
+          getComputedStyle(document.querySelector(".canvas")).backgroundColor === paper &&
           (joins
             ? style.fontFeatureSettings.includes("ss01") &&
               style.fontFeatureSettings.includes("ss02")

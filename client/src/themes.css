@@ -79,6 +79,7 @@
   --stock-added: #0f2a1c;
   --stock-deleted: #34171c;
   --stock-current: #0b2f5e99;
+  --glow: #2f5866;
   --lit-least: 0.72;
 }
 
@@ -106,6 +107,7 @@
   --stock-added: #1a3a2b;
   --stock-deleted: #452231;
   --stock-current: #0d3358a0;
+  --glow: #2f5866;
   --lit-least: 0.965;
 }
 
@@ -133,6 +135,7 @@
   --stock-added: #1b3729;
   --stock-deleted: #46262f;
   --stock-current: #0c2f58a0;
+  --glow: #2f5866;
   --lit-least: 0.895;
 }
 
