@@ -28,21 +28,17 @@ fn name(tag: TagEnd) -> Option<&'static str> {
     })
 }
 
+#[derive(Serialize)]
+struct Document {
+    events: Vec<Value>,
+    /// Lines with text that a person would read and the page lacks.
+    hidden: Vec<[usize; 2]>,
+    /// Lines with nothing on the page, and the blank ones around them.
+    empty: Vec<[usize; 2]>,
+}
+
 pub(super) fn render(text: &str) -> Result<Vec<u8>> {
-    #[derive(Serialize)]
-    struct Document {
-        events: Vec<Value>,
-        /// Lines with text that a person would read and the page lacks.
-        hidden: Vec<[usize; 2]>,
-        /// Lines with nothing on the page, and the blank ones around them.
-        empty: Vec<[usize; 2]>,
-    }
-    let (events, [hidden, empty]) = parse(text, HIGHLIGHT)?;
-    json(Document {
-        events,
-        hidden,
-        empty,
-    })
+    json(parse(text, HIGHLIGHT)?)
 }
 
 pub(super) fn check_size(bytes: u64) -> Result<()> {
@@ -55,7 +51,7 @@ pub(super) fn check_size(bytes: u64) -> Result<()> {
 const HIGHLIGHT: usize = 64 * 1024;
 
 pub(super) fn events(text: &str) -> Result<Vec<Value>> {
-    Ok(parse(text, HIGHLIGHT)?.0)
+    Ok(parse(text, HIGHLIGHT)?.events)
 }
 
 /// Source bytes of notes parsed with their list. The document of a formatted
@@ -73,8 +69,8 @@ pub(crate) fn note_events(items: &mut Value) {
             continue;
         };
         remaining -= note.len();
-        if let Ok((events, _)) = parse(note, 0) {
-            item["note_events"] = Value::Array(events);
+        if let Ok(document) = parse(note, 0) {
+            item["note_events"] = Value::Array(document.events);
         }
     }
 }
@@ -101,7 +97,7 @@ fn front_matter(text: &str) -> Option<std::ops::Range<usize>> {
     yaml.then_some(4..4 + ended)
 }
 
-fn parse(text: &str, mut highlight_bytes: usize) -> Result<(Vec<Value>, [Vec<[usize; 2]>; 2])> {
+fn parse(text: &str, mut highlight_bytes: usize) -> Result<Document> {
     check_size(text.len() as u64)?;
     // Give the parser and the line map the same CommonMark line endings.
     // Only the rendered document uses this copy.
@@ -286,7 +282,11 @@ fn parse(text: &str, mut highlight_bytes: usize) -> Result<(Vec<Value>, [Vec<[us
     let mut empty = runs(dropped.into_iter().chain(blank), &shown);
     // Blank lines alone are not lines that the page lacks.
     empty.retain(|&[first, last]| lacks[first..=last].contains(&true));
-    Ok((events, [runs(hidden, &shown), empty]))
+    Ok(Document {
+        events,
+        hidden: runs(hidden, &shown),
+        empty,
+    })
 }
 
 /// The lines that are not shown, with those next to each other as one.
