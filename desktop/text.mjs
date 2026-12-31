@@ -936,7 +936,7 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }, phase
       assert.ok(Math.abs(now[i] - (before[i] * prose_scale) / 100) < 0.1, text);
     assert.equal(await size(".note", "height"), (900 * note_height) / 100);
     const width = await size(".document article", "width");
-    const expected = document_width ? (wide * 0.75 * document_width) / 75 : await pane();
+    const expected = document_width ? (wide * 0.75 * document_width) / 90 : await pane();
     assert.ok(Math.abs(width - expected) < 1, `${width} px instead of ${expected}`);
   }
   // In a small window it ends above the status line, with some of the page between them.

@@ -953,11 +953,11 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         ),
         (
             "viewer.document_width",
-            "Width of documents",
-            75,
+            "Width of Markdown pages",
+            90,
             [0, 200],
-            "Widest line of a rendered document in characters (minimum 40), or 0 for the full width.",
-            "markdown prose column wide",
+            "Width of the text on Markdown pages, in characters (minimum 40), or 0 for the full width of the pane.",
+            "document prose column wide",
             "global",
         ),
         (

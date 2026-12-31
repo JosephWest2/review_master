@@ -2264,7 +2264,7 @@ pre {
 .tableView {
   display: grid;
   grid-template-columns:
-    minmax(0, 1fr) minmax(min(var(--document-width, 75ch), 100cqw), max-content)
+    minmax(0, 1fr) minmax(min(var(--document-width, 90ch), 100cqw), max-content)
     minmax(0, 1fr);
   width: 100cqw;
   margin: 0.8em calc((100% - 100cqw) / 2);
@@ -2298,7 +2298,7 @@ pre {
   outline: none;
 }
 .document article {
-  max-width: var(--document-width, 75ch);
+  max-width: var(--document-width, 90ch);
   font-size: calc(1.1rem * var(--prose-scale));
   line-height: 1.6;
   margin: auto;
