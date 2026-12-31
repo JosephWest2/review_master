@@ -3,6 +3,7 @@
 mod cargo;
 mod csharp;
 mod extract;
+mod find;
 mod gomod;
 mod imports;
 mod jvm;
@@ -11,6 +12,7 @@ mod resolve;
 mod unread;
 use crate::Grammar;
 pub use cargo::by_path;
+pub use find::Found;
 pub use gomod::GoManifest;
 pub use jvm::jvm_packages;
 use serde::Serialize;

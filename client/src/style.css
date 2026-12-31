@@ -2310,6 +2310,10 @@ dialog {
   width: 100%;
   margin-bottom: 0.5rem;
 }
+.lookup .segment {
+  width: fit-content;
+  margin-bottom: 0.5rem;
+}
 .reviewPolicy {
   margin-top: 1.6rem;
 }

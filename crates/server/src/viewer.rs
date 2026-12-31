@@ -465,6 +465,7 @@ impl Api {
         let command = (name == "open_editor").then(|| self.settings.snapshot().editor());
         let tree = name == "file_tree";
         let lookup = name == "navigation";
+        let symbols = name == "symbols";
         let texts = name == "source_lines";
         let index = (tree || name == "file_rows")
             && decode::<bool>(fields.remove("navigation").unwrap_or(Value::Bool(false)))?;
@@ -519,6 +520,7 @@ impl Api {
                 return job.attached_ids().map(reply);
             }
             let ask = match input["action"].as_str() {
+                _ if symbols => navigation::Ask::Point,
                 _ if !lookup => navigation::Ask::Rows,
                 Some("links") => navigation::Ask::Links,
                 _ => navigation::Ask::Point,
@@ -534,6 +536,10 @@ impl Api {
                     .schedule(scope, &reader, &revision, ask, directory, owner)?
             };
             job.called_by(shot.clone());
+            if symbols {
+                let _permit = permit;
+                return job.symbols(&from_page(input)?).map(reply);
+            }
             if lookup {
                 let _permit = permit;
                 job.request(from_page(input)?).map(reply)

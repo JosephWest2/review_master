@@ -455,6 +455,20 @@ pub(super) struct Request {
     #[serde(default)]
     offset: usize,
 }
+
+/// The names that a person looks for, in all files or in one.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Names {
+    query: String,
+    path: Option<String>,
+    // Its name in the base.
+    previous: Option<String>,
+}
+/// The most rows of one answer. A file is listed as a whole before anything is typed.
+const NAMES: usize = 100;
+const FILE_NAMES: usize = 1000;
+
 impl Subject {
     pub(super) fn new(
         viewer: Weak<Viewer>,
@@ -1044,6 +1058,42 @@ impl Subject {
         let columns = index.name_span(&req.path, line, column).map(|s| s.columns);
         let left_out = uses && semantic.is_some_and(|file| file.leaves_out());
         parser_response(columns, answer, left_out)
+    }
+
+    /// What is there already, also while the index is built. Names that only the base has
+    /// come last.
+    pub(super) fn symbols(&self, names: &Names) -> Result<Vec<u8>> {
+        let path = names.path.as_deref();
+        let most = if path.is_some() { FILE_NAMES } else { NAMES };
+        let compares = !self.revision.payload["base"].is_null();
+        let done = |side: &Side| side.done.load(Ordering::Acquire);
+        // Taken before the names, so that none can come unnoticed.
+        let pending = !done(&self.head) || compares && !done(&self.base);
+        let (head, base) = (
+            self.head.index.read().unwrap(),
+            self.base.index.read().unwrap(),
+        );
+        let (mut found, mut total) = head.find(&names.query, path, most);
+        // Until all is read, a name can be in a file of the head that is still to come.
+        if compares && !pending {
+            let path = names.previous.as_deref().or(path);
+            let (removed, n) = base.find_removed(&head, &names.query, path, most);
+            found.extend(removed);
+            found.truncate(most);
+            total += n;
+        }
+        json(serde_json::json!({
+            "names": found,
+            "total": total,
+            "pending": pending,
+            "unread": match path {
+                Some(path) => usize::from(head.left_out(path).is_some()),
+                None => head.unread_count(),
+            },
+            "reads": path.is_none_or(|path| {
+                head.reads(path) || base.reads(names.previous.as_deref().unwrap_or(path))
+            }),
+        }))
     }
 
     pub(super) fn both(&self, head: &str, base: &str) -> Result<Vec<u8>> {

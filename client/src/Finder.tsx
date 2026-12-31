@@ -123,7 +123,7 @@ export function Finder(props: {
   );
 }
 
-function marked(path: string, marks: Set<number>) {
+export function marked(path: string, marks: Set<number>) {
   const chars = Array.from(path);
   const parts = [];
   let start = 0;
