@@ -858,8 +858,9 @@ header {
   min-height: 0;
   padding-inline: var(--space);
   --panel-left: var(--space);
-  /* Without the three gaps, which the code would miss. */
-  --panel-max: calc(65vw - 3 * var(--space));
+  /* What the gaps take from the width. The panel gives it back to the code. */
+  --taken: calc(3 * var(--space));
+  --panel-max: calc(65vw - var(--taken));
 }
 /* The page is laid out once. Only the panel moves, over the code. */
 .slides :is(aside, .scrim) {
@@ -1318,7 +1319,8 @@ main {
 .fileBar {
   display: flex;
   flex-wrap: wrap;
-  flex: 1 1 35rem;
+  /* So that the bar has as many rows in a window as it would without the gaps. */
+  flex: 1 1 calc(35rem - var(--taken));
   min-width: 0;
   container: file-bar / inline-size;
 }
@@ -3020,6 +3022,7 @@ textarea {
     --panel-max: 94vw;
     --panel-left: 0px;
     --space: min(var(--gap), 4px);
+    --taken: calc(2 * var(--space));
   }
   aside {
     position: absolute;
@@ -3064,6 +3067,7 @@ textarea {
 /* The code needs all of the width here. */
 @container window (max-width: 48rem) {
   .workspace {
+    --taken: 0px;
     padding-inline: 0;
   }
   .noteFrame {
