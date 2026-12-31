@@ -65,12 +65,13 @@ main:has(.panes[data-place="bottom"])
   min-height: min(17rem, 75%);
 }
 .divider.secondEdge {
-  inset: 0 auto 0 calc(var(--space) / -2 - 4px);
+  inset: 0 auto 0 calc((var(--space) + var(--grip)) / -2);
+  width: var(--grip);
 }
 .panes[data-place="bottom"] .divider.secondEdge {
-  inset: calc(var(--space) / -2 - 4px) 0 auto;
+  inset: calc((var(--space) + var(--grip)) / -2) 0 auto;
   width: auto;
-  height: 8px;
+  height: var(--grip);
   cursor: row-resize;
 }
 .panes[data-place="bottom"]

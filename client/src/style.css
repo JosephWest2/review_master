@@ -175,9 +175,6 @@ select {
   --mark-red: var(--red);
   --mark-amber: var(--amber);
 
-  /* The text of a control under the pointer or pressed, and the second line of a
-     current or chosen row. It keeps its colour and gets only as light or as dark as
-     it takes to read it there, by the numbers of the scheme in themes.css. */
   /* Text on the ground, which is nearer to it in lightness than a card, and under the
      glow more so. */
   --far-ink: color-mix(in srgb, var(--strong) 50%, var(--ink));
@@ -187,6 +184,9 @@ select {
   --far-red: color-mix(in srgb, var(--strong) 50%, var(--red));
   --far-amber: color-mix(in srgb, var(--strong) 50%, var(--amber));
 
+  /* The text of a control under the pointer or pressed, and the second line of a
+     current or chosen row. It keeps its colour and gets only as light or as dark as
+     it takes to read it there, by the numbers of the scheme in themes.css. */
   --lit-ink: oklch(
     from var(--ink) clamp(var(--lit-least), l, var(--lit-most)) c h /
     alpha
@@ -853,12 +853,10 @@ aside {
   gap: var(--space);
   margin-right: var(--space);
   overflow: auto;
+  isolation: isolate;
 }
 :is(.reading, .files, .waiting, .startList, .policy) {
   border-radius: var(--radius);
-}
-aside {
-  isolation: isolate;
 }
 /* A person's own background for the panel is on both lists, over that of the card. */
 .reading,
@@ -1555,23 +1553,27 @@ main {
   width: var(--split-handle);
   background-position: left;
 }
-/* The gaps between the cards are the handles. */
+/* The gaps between the cards are the handles, which are no smaller than this. */
+.workspace {
+  --grip: max(8px, var(--space));
+}
 :is(.panelEdge, .listEdge, .secondEdge):where(
   :not(:hover, :focus-visible, :active)
 ) {
   background-image: none;
 }
 .panelEdge {
+  width: var(--grip);
   /* From the end of the panel. */
-  margin-left: calc(1.5 * var(--space) - 4px);
+  margin-left: calc(1.5 * var(--space) - var(--grip) / 2);
 }
 .listEdge {
   position: relative;
   inset: auto;
-  flex: 0 0 8px;
+  flex: 0 0 var(--grip);
   width: auto;
   /* In the gap that it stands in, and over the empty end of the list. */
-  margin-block: -8px calc(-1 * var(--space));
+  margin-block: calc(-1 * var(--grip)) calc(-1 * var(--space));
   cursor: row-resize;
 }
 .divider:where(:active) {
