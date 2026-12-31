@@ -720,6 +720,26 @@ async function place(page, url, noted) {
     const after = await y(main(page), text);
     assert.ok(Math.abs(after - before) <= 1.5, `Closing moved the line from ${before} to ${after}`);
   }
+  // A note that was dragged to a large size leaves some of the code above the pane.
+  await page.setViewportSize({ width: 900, height: 440 });
+  await page.goto(noted);
+  await point(page, "return add0(count) + 1", "add0");
+  await page.keyboard.press("v");
+  await second(page).locator(".currentRange").first().waitFor();
+  await change(page, "viewer.note_card_height", 100);
+  await page.locator(".note").getByRole("button", { name: "Expand" }).click();
+  await page.waitForFunction(() => {
+    const [note, code] = [".note.expanded", "#source"].map((name) =>
+      document.querySelector(name)?.getBoundingClientRect(),
+    );
+    const left = note && code.bottom - note.bottom;
+    return left > 40 && left < 80;
+  });
+  await change(page, "viewer.note_card_height");
+  await page.keyboard.press("q");
+  await page.locator(".note.expanded").waitFor({ state: "detached" });
+  await page.keyboard.press("q");
+  await gone(second(page));
   await page.setViewportSize(size);
 }
 

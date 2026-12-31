@@ -857,6 +857,19 @@ export async function readReview(page, root, env, rvw) {
   // What a person opens stays open.
   await page.keyboard.press("Shift+n");
   await noteButton("Collapse").waitFor();
+  // So does what they resize, although it opened by itself.
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.keyboard.press("k");
+  await at("store/count.txt", "line 60");
+  await page.keyboard.press("j");
+  await at("basket/count.txt", "line 3");
+  const lower = page.getByRole("separator", { name: "Resize the note height" });
+  await lower.press("ArrowUp");
+  await page.setViewportSize({ width: 700, height: 800 });
+  await frames(page);
+  await frames(page);
+  await noteButton("Collapse").waitFor();
+  await lower.dblclick();
   await page.setViewportSize(usual);
   await frames(page);
   assert.equal(await page.locator(".note.expanded").count(), 1);

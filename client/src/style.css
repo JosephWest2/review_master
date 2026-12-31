@@ -1342,7 +1342,7 @@ main {
    than usual leaves the bars and a few lines of code in a low window. So does one
    that was dragged, which can go down further. */
 .noteSlot {
-  --card-most: max(5rem, 100vh - var(--above, 5.5rem) - 6.6rem);
+  --card-most: calc(100vh - 13.5rem);
 }
 .noteSlot,
 .note.expanded {

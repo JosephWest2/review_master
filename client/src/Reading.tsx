@@ -99,11 +99,28 @@ export function Note(props: {
     const slot = card.closest<HTMLElement>(".noteSlot") as HTMLElement;
     const head = slot.parentElement as HTMLElement;
     const body = card.firstElementChild as HTMLElement;
-    function measure() {
+    // How far down it can be dragged: a few lines of the code stay, also over a
+    // second pane at the bottom.
+    let pane: Element | null = null;
+    function reach() {
       const { top } = slot.getBoundingClientRect();
+      const bottom = pane?.getBoundingClientRect().bottom;
+      if (bottom)
+        slot.style.setProperty(
+          "--card-most",
+          `max(5rem, ${bottom - top}px - 4rem)`,
+        );
+    }
+    const reaches = new ResizeObserver(reach);
+    function measure() {
+      const now = document.querySelector(".mainPane");
+      if (now && now !== pane) {
+        pane = now;
+        reaches.observe(now);
+      }
+      reach();
       const { paddingTop } = getComputedStyle(card);
       const room = slot.clientHeight - 2 * parseFloat(paddingTop);
-      slot.style.setProperty("--above", `${top}px`);
       // Its edge can be told from the one of the side panel, and grabbed.
       slot.style.setProperty("--card-widest", `${head.clientWidth - 24}px`);
       card.style.setProperty("--room", `${room}px`);
@@ -164,6 +181,7 @@ export function Note(props: {
       props.bind();
       window.removeEventListener("resize", sized);
       resize.disconnect();
+      reaches.disconnect();
       content.disconnect();
     });
   });
