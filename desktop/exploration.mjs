@@ -1228,7 +1228,10 @@ export async function largeExplorer(page, root, env, rvw, pair) {
   await page.keyboard.press("j");
   await asked;
   await shown(whole[0]);
-  await changeAndRead(page, { "explorer.follow": false }, () => config("explorer.follow=false"));
+  await changeAndRead(page, { "explorer.follow": false, "review.after_check": "stay" }, () => {
+    config("review.after_check=stay");
+    config("explorer.follow=false");
+  });
   list.resolve();
   await (await (await asked).response()).finished();
   await page.unroute("**/owner/file_tree", hold);
@@ -1279,7 +1282,7 @@ export async function largeExplorer(page, root, env, rvw, pair) {
       "README.md",
   );
   assert.deepEqual(await top(), [...folders, "README.md"]);
-  for (const setting of ["explorer.order", "explorer.follow"])
+  for (const setting of ["explorer.order", "explorer.follow", "review.after_check"])
     execFileSync(rvw, ["config", "unset", setting], { env });
   await alone.click();
   await row("alone/in/here/deep.txt").and(page.locator('[data-status="Modified"]')).waitFor();

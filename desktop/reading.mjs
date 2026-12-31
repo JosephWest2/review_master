@@ -259,10 +259,17 @@ export async function readReview(page, root, env, rvw) {
   await told.waitFor();
   const toldThere = second.locator(".messages > div").filter(about);
   await toldThere.waitFor();
+  await changeAndRead(page, { "viewer.open_summary": "first" });
   await page.keyboard.press("Shift+l");
   await page.locator(".entry button").filter({ hasText: "Another harvest" }).first().click();
   await told.waitFor({ state: "detached" });
   await toldThere.waitFor({ state: "detached" });
+  // The first time it opens on its summary. A key for the place under that shows it, and
+  // marks nothing.
+  const summary = page.locator(".summary");
+  await summary.getByText("Reads the scale.").waitFor();
+  await page.keyboard.press("x");
+  await summary.waitFor({ state: "detached" });
   // Without a list it opens at the first change, not at the first file. The review
   // before showed the same file and line, and is gone now.
   await page.locator('.code[aria-label="basket/count.txt"] .row.active').waitFor();
@@ -294,9 +301,38 @@ export async function readReview(page, root, env, rvw) {
     tab.locator(".readFiles").getByLabel(`${n} read`, { exact: true }).waitFor();
   const inTree = (path) => page.locator(`.file[data-path="${path}"]`);
   await counted("0 of 3");
+  // It goes on to the next one, which a second press at once does not mark.
+  const instead = page.locator(".empty").filter({ hasText: "This is a symbolic link" });
+  const marks = async (n) => {
+    const count = page.locator(".readFiles").getByLabel(`${n} read`, { exact: true });
+    for (const end = Date.now() + 5000; !(await count.count()); await frames(page)) {
+      assert.ok(Date.now() < end, `${n} are not marked`);
+      await page.keyboard.press("x");
+    }
+  };
+  await button("Mark as read and next").waitFor();
+  await page.keyboard.press("x");
+  await instead.waitFor();
   await page.keyboard.press("x");
   await counted("1 of 3");
   await notices.filter({ hasText: "Marked as read · 1 of 3" }).waitFor();
+  // From the last one it goes to those above, and with none left it stays.
+  await marks("2 of 3");
+  await notices.filter({ hasText: "1 left, from the top" }).waitFor();
+  await at("basket/count.txt", "measured");
+  await marks("3 of 3");
+  await button("Mark as unread").waitFor();
+  await at("basket/count.txt", "measured");
+  // Taking a mark back stays too.
+  await marks("2 of 3");
+  await at("basket/count.txt", "measured");
+  await page.keyboard.press("k");
+  await notices.filter({ hasText: "This is the first changed file" }).waitFor();
+  for (const _ of "12") await page.keyboard.press("j");
+  await instead.waitFor();
+  await page.keyboard.press("x");
+  await counted("1 of 3");
+  await page.keyboard.press("k");
   await at("store/count.txt", "measured");
   for (const path of ["store", "store/count.txt"])
     await inTree(path).getByLabel("Read", { exact: true }).waitFor();
@@ -326,6 +362,8 @@ export async function readReview(page, root, env, rvw) {
   await second.reload();
   await counted("1 of 3", second);
   await second.close();
+  await page.keyboard.press("k");
+  await at("store/count.txt", "measured");
   // Hidden ones leave the tree with their folder, and the steps pass over them.
   await button("Hide read files").click();
   await inTree("store/count.txt").waitFor();
@@ -353,7 +391,6 @@ export async function readReview(page, root, env, rvw) {
   await page.unrouteAll({ behavior: "wait" });
   // A changed link cannot be shown, and is not passed over without a word.
   await page.keyboard.press("Alt+ArrowDown");
-  const instead = page.locator(".empty").filter({ hasText: "This is a symbolic link" });
   await instead.waitFor();
   // The start page gives the focus back also to what is said in place of the code.
   await page.keyboard.press("Shift+l");
@@ -606,6 +643,20 @@ export async function readReview(page, root, env, rvw) {
   await button("Show read files").click();
   await stepsOverRemoved(page, { git, commit, repo });
   agent("withdraw", { review_id: other.review_id });
+  // A link to a place shows that, and so does an agent. A new revision has its summary.
+  const linked = submit("Linked harvest", [{ path: "basket/count.txt" }]);
+  await page.goto(linked.items[0].url);
+  await at("basket/count.txt", "measured");
+  assert.equal(await summary.count(), 0);
+  agent("revise", { review_id: linked.review_id, head: "change", notes: "Weighed again." });
+  await news(page).click();
+  await summary.getByText("Weighed again.").waitFor();
+  const scale = [{ path: "basket/count.txt", lines: [90, 90], quote: "measured" }];
+  agent("show", { review_id: linked.review_id, locations: scale });
+  await summary.waitFor({ state: "detached" });
+  await at("basket/count.txt", "measured");
+  agent("withdraw", { review_id: linked.review_id });
+  await changeAndRead(page, { "viewer.open_summary": "never" });
   // A step from a file under its old name goes on from the new one, also when the
   // part of the list that is there has neither.
   // Its lines are not counted, and the summary says only how many files there are.

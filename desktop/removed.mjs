@@ -628,7 +628,7 @@ async function liveTree(page, { dir, git, put, some, config }, phase) {
   const code = page.locator(".code");
   const row = (name) => code.locator(".row").filter({ hasText: `const ${name} =` });
   const y = (name) => topOf(page, ".code .row", `const ${name} =`);
-  config("set", "viewer.refresh_ms=500");
+  config("set", "viewer.refresh_ms=500", "review.after_check=stay");
   const id = await page.evaluate(async (repo) => {
     const { owner } = await import("/session.js");
     const reply = await owner("explore", { repo, at: "WORKTREE", compare: "HEAD" });
@@ -1013,7 +1013,7 @@ async function liveTree(page, { dir, git, put, some, config }, phase) {
   await keepsReading(page, (n) => put("other.js", some("other", n, n)));
   await tellsOfNewer(page, { dir, put });
   put("runs.js", kept);
-  config("unset", "viewer.refresh_ms");
+  config("unset", "viewer.refresh_ms", "review.after_check");
   for (const name of ["other.js", "z.js", "latest.js"]) unlinkSync(join(dir, name));
 }
 

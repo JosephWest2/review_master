@@ -599,7 +599,7 @@ export async function behaviourSettings(page, root, env, rvw) {
     // Files, notes and the summary as the next review opens.
     set({
       "viewer.expand_notes": false,
-      "viewer.open_summary": true,
+      "viewer.open_summary": "always",
       "viewer.markdown": "source",
     });
     const plain = submit("Choice C", { mode: "non_blocking", base: null, items: [items[3]] });
@@ -695,7 +695,7 @@ export async function behaviourSettings(page, root, env, rvw) {
     await live({
       "review.undo_ms": 2000,
       "review.after_answer": "next_review",
-      "viewer.open_summary": false,
+      "viewer.open_summary": "never",
     });
     const [last, waits, next] = ["D", "E", "F"].map((name) => submit(`Choice ${name}`));
     await page.goto(last.url);
@@ -1029,7 +1029,7 @@ export async function behaviourSettings(page, root, env, rvw) {
     // A review being opened waits for the newer read as well. When that one fails
     // there is one message, although two reads had been started.
     for (const [how, change] of [
-      ["abort", { "viewer.open_summary": true }],
+      ["abort", { "viewer.open_summary": "always" }],
       ["continue", { "launcher.sort": "oldest" }],
     ]) {
       await start(extra[0].url);
