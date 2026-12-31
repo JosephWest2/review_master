@@ -71,5 +71,7 @@ acceptance: desktop/node_modules/.installed
 # REHEARSE=1 goes through the story in the app and writes nothing.
 .PHONY: demo
 demo: export REHEARSE := $(REHEARSE)
-demo: build desktop/node_modules/.installed
+demo:
+	node desktop/demo/needs.mjs
+	$(MAKE) --no-print-directory build desktop/node_modules/.installed
 	node desktop/demo/story.mjs

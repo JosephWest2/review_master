@@ -8,7 +8,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { installation } from "../installation.mjs";
 import { nameBox } from "../navigation.mjs";
 import { news } from "../responses.mjs";
-import { needs, openFilm } from "./film.mjs";
+import { openFilm } from "./film.mjs";
 
 const rehearse = !!process.env.REHEARSE;
 const rvw = resolve("target/release/rvw");
@@ -68,20 +68,16 @@ const fix = {
       lines: [[21, 29]],
       note: "**The case you found.** The first answer is lost, and the second request must be the same as the first. It fails with the old code.",
     },
-    ...retry.items,
+    ...retry.items.filter(({ id }) => id !== "test"),
   ],
 };
 
-const missing = rehearse ? undefined : needs();
-if (missing) {
-  console.error(missing);
-  process.exit(1);
-}
 const { root, env } = installation();
 const repo = join(root, "lantern-books");
 Object.assign(env, { RVW_SESSION: "slow-payments", GIT_CONFIG_NOSYSTEM: "1" });
-const run = (command, args, input) =>
-  execFileSync(command, args, { cwd: repo, env, encoding: "utf8", input, stdio: "pipe" });
+// In a session of its own, a command ends as it should when a terminal stops this one.
+const options = { cwd: repo, env, encoding: "utf8", stdio: "pipe", detached: true };
+const run = (command, args, input) => execFileSync(command, args, { ...options, input });
 const agent = (operation, body) =>
   JSON.parse(run(rvw, [operation, "--json", "--input", "-"], JSON.stringify(body)));
 
@@ -94,7 +90,7 @@ function commit(version, message) {
   execFileSync(
     "git",
     ["-c", "user.name=Example", "-c", "user.email=agent@example.com", "commit", "-qm", message],
-    { cwd: repo, env: { ...env, GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date } },
+    { ...options, env: { ...env, GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date } },
   );
 }
 
@@ -112,7 +108,7 @@ const story = (film) => {
   let review;
   return {
     Title: async () => {
-      await film.card("<h1>Your agent writes the code.<br>You still decide.</h1>", 2600);
+      await film.card("<h1>Your agent writes the code.<br>You still decide.</h1>", 2300);
     },
     "The agent submits its change": async () => {
       film.say("Your agent is done: slow payments are now tried again.");
@@ -128,17 +124,17 @@ const story = (film) => {
     "The summary says why": async () => {
       film.say("You start with why it is needed.");
       await film.look(find(".summary"), 1.5);
-      await film.hold(3000);
-      await film.look(undefined, 1, 700);
+      await film.hold(4300);
     },
     "The first note": async () => {
       film.say("Then the places that matter, in order, each with a note.");
+      await film.look(find(".reading"), 1.9);
+      await film.hold(1700);
       await film.click(find('.item[data-item="checkout"] .itemLink'), 700);
       await film.until(find(".note"));
       await film.still("reading-list");
-      await film.hold(700);
       await film.look(find(".note"), 1.5);
-      await film.hold(3000);
+      await film.hold(2900);
     },
     "What charge is": async () => {
       film.say("Point at a name to see what it is.");
@@ -179,7 +175,7 @@ const story = (film) => {
       await film.until(find(".reply").filter({ hasText: "real bug" }));
       await film.still("answer");
       await film.look(find(".blurb"), 1.6, 700);
-      await film.hold(3400);
+      await film.hold(3000);
       await film.press("Escape");
     },
     "The agent sends a fix": async () => {
@@ -201,22 +197,36 @@ const story = (film) => {
       await film.click(since, 700);
       await film.until(line("key: order.id,"));
       await film.still("changes");
-      await film.look(undefined, 1, 600);
       await film.look(name("key: order.id,", "order"), 1.7);
-      await film.hold(2400);
-      await film.look(undefined, 1, 700);
+      await film.hold(2200);
     },
     "The rest of the list": async () => {
       film.say("<kbd>x</kbd> checks off what you have read.");
       await film.click(find('.item[data-item="key"] .itemLink'), 700);
       await film.until(find(".note").getByText("One key per order."));
       await film.look(find(".reading"), 1.35, 700);
-      await film.hold(500);
-      for (let read = 1; read <= fix.items.length; read++) {
+      let read = 0;
+      const check = async () => {
         await film.press("x");
-        await film.until(find(".progress").getByText(`${read}/${fix.items.length} read`));
-        await film.hold(450);
-      }
+        await film.until(find(".progress").getByText(`${++read}/${fix.items.length} read`));
+      };
+      await film.hold(500);
+      await check();
+      await film.hold(400);
+      film.say("The new test loses the first answer. The customer pays once.");
+      // The whole width of the code, down to the last line of the test.
+      const pane = await find("main").boundingBox();
+      const across = (y) => film.look(() => ({ ...pane, y, height: 0 }), 1.35, 700);
+      await across((await name("expect(second).toEqual(first);", "toEqual")()).y);
+      await film.hold(3400);
+      film.say("<kbd>x</kbd> checks off what you have read.");
+      // They have read the change before, and not yet how it tries again.
+      await check();
+      await across(0);
+      await film.hold(200);
+      await check();
+      await film.hold(2600);
+      await check();
     },
     "The answer": async () => {
       film.say("Then you decide, and the agent goes on.");
@@ -236,57 +246,78 @@ const story = (film) => {
     End: async () => {
       await film.card(
         "<h1>Review Master</h1><p>Runs on your machine. Works with the coding agent you have.</p><small>github.com/JosephWest2/review_master</small>",
-        3500,
+        3000,
       );
     },
   };
 };
 
-async function main() {
-  let film;
-  let step = "Prepare the example";
-  try {
-    mkdirSync(repo);
-    run("git", ["init", "-q", "-b", "main"]);
-    commit("main", "Take payments at checkout");
-    run("git", ["switch", "-qc", "retry-payments"]);
-    commit("retry", "Retry slow payments");
-    run("git", ["switch", "-q", "main"]);
-    // Without fades, which Chrome runs by its own clock.
-    run(rvw, [
-      ...["config", "set", "index.build=never", "browser.open=true", "viewer.motion=None"],
-      ...["viewer.interface_scale=110", "viewer.code_scale=110"],
-    ]);
-    film = await openFilm(env, { rehearse });
-    run(rvw, [join(repo, "src/checkout.ts"), "--browser"]);
-    const link = readFileSync(join(env.HOME, "launch"), "utf8");
-    await film.page.goto(pathToFileURL(link).href, { waitUntil: "commit" });
-    await film.page.waitForURL("**/#explore=*");
-    await film.until(film.page.locator(".code .source").first());
-    await film.prepare();
-    for (const [name, act] of Object.entries(story(film))) {
-      step = name;
-      await act();
-      film.check();
-      console.log(`${film.seconds().toFixed(1).padStart(5)} s  ${name}`);
-    }
-    if (rehearse) return console.log("The story still fits the app. No film was written.");
+// Runs however this ends: at the end, after an error or when it is stopped.
+function clean() {
+  run(rvw, ["stop"]);
+  rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+}
+process.on("exit", clean);
+for (const [signal, number] of [
+  ["SIGHUP", 1],
+  ["SIGINT", 2],
+  ["SIGTERM", 15],
+])
+  process.on(signal, () => {
+    console.error("\nThe demo was stopped. No film was written.");
+    // Playwright ends Chrome on exit. This comes after that.
+    process.off("exit", clean).on("exit", clean);
+    process.exit(128 + number);
+  });
+
+let film;
+let step = "Prepare the example";
+try {
+  mkdirSync(repo);
+  run("git", ["init", "-q", "-b", "main"]);
+  commit("main", "Take payments at checkout");
+  run("git", ["switch", "-qc", "retry-payments"]);
+  commit("retry", "Retry slow payments");
+  run("git", ["switch", "-q", "main"]);
+  // Without fades, which Chrome runs by its own clock.
+  run(rvw, [
+    ...["config", "set", "index.build=never", "browser.open=true", "viewer.motion=None"],
+    ...["viewer.interface_scale=110", "viewer.code_scale=110"],
+  ]);
+  // Playwright keeps Chrome's profile there.
+  process.env.TMPDIR = root;
+  film = await openFilm(env, { rehearse });
+  run(rvw, [join(repo, "src/checkout.ts"), "--browser"]);
+  const link = readFileSync(join(env.HOME, "launch"), "utf8");
+  await film.page.goto(pathToFileURL(link).href, { waitUntil: "commit" });
+  await film.page.waitForURL("**/#explore=*");
+  await film.until(film.page.locator(".code .source").first());
+  await film.prepare();
+  for (const [name, act] of Object.entries(story(film))) {
+    step = name;
+    await act();
+    film.check();
+    console.log(`${film.seconds().toFixed(1).padStart(5)} s  ${name}`);
+  }
+  if (rehearse) console.log("The story still fits the app. No film was written.");
+  else {
     step = "Write the files";
     await film.write(out);
     for (const path of [out.film, out.readme.path])
       console.log(`${(statSync(path).size / 1e6).toFixed(1).padStart(5)} MB ${relative("", path)}`);
-  } catch (error) {
-    const path = join(dirname(out.film), "stopped.png");
-    mkdirSync(dirname(path), { recursive: true });
-    const seen = await film?.page.screenshot({ path }).catch(() => {});
-    const look = seen ? `\n${path} shows the window at that moment.` : "";
-    console.error(`\nThe demo stopped at "${step}". No film was written.\n${error.message}${look}`);
-    process.exitCode = 1;
-  } finally {
-    await film?.close();
-    run(rvw, ["stop"]);
-    rmSync(root, { recursive: true, force: true });
   }
+} catch (error) {
+  const path = join(dirname(out.film), "stopped.png");
+  mkdirSync(dirname(path), { recursive: true });
+  const seen = await film?.page.screenshot({ path }).catch(() => {});
+  // What it waited for, or what rvw answered. The rest of a message is long.
+  const [first, ...rest] = error.message.split("\n");
+  const why = [first, rest.find((line) => line.includes("waiting for"))?.trim(), error.stdout];
+  // GitHub shows a line that begins so on the page of the run.
+  const mark = process.env.GITHUB_ACTIONS ? "::error::" : "";
+  console.error(`\n${mark}The demo stopped at "${step}". No film was written.`);
+  console.error(why.filter(Boolean).join("\n"));
+  if (seen) console.error(`${path} shows the window at that moment.`);
+  process.exitCode = 1;
 }
-
-await main();
+await film?.close();

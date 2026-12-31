@@ -1,7 +1,7 @@
 // Records a page as a film, one frame at a time. The clock of the page only moves from one
 // frame to the next, so a slow machine takes longer and records the same. The story is in
 // story.mjs.
-import { execFileSync, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -17,16 +17,6 @@ const picture = { width: 1920, height: 1200 };
 const screen = { x: 90, y: 46, width: 1740, height: 1015 };
 const start = new Date("2026-06-03T09:41:00Z");
 
-// What is missing on this machine, in words.
-export function needs() {
-  let encoders = "";
-  try {
-    encoders = execFileSync("ffmpeg", ["-hide_banner", "-encoders"], { encoding: "utf8" });
-  } catch {}
-  if (!encoders.includes("libx264"))
-    return 'make demo needs ffmpeg with libx264: "apt install ffmpeg" or "brew install ffmpeg".';
-}
-
 // As a hand moves: slow to start, slow to stop.
 const ease = (t) => t * t * t * (t * (6 * t - 15) + 10);
 const between = (a, b, t) => a + (b - a) * t;
@@ -38,6 +28,10 @@ export async function openFilm(env, { rehearse } = {}) {
     // Chrome has no sandbox for root. The pages are this project's own.
     chromiumSandbox: process.getuid?.() !== 0,
     env,
+    // story.mjs ends everything itself.
+    handleSIGINT: false,
+    handleSIGTERM: false,
+    handleSIGHUP: false,
     args: [
       ...flags,
       "--force-color-profile=srgb",
@@ -45,6 +39,8 @@ export async function openFilm(env, { rehearse } = {}) {
       "--disable-lcd-text",
       "--disable-smooth-scrolling",
       "--disable-gpu",
+      // Looks up no name, so it needs no network.
+      "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
     ],
   });
   const context = await browser.newContext({
@@ -133,7 +129,7 @@ export async function openFilm(env, { rehearse } = {}) {
   // The daemon forgets a window that does not ask for a while. Taking a frame can be slow.
   const alive = setInterval(() => news && ask(news).catch(() => {}), 5000);
 
-  const film = { page, clips: [], stills: new Map() };
+  const film = { page, clips: [], stills: [] };
   const frames = join(env.HOME, "frames");
   mkdirSync(frames);
   const cdp = await context.newCDPSession(page);
@@ -315,14 +311,14 @@ export async function openFilm(env, { rehearse } = {}) {
       if (rehearse) return;
       const hand = page.locator("#film");
       await hand.evaluate((el) => el.hidePopover());
-      const path = join(frames, `${name}.png`);
       const { data } = await cdp.send("Page.captureScreenshot", {
-        format: "png",
+        format: "webp",
+        quality: 85,
         clip: { x: 0, y: 0, ...view, scale: 1.5 },
       });
-      writeFileSync(path, data, "base64");
+      writeFileSync(join(frames, `${name}.webp`), data, "base64");
       await hand.evaluate((el) => el.showPopover());
-      film.stills.set(name, path);
+      film.stills.push(name);
     },
     async close() {
       clearInterval(alive);
@@ -352,17 +348,6 @@ async function* pictures(stream, size) {
       picture = Buffer.alloc(size);
       filled = 0;
     }
-}
-
-async function toWebp([data, quality]) {
-  const image = await createImageBitmap(
-    await (await fetch(`data:image/png;base64,${data}`)).blob(),
-  );
-  const canvas = new OffscreenCanvas(image.width, image.height);
-  canvas.getContext("2d").drawImage(image, 0, 0);
-  const blob = await canvas.convertToBlob({ type: "image/webp", quality });
-  const bytes = new Uint8Array(await blob.arrayBuffer());
-  return btoa(Array.from(bytes, (byte) => String.fromCharCode(byte)).join(""));
 }
 
 const inter = readFileSync(new URL("../../client/src/fonts/inter.woff2", import.meta.url));
@@ -455,7 +440,8 @@ async function write(context, { clips, stills, shots, length, dir }, out) {
     ...["-movflags", "+faststart", "-map_metadata", "-1", join(dir, "film.mp4")],
     ...["-map", "[readme]", "-f", "rawvideo", "-pix_fmt", "rgba", "-"],
   ];
-  const ffmpeg = spawn("ffmpeg", args, { stdio: ["pipe", "pipe", "inherit"] });
+  const ffmpeg = spawn("ffmpeg", args, { stdio: ["pipe", "pipe", "inherit"], detached: true });
+  process.prependOnceListener("exit", () => ffmpeg.kill("SIGKILL"));
   const done = once(ffmpeg, "close");
   // It says itself why it ended.
   ffmpeg.stdin.on("error", () => {});
@@ -477,16 +463,11 @@ async function write(context, { clips, stills, shots, length, dir }, out) {
   const [code] = await done;
   if (code) throw Error("ffmpeg could not write the film.");
   writeFileSync(join(dir, "film.webp"), film);
-  for (const [name, path] of stills) {
-    const data = readFileSync(path).toString("base64");
-    const image = await page.evaluate(toWebp, [data, 0.85]);
-    writeFileSync(join(dir, `${name}.webp`), image, "base64");
-  }
   await page.close();
   // All of them, or none.
   for (const path of [out.film, out.readme.path]) mkdirSync(dirname(path), { recursive: true });
   copyFileSync(join(dir, "film.mp4"), out.film);
   copyFileSync(join(dir, "film.webp"), out.readme.path);
-  for (const name of stills.keys())
+  for (const name of stills)
     copyFileSync(join(dir, `${name}.webp`), join(dirname(out.readme.path), `${name}.webp`));
 }
