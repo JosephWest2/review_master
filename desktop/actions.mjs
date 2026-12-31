@@ -3656,7 +3656,7 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }, phase
   assert.ok(await explained.isVisible());
   // A card that is open stays open beside the lines, and one that the person closed
   // stays closed.
-  const note = (open) => page.locator(`.note .noteActions [aria-expanded="${open}"]`);
+  const note = (open) => page.locator(`.noteFrame [aria-expanded="${open}"]`);
   await note(true).click();
   point(103, 104);
   await pointed(103, 104);

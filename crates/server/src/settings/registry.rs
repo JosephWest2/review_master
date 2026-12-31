@@ -353,6 +353,22 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         80,
         "Percentage of the height that the second pane takes below the code."
     );
+    percentage!(
+        "viewer.note_card_height",
+        0,
+        0,
+        100,
+        "Percentage of window height that the open card of a note may take after its edge was dragged, or 0 for the height of an unfolded note."
+    );
+    number!(
+        "viewer.note_card_width",
+        0,
+        0,
+        4000,
+        "Width of the open card of a note in pixels (minimum 240), or 0 for the width of its place in the bar.",
+        false,
+        Hidden("Appearance")
+    );
     add(
         EDITOR,
         Named("Editor command"),
@@ -947,7 +963,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
             "Height of an unfolded note",
             40,
             [10, 80],
-            "Share of the window that the card of a note may take before it scrolls. The code it is about stands below that. It takes less in a low window, above all with the second pane at the bottom.",
+            "Share of the window that the card of a note may take before it scrolls. The code it is about stands below that. It takes less in a low window, above all with the second pane at the bottom. Dragging the lower edge of a card sets another height, and a double click there goes back to this one.",
             "agent reading expand",
             "global",
         ),
