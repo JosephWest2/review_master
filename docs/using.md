@@ -15,7 +15,7 @@ Press `?` or `Ctrl-Shift-P` anytime to search every command and shortcut (use `�
 - Step through the reading list with `j` / `k`, and through an item's line ranges with `Shift-J` / `Shift-K` (`b` returns to the current item). Long item notes expand over the code with `Shift-N`; drag the note's left or bottom edge to resize it.
 - Press `x` to check off an item and advance, or `Shift-X` to tick one range. Check-offs mean "read", not approval — agents can see them but cannot change them. Click the eye button to hide or show read items.
 - Click **+** (or run **Add item**) to add a file or lines to the list. Changed files the agent left out appear in **Files**; `x` marks them read locally (invisible to agents), and without a reading list `j` / `k` and `x` move through changed files.
-- Press `r` to **Respond**: pick an answer (click or press `1`–`9`), write a comment, do both, or send only a comment (which approves nothing). **Undo** cancels the response for 15 seconds (`review.undo_ms`) before delivering it and any held comments to the agent.
+- Press `r` to **Respond**: pick an answer (click or press `1`–`9`), write a comment, do both, or neither (without an answer, the agent goes by what you wrote and nothing is approved). An agent can also record your response for you. **Undo** cancels the response for 15 seconds (`review.undo_ms`) before delivering it and any held comments to the agent.
 - When an agent sends a new revision, the bar tells you and you switch when ready. Open earlier revisions or compare against them from **Summary** or the command list (`viewer.revisions_in_bar` puts both above the code). Exploring another comparison never disturbs your check-offs or response on the submitted one.
 
 ## Read and compare code
@@ -43,9 +43,9 @@ Pointing at a name shows its signature and doc comment beside (or above) the cod
 
 - `Alt-←` / `Alt-→` go back and forward.
 - `F8` / `Shift-F8` step through an open definition or usage list (up to three lists stay open).
-- `Esc` or `q` closes what the pointer last rested on, or what you opened or used since (change to newest-first in **Settings → Reading → What closes first**). While typing, `Esc` closes the box you are typing in.
+- `Esc` or `q` closes what the pointer last rested on, or what you opened or used since; press again to close the one before it (change to newest-first in **Settings → Reading → What closes first**). While typing, `Esc` closes the box you are typing in.
 - The second pane stays open while you move in the main pane; navigation keys act in whichever pane you last pointed at or scrolled (except `f`).
-- The status bar shows **Parser** (built-in, zero setup) or **SCIP** (type-aware index). See [Precise indexes](indexes.md).
+- The status bar shows **Parser** (built-in, zero setup — [supported languages](parser-support.md)) or **SCIP** (type-aware index — see [Precise indexes](indexes.md)).
 
 ## Find files, symbols, and text
 
@@ -58,8 +58,8 @@ Pointing at a name shows its signature and doc comment beside (or above) the cod
 ## Comment and push to agents
 
 - Press `c` to comment on the pointed line or marked selection (the command list also has file-wide and review-wide comments). Post with `Ctrl-Enter`.
-- In a review, comments reach the agent immediately unless you enable **Hold until I publish** in **Comments** (`t`), which keeps them editable until you publish or respond.
-- Press `p` (or check **Push**) and **Send now** (`Ctrl-Enter`) to send the code and an optional question directly to a listening agent. The box shows whether an agent is listening and names who received and claimed it.
+- In a review, comments reach the agent immediately unless you enable **Hold until I publish** in **Comments** (`t`), which keeps them editable or discardable until you publish or respond.
+- Press `p` (or check **Push**) and **Send now** (`Ctrl-Enter`) to send the code and an optional question directly to a listening agent — if none is listening yet, the next one gets it. The box shows whether an agent is listening and names who received and claimed it.
 - Pressing `Esc` keeps your text as a draft (reopen from the line marker; responses never send drafts). Drafts persist in the desktop app, but **closing a browser tab loses its drafts**.
 - Press `t` for **Comments** (drafts and discussions needing you first). **Outdated** threads show the original lines; you or an agent can resolve and reopen discussions. Comments made outside a review stay with the repository for the next agent working there.
 
@@ -75,7 +75,7 @@ Pointing at a name shows its signature and doc comment beside (or above) the cod
 
 - Press `Ctrl-,` for searchable Settings, ask an agent, or run `rvw config`. Changes apply immediately with a notice and **Undo**.
 - **Your standing instructions** sends your personal rules to every agent. **Appearance** configures fonts, sizes, light/dark schemes, visible UI parts, and [your own CSS](styling.md).
-- Settings live in `config.toml` (live-reloaded; invalid lines are ignored and turn the gear amber; an unreadable file keeps the last valid settings). Repositories can set review defaults (such as `review.require_read`) in `.review-master/` on the default branch. Pass `--repo <path>` to `rvw config set` to override a setting locally for one repository.
+- Settings live in `config.toml` (live-reloaded; invalid lines are ignored and turn the gear amber; an unreadable file keeps the last valid settings and blocks saving changes until you fix it). Repositories can set review defaults (such as `review.require_read`) in `.review-master/` on the default branch. Pass `--repo <path>` to `rvw config set` to override a setting locally for one repository.
 
 ### Shortcuts
 

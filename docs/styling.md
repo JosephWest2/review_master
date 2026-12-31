@@ -39,4 +39,4 @@ Your rules take precedence over built-in styles and settings without `!important
 - Inside the code view, rules that move, scale, or resize individual lines have no effect — adjust sizing with the `:root` variables above.
 - Remote URLs and `data:` URLs are blocked; locally installed fonts work.
 - Your CSS does not apply inside Mermaid diagrams.
-- **Recovery:** if a rule breaks the window, launch with `rvw open --without-stylesheet` (or add `?stylesheet=off` in a browser), or disable it everywhere with `rvw config set viewer.stylesheet_enabled=false`.
+- **Recovery:** if a rule breaks the window, launch with `rvw open --without-stylesheet` (or add `?stylesheet=off` before the `#` in a browser address), or disable it everywhere with `rvw config set viewer.stylesheet_enabled=false`.
