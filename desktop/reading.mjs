@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -171,13 +171,13 @@ export async function readReview(page, root, env, rvw) {
   const repo = join(root, "harvest");
   const options = { cwd: repo, env: { ...env, RVW_SESSION: "harvest" }, encoding: "utf8" };
   const git = (...args) => execFileSync("git", args, options);
-  const agent = (op, body) =>
-    JSON.parse(
-      execFileSync(rvw, [op, "--json", "--input", "-"], {
-        ...options,
-        input: JSON.stringify(body),
-      }),
-    );
+  const agent = (op, body) => {
+    const input = JSON.stringify(body);
+    const args = [op, "--json", "--input", "-"];
+    const { error, status, stdout, stderr } = spawnSync(rvw, args, { ...options, input });
+    assert.equal(status, 0, error ?? `rvw ${op} said: ${stdout}${stderr}`);
+    return JSON.parse(stdout);
+  };
   const commit = () => {
     const who = ["-c", "user.name=Example", "-c", "user.email=test@example.invalid"];
     git("add", ".");
@@ -311,9 +311,29 @@ export async function readReview(page, root, env, rvw) {
     }
   };
   await button("Mark as read and next").waitFor();
+  // Nor does a later one while there is nothing to see of it.
+  const unseen = Promise.withResolvers();
+  await page.route("**/owner/file_rows", async (route) => {
+    await unseen.promise;
+    await route.continue();
+  });
   await page.keyboard.press("x");
+  await page.locator(".empty").filter({ hasText: "Opening…" }).waitFor();
+  // Its clock is ahead and stands still, so that "at once" is that on a slow machine too.
+  await page.evaluate(() => {
+    const now = performance.now.bind(performance);
+    const later = now() + 10_000;
+    performance.now = () => later;
+    window.goesOn = () => {
+      performance.now = () => now() + 10_000;
+    };
+  });
+  await page.keyboard.press("x");
+  unseen.resolve();
   await instead.waitFor();
   await page.keyboard.press("x");
+  await page.evaluate(() => window.goesOn());
+  await page.unrouteAll({ behavior: "wait" });
   await counted("1 of 3");
   await notices.filter({ hasText: "Marked as read · 1 of 3" }).waitFor();
   // From the last one it goes to those above, and with none left it stays.
@@ -645,12 +665,31 @@ export async function readReview(page, root, env, rvw) {
   agent("withdraw", { review_id: other.review_id });
   // A link to a place shows that, and so does an agent. A new revision has its summary.
   const linked = submit("Linked harvest", [{ path: "basket/count.txt" }]);
-  await page.goto(linked.items[0].url);
-  await at("basket/count.txt", "measured");
-  assert.equal(await summary.count(), 0);
+  // Nor has the review by itself one, once it was opened.
+  for (const { url } of [linked.items[0], linked]) {
+    await page.goto("about:blank");
+    await page.goto(url);
+    await at("basket/count.txt", "measured");
+    assert.equal(await summary.count(), 0);
+  }
+  // With a list, a file that is not on it is only marked. This one has its mark from before.
+  await byName("store/count.txt");
+  const apart = page.locator('.code[aria-label="store/count.txt"] .row.active');
+  await apart.waitFor();
+  await page.keyboard.press("x");
+  await button("Mark as read").waitFor();
+  await page.keyboard.press("x");
+  await button("Mark as unread").waitFor();
+  await apart.waitFor();
   agent("revise", { review_id: linked.review_id, head: "change", notes: "Weighed again." });
+  // The daemon refuses a show while the window tells it of another revision.
+  const reported = page.waitForResponse((r) => {
+    if (!r.url().endsWith("/owner/viewer_state") || !r.ok()) return false;
+    return r.request().postDataJSON().context.snapshot.revision === 2;
+  });
   await news(page).click();
   await summary.getByText("Weighed again.").waitFor();
+  await reported;
   const scale = [{ path: "basket/count.txt", lines: [90, 90], quote: "measured" }];
   agent("show", { review_id: linked.review_id, locations: scale });
   await summary.waitFor({ state: "detached" });
