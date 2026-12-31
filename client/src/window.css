@@ -29,7 +29,7 @@
   grid-template-rows: var(--header-height) minmax(0, 1fr) var(--status-row);
   background:
     linear-gradient(var(--bar) var(--header-height), transparent 0),
-    var(--light), var(--ground);
+    var(--light);
 }
 .windowButtons {
   height: var(--controls-height);

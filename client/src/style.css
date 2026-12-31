@@ -511,6 +511,30 @@ footer,
   --side: 0px;
   --round: 0px;
 }
+/* A round corner takes no click, so this does. What is beyond the end of a link would
+   count as text that is cut off. */
+.bar:where(footer) > button,
+.top > button:where(:not(.link)),
+.toolbar button,
+.secondHead button,
+.findBar button,
+:where(aside) .cap button {
+  position: relative;
+}
+.bar:where(footer) > button::before,
+.top > button:where(:not(.link))::before,
+.toolbar button::before,
+.secondHead button::before,
+.findBar button::before,
+:where(aside) .cap button::before {
+  content: "";
+  position: absolute;
+  inset: calc(-1 * var(--lift)) calc(-1 * var(--side));
+}
+.picker button::before,
+.menu button::before {
+  content: none;
+}
 .btn.primary {
   --rest: var(--primary);
   --over: rgb(from var(--primary) calc(r + 8) calc(g + 18) calc(b + 12));
@@ -582,7 +606,7 @@ footer,
       transparent
     )
     0 0 / 67rem 15rem no-repeat;
-  background: var(--light), var(--ground);
+  background: var(--light);
 }
 @container style(--panel: var(--stock-panel)) {
   .app {
@@ -1037,7 +1061,7 @@ main {
   font-variant-numeric: tabular-nums;
   background-image:
     linear-gradient(var(--fill) 0 0), linear-gradient(var(--row) 0 0),
-    linear-gradient(var(--card) 0 0), linear-gradient(var(--paper) 0 0),
+    linear-gradient(var(--card) 0 0), linear-gradient(var(--ground) 0 0),
     linear-gradient(Canvas 0 0);
   &:hover {
     --fill: var(--over);
@@ -2941,21 +2965,6 @@ textarea {
   }
 }
 
-/* A round corner takes no click, and these reach that of the window. */
-footer > button:first-child,
-footer > button:last-child,
-.top > button:first-child,
-.top > button:last-child {
-  position: relative;
-}
-footer > button:first-child::before,
-footer > button:last-child::before,
-.top > button:first-child::before,
-.top > button:last-child::before {
-  content: "";
-  position: absolute;
-  inset: calc(-1 * var(--lift)) calc(-1 * var(--side));
-}
 /* The controls of a row reach over the ends that its fill leaves free. */
 .item > label,
 .rangeRow > label {
