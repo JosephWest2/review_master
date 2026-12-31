@@ -1483,16 +1483,17 @@ async function keepsNoteHeight(page, url) {
       return offsetWidth === document.querySelector(".noteSlot").offsetWidth;
     });
   }
-  // One that makes the card lower is kept, also where a wider one ends before that.
-  const tall = await size();
-  await pull(tall, -300, -100);
-  await frames(page);
+  // One that makes the card lower is kept, for a short note and for one that was cut off,
+  // also if that is wider then and ends before the pointer.
+  const lower = async (width, height) => {
+    const before = await go("j", "basket");
+    await pull(before, width, height);
+    near((await go("k", "store")).height, before.height + height, "a note made lower");
+  };
+  await lower(0, -20);
+  await change(page, "viewer.note_card_height", 25);
+  await page.waitForFunction(() => document.querySelector(".note").offsetHeight === 180);
+  await lower(-300, -10);
   await change(page, "viewer.note_card_width");
-  await page.waitForFunction((height) => {
-    return Math.abs(document.querySelector(".note").offsetHeight - height) <= 1;
-  }, tall.height - 100);
-  const short = await go("j", "basket");
-  await pull(short, 0, -20);
-  near((await go("k", "store")).height, short.height - 20, "a short note made lower");
   await change(page, "viewer.note_card_height");
 }
