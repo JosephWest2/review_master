@@ -2,6 +2,7 @@ import {
   createEffect,
   createMemo,
   createSignal,
+  Index,
   type JSX,
   on,
   onCleanup,
@@ -114,7 +115,11 @@ export interface Display {
   opening?: Row;
   // Whether any of them are old lines that the code shows.
   oldRanges: boolean;
+  // Which of them have text that the page of a document lacks, such as HTML.
+  leftOut: Interval[];
   document?: {
+    // Whether the file has changes in this comparison, which only the source shows.
+    changed: boolean;
     side: Side;
     first?: number;
     line: () => number | undefined;
@@ -139,6 +144,10 @@ export interface Status {
   indexed?: boolean;
 }
 
+// Whether a Markdown file opens as a page. Without a value it does, unless the page lacks
+// the lines that are meant. Automatic leaves the changes of a file to the source.
+export type AsPage = boolean | "automatic" | undefined;
+
 export function Code(props: {
   pane: Pane;
   // What goes around it, such as the place for the other pane.
@@ -159,7 +168,12 @@ export function Code(props: {
     path: string,
   ) => Promise<{ path: string; open: () => void } | undefined>;
   wrap: boolean;
-  rendered?: boolean;
+  rendered?: AsPage;
+  // Goes to what changed in the document, and to a line of its source.
+  toChanges?: () => void;
+  toLine?: (side: Side, line: number) => void;
+  // How many open discussions a document has, and how to go to the first.
+  discussions?: (page: Page) => { count: number; open: () => void };
   viewer: (viewer?: Viewer) => void;
   editorPath: (path?: string) => void;
   openEditor?: () => void;
@@ -259,6 +273,34 @@ export function Code(props: {
     node.tabIndex = -1;
     node.focus({ preventScroll: true });
     return true;
+  }
+  // Mark the smallest blocks with these lines.
+  function markLines(ranges: Interval[]) {
+    const doc = documentPane();
+    const on = (first: number, last: number) =>
+      ranges.some(([from, to]) => first <= to && from <= last);
+    function mark(block: HTMLElement): boolean {
+      const [first, last] = linesOf(block);
+      const notes = block.matches(".md-footnotes");
+      if (!notes && !on(first, last)) return false;
+      const inner = block.matches("tr")
+        ? []
+        : [
+            ...block.querySelectorAll<HTMLElement>(
+              ":scope > [data-lines]:not(em, strong, s, span, a)",
+            ),
+          ];
+      // An item has text of its own before the first block in it.
+      const text = inner[0] ? linesOf(inner[0])[0] - 1 : last;
+      const own = !notes && first <= text && on(first, text);
+      if (!own && (inner.filter(mark).length || notes)) return true;
+      block.classList.add("md-range");
+      return true;
+    }
+    for (const old of doc?.querySelectorAll(".md-range") ?? [])
+      old.classList.remove("md-range");
+    for (const block of doc?.querySelector("article")?.children ?? [])
+      mark(block as HTMLElement);
   }
   // How far down the block the line is: at its table row, list item or other
   // block inside, or among the lines of code.
@@ -412,7 +454,38 @@ export function Code(props: {
   const [cut, setCut] = createSignal("");
   const banner = () =>
     [props.badge, notices(), cut()].filter(Boolean).join(" · ");
+  // What the page of a document does not show, and where that is.
+  const elsewhere = () => {
+    const page = documentOf();
+    if (!page) return [];
+    const missing = leftOut();
+    const { count = 0, open } = props.discussions?.(page) ?? {};
+    const lines = missing
+      .slice(0, 3)
+      .map(([a, b]) => (a === b ? a : `${a}–${b}`));
+    const one = missing.length === 1 && missing[0][0] === missing[0][1];
+    return [
+      changed() && {
+        text: "Changed in this comparison",
+        label: "Show changes",
+        go: props.toChanges,
+      },
+      missing.length && {
+        text: `Not on this page: ${one ? "line" : "lines"} ${lines.join(", ")}${missing.length > 3 ? " and more" : ""}`,
+        label: "Show",
+        go: () => props.toLine?.(page.after ? "head" : "base", missing[0][0]),
+      },
+      count && {
+        text: `${count} open ${count === 1 ? "discussion" : "discussions"}`,
+        label: "Open",
+        go: open,
+      },
+    ].filter((note) => !!note);
+  };
   const [doc, setDoc] = createSignal<MarkdownEvent[]>();
+  const [changed, setChanged] = createSignal(false);
+  const [leftOut, setLeftOut] = createSignal<Interval[]>([]);
+  const [documentOf, setDocumentOf] = createSignal<Page>();
   const [visible, setVisible] = createSignal(false);
   const [allRemoved, setAllRemoved] = createSignal(0);
   const [unread, setUnread] = createSignal(false);
@@ -445,6 +518,9 @@ export function Code(props: {
       props.display();
     });
     setDoc(undefined);
+    setChanged(false);
+    setLeftOut([]);
+    setDocumentOf();
     setAllRemoved(0);
     setUnread(false);
     setNewName();
@@ -468,6 +544,17 @@ export function Code(props: {
     let file = openRows(input);
     let droppedRange = false;
     let display: Display | undefined;
+    // The lines with text that the page lacks.
+    let hidden: Interval[] = [];
+    // An agent can point into an entry for a whole file, which has no ranges.
+    const meant = (ranges: Display["ranges"]) =>
+      place.pointed && !ranges.length
+        ? [{ ...place.pointed, index: 0 }]
+        : ranges;
+    const onPage = (ranges: Display["ranges"], side: Side) =>
+      meant(ranges)
+        .filter((r) => r.side === side)
+        .map((r): Interval => [r.first, r.last]);
     function listed(input: Query, page: Page) {
       const { lines, base_lines } = existingRanges(input, page);
       const ranges = (["head", "base"] as const)
@@ -492,6 +579,17 @@ export function Code(props: {
         current,
         gone: asked - ranges.length,
         oldRanges: !!page.marks?.base.length,
+        leftOut: hidden.flatMap(([first, last]) =>
+          ranges
+            .filter((r) => r.side === (page.after ? "head" : "base"))
+            .filter((r) => first <= r.last && r.first <= last)
+            .map(
+              (r): Interval => [
+                Math.max(first, r.first),
+                Math.min(last, r.last),
+              ],
+            ),
+        ),
       };
     }
     async function show(page: Page) {
@@ -533,18 +631,25 @@ export function Code(props: {
         );
       setNotices(info.join(" · "));
       const side = page.after ? "head" : "base";
+      const shown = listed(input, page);
       const asDocument =
         markdown(page.path) &&
-        (rendered ?? (!page.comparison || page.status === "Added")) &&
+        (rendered === "automatic"
+          ? !page.comparison || page.status === "Added"
+          : (rendered ??
+            (!!page.after &&
+              meant(shown.ranges).every((r) => r.side === "head")))) &&
         page[side].lines > 0 &&
         !page.notices.includes("InvalidUtf8");
-      const shown = listed(input, page);
+      const differs =
+        !!page.status && !!page.before && page.before.id !== page.after?.id;
       const first = shown.ranges.find((r) => r.side === side)?.first;
       display = {
         ...shown,
         opening: page.rows[0],
         document: asDocument
           ? {
+              changed: differs,
               side,
               first,
               line: documentLine,
@@ -561,13 +666,43 @@ export function Code(props: {
       props.display(display);
       if (asDocument) {
         try {
-          const { events } = await request<{ events: MarkdownEvent[] }>(
+          const read = await request<{
+            events: MarkdownEvent[];
+            hidden: Interval[];
+            empty: Interval[];
+          }>(
             "markdown",
             { ...subject(input), path: input.path, side },
             abort.signal,
           );
           if (abort.signal.aborted) return;
-          setDoc(events);
+          hidden = read.hidden;
+          display = { ...display, ...listed(input, page) };
+          const lines = onPage(shown.ranges, side);
+          const { pointed } = place;
+          const wanted = pointed ? [[pointed.first, pointed.last]] : lines;
+          const nowhere = wanted.every(([from, to]) =>
+            read.empty.some(([first, last]) => first <= from && to <= last),
+          );
+          // The source stands in where no line that is meant has a place on the page.
+          if (rendered === undefined && wanted.length && nowhere)
+            throw undefined;
+          props.display(display);
+          setDoc(read.events);
+          markLines(lines);
+          // Without lines the whole file is meant.
+          setLeftOut(shown.ranges.length ? display.leftOut : hidden);
+          setDocumentOf(page);
+          if (differs) setChanged(!!page.after);
+          setNotices(
+            [
+              ...info,
+              page.status === "Added" && "Added in this comparison",
+              !page.after && "Deleted in this comparison",
+            ]
+              .filter(Boolean)
+              .join(" · "),
+          );
           const line = place.position?.line ?? first;
           const at = place.scrolled;
           if (at) openDocument(at.line, at);
@@ -584,9 +719,11 @@ export function Code(props: {
           return;
         } catch (error) {
           if (abort.signal.aborted) return;
-          display = { ...display, document: undefined };
+          // The source has them all.
+          hidden = [];
+          display = { ...display, leftOut: [], document: undefined };
           props.display(display);
-          setNotices([...info, String(error)].join(" · "));
+          if (error) setNotices([...info, String(error)].join(" · "));
         }
       }
       const at = place.range ?? place.kept;
@@ -824,6 +961,9 @@ export function Code(props: {
             if (!latest || !display) return;
             display = { ...display, ...listed(next, { ...page, marks }) };
             props.display(display);
+            const side = display.document?.side;
+            if (side) markLines(onPage(display.ranges, side));
+            setLeftOut(display.ranges.length ? display.leftOut : hidden);
             viewer?.ranges(marks, place.pointed ?? display.current);
           }
           amend().catch((e) => latest && props.fail(e));
@@ -834,8 +974,24 @@ export function Code(props: {
   });
   const code = (
     <>
-      <Show when={banner()}>
-        <div class="banner">{banner()}</div>
+      <Show when={banner() || elsewhere().length}>
+        <div class="banner">
+          {banner()}
+          <Index each={elsewhere()}>
+            {(note, i) => (
+              <span class="elsewhere">
+                {(i || banner() ? " · " : "") + note().text}
+                <button
+                  type="button"
+                  class="btn removedAll"
+                  onClick={() => note().go?.()}
+                >
+                  {note().label}
+                </button>
+              </span>
+            )}
+          </Index>
+        </div>
       </Show>
       <div
         class="readingSurface"

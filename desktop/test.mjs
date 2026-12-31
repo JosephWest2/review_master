@@ -76,6 +76,7 @@ import {
   visibleDestinations,
 } from "./navigation.mjs";
 import { fileNotes, noteFromAnotherComparison, noteReview } from "./notes.mjs";
+import { markdownPages } from "./pages.mjs";
 import { resizePanes } from "./panes.mjs";
 import { parts } from "./parts.mjs";
 import { keepsThePlace } from "./place.mjs";
@@ -1089,6 +1090,8 @@ async function installed(t, part, pages, phase) {
   assert.equal(readFileSync(rvw).equals(readFileSync("target/release/rvw")), true);
   // The offer of an index would lie over what the other checks click.
   cli("config", "set", "index.build=never");
+  // So would a summary. "browser reading a review" has the default.
+  cli("config", "set", "viewer.open_summary=never");
   const notices = readFileSync(join(resources, "THIRD-PARTY-NOTICES.txt"), "utf8");
   assert.match(notices, /Electron 45.7.0/);
   assert.ok(notices.includes(readFileSync("scripts/licenses/symbols", "utf8").trim()));
@@ -2456,6 +2459,8 @@ async function reviewsInBrowser(
   await lateColours(tab, root, env, rvw, pairBrowser);
   phase("keeping the place");
   await keepsThePlace(tab, root, env, rvw);
+  phase("Markdown pages");
+  await markdownPages(tab, root, env, rvw);
   phase("filtered files");
   await filteredFiles(tab, root, env, rvw, pairBrowser);
   await largeExplorer(tab, root, env, rvw, pairBrowser);

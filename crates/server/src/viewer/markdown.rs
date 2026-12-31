@@ -28,14 +28,17 @@ fn name(tag: TagEnd) -> Option<&'static str> {
     })
 }
 
+#[derive(Serialize)]
+struct Document {
+    events: Vec<Value>,
+    /// Lines with text that a person would read and the page lacks.
+    hidden: Vec<[usize; 2]>,
+    /// Lines with nothing on the page, and the blank ones around them.
+    empty: Vec<[usize; 2]>,
+}
+
 pub(super) fn render(text: &str) -> Result<Vec<u8>> {
-    #[derive(Serialize)]
-    struct Document {
-        events: Vec<Value>,
-    }
-    json(Document {
-        events: events(text)?,
-    })
+    json(parse(text, HIGHLIGHT)?)
 }
 
 pub(super) fn check_size(bytes: u64) -> Result<()> {
@@ -45,8 +48,10 @@ pub(super) fn check_size(bytes: u64) -> Result<()> {
     Ok(())
 }
 
+const HIGHLIGHT: usize = 64 * 1024;
+
 pub(super) fn events(text: &str) -> Result<Vec<Value>> {
-    parse(text, 64 * 1024)
+    Ok(parse(text, HIGHLIGHT)?.events)
 }
 
 /// Source bytes of notes parsed with their list. The document of a formatted
@@ -64,8 +69,8 @@ pub(crate) fn note_events(items: &mut Value) {
             continue;
         };
         remaining -= note.len();
-        if let Ok(events) = parse(note, 0) {
-            item["note_events"] = Value::Array(events);
+        if let Ok(document) = parse(note, 0) {
+            item["note_events"] = Value::Array(document.events);
         }
     }
 }
@@ -92,7 +97,7 @@ fn front_matter(text: &str) -> Option<std::ops::Range<usize>> {
     yaml.then_some(4..4 + ended)
 }
 
-fn parse(text: &str, mut highlight_bytes: usize) -> Result<Vec<Value>> {
+fn parse(text: &str, mut highlight_bytes: usize) -> Result<Document> {
     check_size(text.len() as u64)?;
     // Give the parser and the line map the same CommonMark line endings.
     // Only the rendered document uses this copy.
@@ -126,11 +131,42 @@ fn parse(text: &str, mut highlight_bytes: usize) -> Result<Vec<Value>> {
     let mut code = String::new();
     let deadline = Instant::now() + HIGHLIGHT_TIME;
     let mut remaining = 2 << 20;
-    for (event, span) in Parser::new_ext(&text[start..], opts).into_offset_iter() {
-        let lines = json!([
+    let lines_of = |span: &std::ops::Range<usize>| {
+        [
             line(start + span.start),
-            line(start + span.end.saturating_sub(1).max(span.start))
-        ]);
+            line(start + span.end.saturating_sub(1).max(span.start)),
+        ]
+    };
+    let parser = Parser::new_ext(&text[start..], opts);
+    // What the page leaves out, and the lines that have something on it all the same.
+    let mut dropped = parser
+        .reference_definitions()
+        .iter()
+        .map(|(_, definition)| lines_of(&definition.span))
+        .collect::<Vec<_>>();
+    let mut shown = vec![false; breaks.len() + 2];
+    let mut hidden = Vec::new();
+    let mut markup = Markup::Text;
+    for (event, span) in parser.into_offset_iter() {
+        let at = lines_of(&span);
+        match &event {
+            Event::Start(Tag::HtmlBlock) => markup = Markup::Text,
+            Event::Html(html) if markup.has_text(html) => {
+                dropped.push(at);
+                hidden.push(at);
+            }
+            Event::InlineHtml(html) if is_break(html) => {}
+            Event::Html(_) | Event::InlineHtml(_) | Event::Start(Tag::Image { .. }) => {
+                dropped.push(at);
+            }
+            Event::Text(t) if t.trim().is_empty() => {}
+            Event::Text(_)
+            | Event::Code(_)
+            | Event::FootnoteReference(_)
+            | Event::TaskListMarker(_) => shown[at[0]..=at[1]].fill(true),
+            _ => {}
+        }
+        let lines = json!(at);
         // GitHub's notes, such as `> [!NOTE]`, begin with their name.
         let mut heading = None;
         let mut data = match event {
@@ -230,9 +266,88 @@ fn parse(text: &str, mut highlight_bytes: usize) -> Result<Vec<Value>> {
         }
     }
     if footnotes {
-        return Ok(number_notes(events, breaks.len() + 1));
+        events = number_notes(events, breaks.len() + 1);
     }
-    Ok(events)
+    let blank = text
+        .split('\n')
+        .enumerate()
+        .filter(|(_, text)| text.trim().is_empty())
+        .map(|(i, _)| [i + 1, i + 1]);
+    let mut lacks = vec![false; shown.len()];
+    for &[first, last] in &dropped {
+        for line in first..=last {
+            lacks[line] = !shown[line];
+        }
+    }
+    let mut empty = runs(dropped.into_iter().chain(blank), &shown);
+    // Blank lines alone are not lines that the page lacks.
+    empty.retain(|&[first, last]| lacks[first..=last].contains(&true));
+    Ok(Document {
+        events,
+        hidden: runs(hidden, &shown),
+        empty,
+    })
+}
+
+/// The lines that are not shown, with those next to each other as one.
+fn runs(lines: impl IntoIterator<Item = [usize; 2]>, shown: &[bool]) -> Vec<[usize; 2]> {
+    let mut lines = lines.into_iter().collect::<Vec<_>>();
+    lines.sort_unstable();
+    let mut runs = Vec::<[usize; 2]>::new();
+    for line in lines.into_iter().flat_map(|[first, last]| first..=last) {
+        match runs.last_mut() {
+            _ if shown[line] => {}
+            Some([_, last]) if line <= *last => {}
+            Some([_, last]) if line == *last + 1 => *last = line,
+            _ => runs.push([line, line]),
+        }
+    }
+    runs
+}
+
+/// Where a line of HTML starts: a tag, a value in it and a comment can go on over lines.
+enum Markup {
+    Text,
+    Tag(Option<char>),
+    Comment,
+}
+
+impl Markup {
+    /// Whether there is text between the tags and comments.
+    fn has_text(&mut self, html: &str) -> bool {
+        let mut text = false;
+        let mut rest = html;
+        while let Some(c) = rest.chars().next() {
+            let mut next = c.len_utf8();
+            match self {
+                Self::Text if rest.starts_with("<!--") => {
+                    *self = Self::Comment;
+                    next = 4;
+                }
+                Self::Text
+                    if c == '<'
+                        && rest[1..].starts_with(|c: char| {
+                            c.is_ascii_alphabetic() || "/!?".contains(c)
+                        }) =>
+                {
+                    *self = Self::Tag(None);
+                }
+                Self::Text if rest.starts_with("&nbsp;") => next = 6,
+                Self::Text => text |= !c.is_whitespace(),
+                Self::Tag(None) if c == '>' => *self = Self::Text,
+                Self::Tag(quote @ None) if c == '"' || c == '\'' => *quote = Some(c),
+                Self::Tag(quote) if *quote == Some(c) => *quote = None,
+                Self::Tag(_) => {}
+                Self::Comment if rest.starts_with("-->") => {
+                    *self = Self::Text;
+                    next = 3;
+                }
+                Self::Comment => {}
+            }
+            rest = &rest[next..];
+        }
+        text
+    }
 }
 
 /// A path, a heading or both: a colon before them would name a scheme.
@@ -341,6 +456,53 @@ mod tests {
                 .map(|e| e["lines"].clone())
                 .collect();
             assert_eq!(blocks, [json!([1, 4]), json!([5, 5]), json!([6, 6])]);
+        }
+    }
+
+    #[test]
+    fn lines_without_a_place_on_the_page_are_named() {
+        for (source, hidden, empty) in [
+            (
+                "# One\n\n- two\n\n| a |\n|---|\n| b |\n",
+                json!([]),
+                json!([]),
+            ),
+            (
+                "One\n\n<!-- two\n\nthree -->\n\nFour\n",
+                json!([]),
+                json!([[2, 6]]),
+            ),
+            (
+                "<details>\n<summary>One</summary>\n\nTwo\n\n</details>",
+                json!([[2, 2]]),
+                json!([[1, 3], [5, 6]]),
+            ),
+            // The page has the link itself.
+            (
+                "One [two].\n\n[two]: https://example.com",
+                json!([]),
+                json!([[2, 3]]),
+            ),
+            // Its text is on the page without the tags.
+            (
+                "Press <kbd>x</kbd><br>\n<img src=a>\nnow",
+                json!([]),
+                json!([[2, 2]]),
+            ),
+            ("![](a.png)\n\n![Pears](b.png)", json!([]), json!([[1, 2]])),
+            // A tag and a comment can go on over lines.
+            (
+                "<p\n  title=\"a > b\"\n>\n<!-- One\ntwo --> three\n&nbsp;\n4 < 5</p>",
+                json!([[5, 5], [7, 7]]),
+                json!([[1, 7]]),
+            ),
+            // An example of HTML is text.
+            ("```html\n<p>One\n```", json!([]), json!([])),
+            ("---\na: b\n---\n<p>One", json!([[4, 4]]), json!([[4, 4]])),
+        ] {
+            let doc: Value = serde_json::from_slice(&render(source).unwrap()).unwrap();
+            assert_eq!(doc["hidden"], hidden, "{source}");
+            assert_eq!(doc["empty"], empty, "{source}");
         }
     }
 

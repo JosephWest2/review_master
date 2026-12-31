@@ -96,6 +96,7 @@ export const parts = {
     "exploration reference names",
     "late colours",
     "keeping the place",
+    "Markdown pages",
     "filtered files",
     "index after a commit",
     "viewer comparison",

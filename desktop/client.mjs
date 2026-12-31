@@ -3233,8 +3233,7 @@ Count all three.`,
   await find(".reviewMode").filter({ hasText: "Policy requires a blocking review" }).waitFor();
   assert.equal(await button("Make non-blocking").count(), 0);
   phase("client large documents");
-  // A changed Markdown file opens as paged source. Only ask the parser on M,
-  // and keep the source readable when the event limit prevents rendering.
+  // The source opens when the event limit prevents a page.
   // Keep the original guide so deleted rows cannot push Revised off the first page.
   put("guide.md", `# Revised\n\n${guide.join("\n")}\n\n${"# Example\n\n".repeat(11000)}`);
   const large = agent("submit", {
@@ -3247,9 +3246,6 @@ Count all three.`,
   requests.length = 0;
   page.on("request", record);
   await page.goto(large.url);
-  await find(".code .source").filter({ hasText: "Revised" }).waitFor();
-  assert.ok(requests.every(([action]) => action === "file_rows"));
-  await press("m");
   await find(".banner").filter({ hasText: "Too many Markdown elements" }).waitFor();
   await find(".code .source").filter({ hasText: "Revised" }).waitFor();
   page.off("request", record);

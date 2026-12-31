@@ -470,8 +470,6 @@ async function documentKeys(page, url) {
   await page.getByRole("combobox", { name: "Find a file" }).fill("guide.md");
   await press("Enter");
   const doc = page.locator(".document");
-  await page.locator('#source[aria-label="guide.md"] .source').first().waitFor();
-  await press("m");
   await doc.locator("p").first().waitFor();
   await code.locator(".currentRange").filter({ hasText: "function add200" }).waitFor();
   const tops = async () => {

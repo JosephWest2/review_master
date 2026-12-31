@@ -88,7 +88,7 @@ screen, that waits in a notice as well, because the list is not part of the revi
 **A list for each explanation.** `set_reading_list` begins a new list, and its answer has the `list_id`
 to change, add to, read or remove it by. Without one it writes the session's own list of the same title
 again. The other calls then take the session's last list, or to read and add the newest one
-([D42](decisions/reviews.md#d42-each-explanation-has-a-reading-list-of-its-own)).
+([D43](decisions/reviews.md#d43-each-explanation-has-a-reading-list-of-its-own)).
 
 **A response without an answer.** The reader can finish without choosing. `option` is then `null`, `note`
 and the threads say what they want, and nothing is approved. An answer from the repository is in

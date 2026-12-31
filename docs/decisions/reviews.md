@@ -158,7 +158,8 @@ ticks to ranges that an edit moved: left out, because a wrong match marks unread
 **Decision.** Ticks belong to the items of a reading list. A changed file that is not on the list has
 a mark of its own, which is the person's: agents are not told of it, and an approval does not ask for
 it. `x` sets whichever the open file has. Neither sets the other: only the person marking a file marks
-it as read.
+it as read. Where there is no list, `x` also goes on to the next changed file that is not marked. A held
+key does not count for the file that came, nor does a press before its code is there or at once after.
 
 **Status.** From the owner 2026-12-28. Built.
 
@@ -172,7 +173,7 @@ change is met again in the next revision, in the repository and in another workt
 Marks for each review: the same change would have to be read again elsewhere. Marking a file with its
 last entry: entries can leave out lines of the change, which would then count as read everywhere.
 
-## D42: Each explanation has a reading list of its own
+## D43: Each explanation has a reading list of its own
 
 **Decision.** A repository has any number of reading lists, and a window shows one of them. A review has
 exactly the submitted one. A list is the same explanation again if the same session gives it the same
