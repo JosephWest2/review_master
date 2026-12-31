@@ -593,6 +593,7 @@ impl Api {
                         .is_some_and(|new| view.list.items.iter().any(|i| i.id == new.id))
                 {
                     result["list_id"] = json!(core::list_id::format(view.list.id));
+                    result["title"] = json!(view.list.title);
                     if v["quiet"] != true {
                         self.show_list(session, &view.list, added.first(), &mut result)
                             .await;
@@ -1171,11 +1172,17 @@ impl Api {
         }
         if matches!(
             action,
-            "add_items" | "remove_own_item" | "get_reading_list" | "remove_list"
+            "add_items" | "remove_own_item" | "get_reading_list" | "remove_list" | "restore_list"
         ) {
             let target = self.list_of(&mut v).await?;
             if action == "remove_list" && matches!(target, Target::List { .. }) {
                 self.store.remove_own_reading_list(None, target).await?;
+                return Ok(json!({"received":true}));
+            }
+            if action == "restore_list"
+                && let Target::List { scope, list } = target
+            {
+                self.store.restore_reading_list(scope, list).await?;
                 return Ok(json!({"received":true}));
             }
             if action == "get_reading_list" && !matches!(target, Target::Review { .. }) {

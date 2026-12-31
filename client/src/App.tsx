@@ -1163,10 +1163,12 @@ export function App() {
   }
   async function loadState(id: number): Promise<void> {
     const shown = place();
+    const list = listId();
+    const title = shot()?.list_title;
     const after = seen;
     const [next, updated] = await Promise.all([
       request<Inbox & { cursor: string; arrivals: number }>("inbox", { after }),
-      shown ? loadView(shown, listId()) : undefined,
+      shown ? loadView(shown, list) : undefined,
     ]);
     if (refreshId !== id) return latestRefresh;
     // The launcher may have been opened and closed during this request.
@@ -1203,6 +1205,9 @@ export function App() {
     lookedAt(unseen().filter((id) => !waits(id)));
     setMessages((messages) =>
       messages.filter((m) => {
+        // Another window took the removal back.
+        if (next.lists.some((l) => m.repeats === `removed ${l.list_id}`))
+          return false;
         const about = m.review || m.opens;
         if (!about) return true;
         const e = [...next.queue, ...next.history].find(
@@ -1232,9 +1237,15 @@ export function App() {
           JSON.stringify(updated.view.revision.options)
       )
         updated.view.revision.options = options;
+      const { shot: now } = updated;
+      const gone = !!list && now?.list_id !== list;
       batch(() => {
+        // With the entries of another list comes all of it. The code stays, as the
+        // person can be reading or writing there.
+        if (!review() && (gone || now?.list_title !== title)) setShot(now);
         setView(updated.view);
-        if (old && !current()) amended(old, at);
+        if (gone) removed(scope(), list, title, true);
+        else if (old && !current()) amended(old, at);
       });
       if (completed(updated.view.entry)) void afterAnswer();
     }
@@ -2160,6 +2171,8 @@ export function App() {
               }
             : snapshot);
       next.list = exploration?.list_id;
+      if (next.list && !route.review_id)
+        localStorage.setItem(lastList(exploration?.repo), next.list);
       if (enteringReview)
         setReturnTo({
           ...here,
@@ -2247,7 +2260,10 @@ export function App() {
   }
   // Takes back what was said about the folder before.
   let forget = () => {};
-  async function explore(repo: string, list?: string) {
+  // The list that was read last in a repository.
+  const lastList = (repo = "") => `rvw.list ${repo}`;
+  async function explore(repo: string, chosen?: string) {
+    const list = chosen ?? localStorage.getItem(lastList(repo)) ?? undefined;
     forget();
     const load = begin();
     try {
@@ -3271,12 +3287,27 @@ export function App() {
   const lists = createMemo(() =>
     review() ? [] : inbox().lists.filter(({ repo }) => repo === scope()),
   );
-  async function removeList({ repo, list_id }: ListSummary) {
+  function removed(repo: string, list: string, title = "", reopens = false) {
+    const repeats = `removed ${list}`;
+    const undone = () => {
+      if (reopens && !review() && !launcher() && scope() === repo)
+        void open({ ...snapshot(), list });
+    };
+    const notice = passing({
+      text: `Removed ${title}`,
+      repeats,
+      action: "Undo",
+      run: () => act("restore_list", { repo, list_id: list }, undone),
+    });
+    setMessages((all) => [...all.filter((m) => m.repeats !== repeats), notice]);
+  }
+  async function removeList({ repo, list_id, title }: ListSummary) {
     const shown = list_id === listId();
     try {
       await saving.done();
       await request("remove_list", { repo, list_id });
       await refresh();
+      removed(repo, list_id, title, shown);
       // The newest of the others comes in its place.
       if (shown && !review()) await open(snapshot());
     } catch (e) {

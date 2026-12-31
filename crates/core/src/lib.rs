@@ -567,22 +567,30 @@ fn migrate(tx: rusqlite::Transaction<'_>) -> Result<()> {
              CREATE TABLE reading_lists(
                id INTEGER PRIMARY KEY AUTOINCREMENT, scope TEXT NOT NULL,
                session TEXT, at INTEGER NOT NULL, document TEXT NOT NULL,
-               checks TEXT NOT NULL DEFAULT '{}', partial TEXT NOT NULL DEFAULT '{}');
+               checks TEXT NOT NULL DEFAULT '{}', partial TEXT NOT NULL DEFAULT '{}',
+               removed INTEGER);
              INSERT INTO reading_lists(scope,session,at,document,checks,partial)
-             WITH written AS (SELECT * FROM events e WHERE review IS NULL
-               AND name IN ('reading_list.set','items.added') AND seq>coalesce(
-                 (SELECT max(seq) FROM events WHERE scope=e.scope AND name='reading_list.removed'),0))
-             SELECT scope,
-               (SELECT substr(actor,7) FROM written WHERE scope=l.scope
-                AND name='reading_list.set' ORDER BY seq DESC LIMIT 1),
-               coalesce((SELECT max(at) FROM written WHERE scope=l.scope),unixepoch()*1000),
+             WITH gone AS (SELECT scope,max(seq) AS seq FROM events
+                 WHERE name='reading_list.removed' GROUP BY scope),
+               written AS MATERIALIZED (SELECT e.* FROM events e LEFT JOIN gone USING(scope)
+                 WHERE e.review IS NULL AND e.name IN ('reading_list.set','items.added')
+                 AND e.seq>coalesce(gone.seq,0)),
+               author AS (SELECT scope,actor,max(seq) FROM written
+                 WHERE name='reading_list.set' GROUP BY scope),
+               last AS (SELECT scope,max(at) AS at FROM written GROUP BY scope)
+             SELECT scope,substr(author.actor,7),coalesce(last.at,unixepoch()*1000),
                document,checks,partial
-             FROM single_lists l;
+             FROM single_lists LEFT JOIN author USING(scope) LEFT JOIN last USING(scope);
              DROP TABLE single_lists;
              CREATE INDEX lists_of_scope ON reading_lists(scope);
              PRAGMA user_version=8;",
         )?;
     }
+    // A removal can be undone until then, also after a restart.
+    tx.execute(
+        "DELETE FROM reading_lists WHERE removed<(unixepoch()-86400)*1000",
+        [],
+    )?;
     // The first pairing survives revocation and expiry. Backfill its public
     // identifier for stores paired before pairing events included a nonce.
     tx.execute(

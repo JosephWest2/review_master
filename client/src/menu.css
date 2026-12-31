@@ -65,6 +65,9 @@
 .menu .listRow > :first-child > [role="img"] {
   flex: none;
 }
+.listRow [aria-disabled="true"] {
+  color: var(--subtle);
+}
 .listRow small {
   display: block;
   color: var(--muted);

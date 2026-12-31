@@ -453,6 +453,7 @@ fn a_reading_list_opens_at_its_first_entry() {
             "context":{"snapshot":shot,"files":{},"file":"f"}}),
     );
     let added = call(&["add-items", "--repo", ".", "--items", &more]);
+    assert_eq!(added["title"], "Key files");
     assert_eq!(
         (&added["view"], &added["opening"]),
         (&list["view"], &json!(false))

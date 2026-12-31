@@ -14,12 +14,15 @@ export function Menu(props: {
   busy?: boolean;
   button: JSX.Element;
   children: JSX.Element;
+  closed?: () => void;
 }) {
   const [open, setOpen] = createSignal(false);
   let button!: HTMLButtonElement;
   let menu!: HTMLDivElement;
+  // What stands beside an item in its row is reached from there, by Right.
+  const beside = "[data-beside]";
   const items = () => [
-    ...menu.querySelectorAll<HTMLElement>("[role^=menuitem]"),
+    ...menu.querySelectorAll<HTMLElement>(`[role^=menuitem]:not(${beside})`),
   ];
   function place() {
     if (!open()) return;
@@ -35,11 +38,16 @@ export function Menu(props: {
     // The focus goes on from the button.
     if (e.key === "Tab") return menu.hidePopover();
     const all = items();
-    const at = all.indexOf(document.activeElement as HTMLElement);
+    const here = document.activeElement as HTMLElement;
+    const own = here.matches(beside) ? here.previousElementSibling : here;
+    const at = all.indexOf(own as HTMLElement);
     const step = choice(e, "choose_previous", "choose_next");
     if (closes(e)) menu.hidePopover();
     else if (step === "choose_next") all[(at + 1) % all.length]?.focus();
     else if (step) all.at(Math.max(at, 0) - 1)?.focus();
+    else if (e.key === "ArrowLeft") all[at]?.focus();
+    else if (e.key === "ArrowRight")
+      own?.parentElement?.querySelector<HTMLElement>(beside)?.focus();
     else if (e.key === "Home") all[0]?.focus();
     else if (e.key === "End") all.at(-1)?.focus();
     else return;
@@ -72,7 +80,7 @@ export function Menu(props: {
         aria-label={props.label}
         onBeforeToggle={(e) => {
           setOpen(e.newState === "open");
-          if (!open()) return;
+          if (!open()) return props.closed?.();
           place();
           const all = items();
           const first = all.find((item) => item.ariaChecked === "true");

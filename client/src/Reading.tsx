@@ -280,6 +280,10 @@ export function Reading(props: {
   add: () => void;
 }) {
   const [expanded, setExpanded] = starting("viewer.reading_list");
+  // The rows of the menu stay as they are from a removal until it closes, so that
+  // another click at the same place meets no other list.
+  const [removing, setRemoving] = createSignal<ListSummary[]>();
+  const rows = () => removing() ?? props.lists;
   // An entry unfolds its ranges when it is first opened and stays that way,
   // so opening another one does not move the rows above it.
   const [unfolded, setUnfolded] = createSignal<Record<string, boolean>>({});
@@ -365,7 +369,7 @@ export function Reading(props: {
       </div>
       <div class="items" hidden={!expanded()}>
         <Show
-          when={props.lists.length > 1}
+          when={rows().length > 1}
           fallback={
             <Show when={props.title && props.title !== "Reading list"}>
               <h3>{props.title}</h3>
@@ -376,9 +380,14 @@ export function Reading(props: {
             <Lists
               title={props.title}
               lists={props.lists}
+              rows={rows()}
+              closed={() => setRemoving()}
               list={props.list}
               open={props.openList}
-              remove={props.removeList}
+              remove={(list) => {
+                setRemoving(rows());
+                props.removeList(list);
+              }}
             />
           </h3>
         </Show>
@@ -610,14 +619,17 @@ export function Reading(props: {
 function Lists(props: {
   title?: string;
   lists: ListSummary[];
+  rows: ListSummary[];
   list?: string;
   open: (id: string) => void;
   remove: (list: ListSummary) => void;
+  closed: () => void;
 }) {
   return (
     <Menu
       id="lists"
       class="listTitle"
+      closed={props.closed}
       label={`Reading lists: ${props.title}`}
       button={
         <>
@@ -627,17 +639,21 @@ function Lists(props: {
       }
     >
       {/* By their ids, so that a row keeps the focus when its count changes. */}
-      <For each={props.lists.map((l) => l.list_id)}>
+      <For each={props.rows.map((l) => l.list_id)}>
         {(id) => {
-          const list = () => props.lists.find((l) => l.list_id === id);
+          const listed = () => props.lists.find((l) => l.list_id === id);
+          const list = () =>
+            listed() ?? props.rows.find((l) => l.list_id === id);
           return (
             <div class="listRow">
               <button
                 type="button"
                 role="menuitemradio"
                 aria-checked={id === props.list}
+                aria-disabled={!listed()}
                 tabindex="-1"
                 onClick={(e) => {
+                  if (!listed()) return;
                   e.currentTarget.closest<HTMLElement>(".menu")?.hidePopover();
                   props.open(id);
                 }}
@@ -658,11 +674,13 @@ function Lists(props: {
               <button
                 type="button"
                 role="menuitem"
+                data-beside
+                aria-disabled={!listed()}
                 tabindex="-1"
                 title="Remove this list, with its ticks and your entries"
                 aria-label={`Remove ${list()?.title}`}
                 onClick={() => {
-                  const gone = list();
+                  const gone = listed();
                   if (gone) props.remove(gone);
                 }}
               >

@@ -4726,6 +4726,60 @@ async fn each_explanation_has_a_list_of_its_own() {
 }
 
 #[tokio::test]
+async fn a_removed_list_comes_back_until_a_later_start() {
+    let (file, clock) = (DbFile::new().unwrap(), Clock::default());
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    clock.advance(now.unwrap().as_millis().try_into().unwrap());
+    let db = clock.open(file.path()).await;
+    let set = async |db: &Store| db.set_reading_list("s".into(), None, reading_list()).await;
+    let first = set(&db).await.unwrap();
+    let target = Target::List {
+        scope: "example".into(),
+        list: first.id,
+    };
+    let mine = Item {
+        target: json!("mine.rs"),
+        ..extra("mine")
+    };
+    db.add_own_items(None, target.clone(), vec![mine])
+        .await
+        .unwrap();
+    let tick = async |db: &Store| {
+        let expected = json!("mine.rs");
+        db.check_item(target.clone(), "mine".into(), expected, None, true)
+            .await
+    };
+    tick(&db).await.unwrap();
+    let before = json!(db.list_view(target.clone()).await.unwrap());
+    db.remove_own_reading_list(None, target.clone())
+        .await
+        .unwrap();
+    // Nothing reaches it, and the agent that writes it again gets another one.
+    assert!(db.repositories().await.unwrap().is_empty());
+    assert!(tick(&db).await.is_err());
+    let again = set(&db).await.unwrap();
+    assert!(again.id > first.id);
+    db.shutdown().await;
+    let db = clock.open(file.path()).await;
+    let restore = async |db: &Store| db.restore_reading_list("example".into(), first.id).await;
+    restore(&db).await.unwrap();
+    assert!(restore(&db).await.is_err());
+    assert_eq!(json!(db.list_view(target.clone()).await.unwrap()), before);
+    assert_eq!(db.reading_lists(None).await.unwrap().len(), 2);
+    db.remove_own_reading_list(None, target.clone())
+        .await
+        .unwrap();
+    db.shutdown().await;
+    let sql = rusqlite::Connection::open(file.path()).unwrap();
+    sql.execute("UPDATE reading_lists SET removed=removed-90000000", [])
+        .unwrap();
+    drop(sql);
+    let db = clock.open(file.path()).await;
+    assert!(restore(&db).await.is_err());
+    assert_eq!(db.reading_lists(None).await.unwrap().len(), 1);
+}
+
+#[tokio::test]
 async fn addition_refuses_a_replaced_or_removed_repository_list() {
     for action in ["replace", "remove", "recreate"] {
         let (db, kind) = list_store().await;
@@ -5841,7 +5895,8 @@ async fn version_seven_upgrade_keeps_the_list_of_each_repository() {
     sql.execute_batch(
         "CREATE TABLE old(scope TEXT PRIMARY KEY, document TEXT NOT NULL,
            checks TEXT NOT NULL DEFAULT '{}', partial TEXT NOT NULL DEFAULT '{}');
-         INSERT INTO old SELECT scope,json_remove(document,'$.id'),checks,partial FROM reading_lists;
+         INSERT INTO old SELECT scope,json_remove(document,'$.id'),checks,partial FROM reading_lists
+           WHERE removed IS NULL;
          DROP TABLE reading_lists;
          ALTER TABLE old RENAME TO reading_lists;
          UPDATE events SET data=json_remove(data,'$.list');

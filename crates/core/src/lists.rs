@@ -413,10 +413,28 @@ impl Store {
                     return Err(Conflict::ReaderItems.into());
                 }
             }
-            db.sql
-                .execute("DELETE FROM reading_lists WHERE id=?", [id])?;
+            db.sql.execute(
+                "UPDATE reading_lists SET removed=? WHERE id=?",
+                [db.now, id],
+            )?;
             db.list_event(&list, &call.actor(), "reading_list.removed", json!({}))?;
             call.save(db, None, ())
+        })
+        .await
+    }
+
+    /// Takes a removal back, whoever removed it. Ticks and entries are as they were.
+    pub async fn restore_reading_list(&self, scope: String, id: Id) -> Result<()> {
+        self.run(move |db| {
+            let restored = db.sql.execute(
+                "UPDATE reading_lists SET removed=NULL WHERE removed IS NOT NULL AND id=? AND scope=?",
+                params![id, scope],
+            )?;
+            if restored == 0 {
+                return Err(Error::Missing(Missing::ReadingList));
+            }
+            let list = db.stored_list(id)?;
+            db.list_event(&list, "human", "reading_list.restored", json!({}))
         })
         .await
     }
@@ -449,7 +467,8 @@ impl Store {
             let mut q = db.sql.prepare(
                 "SELECT id,scope,document->>'title',session,at,
                    (SELECT count(*) FROM json_each(checks)),json_array_length(document,'$.items')
-                 FROM reading_lists WHERE ?1 IS NULL OR scope=?1 ORDER BY at DESC,id DESC",
+                 FROM reading_lists WHERE removed IS NULL AND (?1 IS NULL OR scope=?1)
+                 ORDER BY at DESC,id DESC",
             )?;
             let rows = q.query_map([scope], |r| {
                 Ok(ListSummary {
@@ -671,7 +690,8 @@ impl Db {
             };
         }
         let own = self.sql.query_row(
-            "SELECT id FROM reading_lists WHERE scope=? AND session=? AND document->>'title'=?
+            "SELECT id FROM reading_lists WHERE removed IS NULL AND scope=? AND session=?
+             AND document->>'title'=?
              ORDER BY at DESC,id DESC LIMIT 1",
             params![list.scope, session, list.title],
             |r| r.get(0),
@@ -700,12 +720,12 @@ impl Reader {
     fn list_of(&self, target: &Target, session: Option<&str>) -> Result<Id> {
         let found = match target {
             Target::List { scope, list } => self.sql.query_row(
-                "SELECT id FROM reading_lists WHERE id=? AND scope=?",
+                "SELECT id FROM reading_lists WHERE removed IS NULL AND id=? AND scope=?",
                 params![list, scope],
                 |r| r.get(0),
             ),
             Target::Scope { scope, .. } => self.sql.query_row(
-                "SELECT id FROM reading_lists WHERE scope=?
+                "SELECT id FROM reading_lists WHERE removed IS NULL AND scope=?
                  ORDER BY coalesce(session=?,0) DESC,at DESC,id DESC LIMIT 1",
                 params![scope, session],
                 |r| r.get(0),

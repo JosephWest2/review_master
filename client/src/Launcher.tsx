@@ -108,6 +108,10 @@ export function Launcher(props: {
       ? [...found, path]
       : found;
   });
+  // Many of them would push the reviews that are resolved out of sight.
+  const [everyList, setEveryList] = createSignal(false);
+  const listed = () =>
+    everyList() || search() ? lists() : lists().slice(0, 5);
   const pending = createMemo(() => entries(props.inbox.queue));
   const history = createMemo(() => entries(props.inbox.history));
   // They have no mode and no flag, so a choice of those leaves them out.
@@ -130,7 +134,7 @@ export function Launcher(props: {
   const [picked, setPicked] = createSignal("");
   const rows = createMemo(() => [
     ...pending().map((e) => e.review.id),
-    ...lists().map((l) => l.list_id),
+    ...listed().map((l) => l.list_id),
     ...(resolved() || search() ? history() : []).map((e) => e.review.id),
     ...repositories(),
   ]);
@@ -434,7 +438,7 @@ export function Launcher(props: {
               <div class="flex explanations">
                 <h2>Explanations</h2>
               </div>
-              <For each={lists().map((l) => l.list_id)}>
+              <For each={listed().map((l) => l.list_id)}>
                 {(id) => {
                   const list = () => lists().find((l) => l.list_id === id);
                   return (
@@ -466,6 +470,15 @@ export function Launcher(props: {
                   );
                 }}
               </For>
+              <Show when={listed().length < lists().length}>
+                <button
+                  type="button"
+                  class="link"
+                  onClick={() => setEveryList(true)}
+                >
+                  All {lists().length}
+                </button>
+              </Show>
             </Show>
             <button
               type="button"

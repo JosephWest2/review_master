@@ -176,8 +176,10 @@ last entry: entries can leave out lines of the change, which would then count as
 
 **Decision.** A repository has any number of reading lists, and a window shows one of them. A review has
 exactly the submitted one. A list is the same explanation again if the same session gives it the same
-title, or if the call has its id. Whoever wrote a list last is its author. A window that has none open
-takes the newest, and one that has a list open keeps it until the person or a `show` changes that.
+title, or if the call has its id. Whoever wrote a list last is its author. A window opens the one read
+last there, or else the newest, and keeps it until the person or a `show` changes that. If the open
+one is removed, the newest takes its place. The person can take a removal back: the list is deleted
+only when the daemon starts a day or more later.
 
 **Status.** From the owner 2026-12-30; built.
 

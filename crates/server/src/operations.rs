@@ -539,6 +539,7 @@ impl Operation {
             Action::GetList => &["lists"],
             Action::Add => &[
                 "list_id",
+                "title",
                 "view",
                 "opening",
                 "offered",

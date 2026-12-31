@@ -103,6 +103,7 @@ export const parts = {
     "layouts while loading",
     "pages brought back",
     "range ticks",
+    "range ticks of a repository",
     "browser feedback before file selection",
     "published discussions",
     "browser diagrams",
