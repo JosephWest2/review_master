@@ -446,7 +446,9 @@ fn a_reading_list_opens_at_its_first_entry() {
     assert_eq!(list["view"], launch_handle(&opened));
     // The next one goes to the window that is there.
     let more = json!([{"path":"f","id":"more","section":"Later"}]).to_string();
-    let shot = h.owner("viewer_start", json!({"view":list["view"]}));
+    let start = h.owner("viewer_start", json!({"view":list["view"]}));
+    assert_eq!(start["leads"], true);
+    let shot = &start["snapshot"];
     h.owner(
         "viewer_state",
         json!({"view":list["view"],"report":1,"ack":1,"active":true,
@@ -498,7 +500,7 @@ fn a_show_in_the_open_entry_keeps_it_and_the_reply_says_so() {
         items,
     ];
     let list = call(&set);
-    let shot = h.owner("viewer_start", json!({"view":list["view"]}));
+    let shot = h.owner("viewer_start", json!({"view":list["view"]}))["snapshot"].clone();
     let entry = json!({"id":"a","path":"g","lines":[[1,2]],"sides":["head","base"]});
     let state = |n: u32, ack: u32, writing: bool, entry: &Value| {
         h.owner(
@@ -688,7 +690,7 @@ exit 4"#,
         std::thread::sleep(Duration::from_millis(10));
     }
     let view = launch_handle(&root.join("ready"));
-    let shot = h.owner("viewer_start", json!({"view":view}));
+    let shot = h.owner("viewer_start", json!({"view":view}))["snapshot"].clone();
     h.owner(
         "viewer_state",
         json!({"view":view,"report":1,"ack":0,"active":true,

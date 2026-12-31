@@ -2335,8 +2335,8 @@ async fn a_file_that_is_not_toml_is_refused_with_its_line() {
             "line 3 sets a key",
         ),
         (
-            "viewer.wrap_lines = true\n\n[viewer]\n# Mine\nopen_summary = true",
-            "line 3 sets a key or table that the file already has. Instead of [viewer], write its lines beside those above, with the whole name: viewer.open_summary = true. Correct",
+            "viewer.wrap_lines = true\n\n[viewer]\n# Mine\nopen_summary = 'never'",
+            "line 3 sets a key or table that the file already has. Instead of [viewer], write its lines beside those above, with the whole name: viewer.open_summary = 'never'. Correct",
         ),
         (
             "assistant.model = 'a'\n[assistant]\naddress = 'hidden'",

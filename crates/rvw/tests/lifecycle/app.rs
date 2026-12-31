@@ -139,7 +139,10 @@ fn after_the_app_closed_a_show_needs_a_new_one() {
     let page = next_page(&mut app);
     success(shown.wait_with_output().unwrap());
     let view = page.split_once("#view=").unwrap().1;
-    let shot = h.owner("viewer_start", json!({"view":view}));
+    let start = h.owner("viewer_start", json!({"view":view}));
+    // A show without a place leaves a review its summary.
+    assert_eq!(start["leads"], false);
+    let shot = &start["snapshot"];
     h.owner(
         "viewer_state",
         json!({"view":view,"report":1,"ack":0,"context":{"snapshot":shot,"files":{}}}),
@@ -244,7 +247,7 @@ fn a_page_that_a_browser_took_over_gets_no_show() {
         page.split_once("#view=").unwrap().1.to_owned()
     };
     let view = show();
-    let shot = h.owner("viewer_start", json!({"view":view}));
+    let shot = h.owner("viewer_start", json!({"view":view}))["snapshot"].clone();
     h.page(
         "viewer_state",
         json!({"view":view,"report":1,"ack":0,"context":{"snapshot":shot,"files":{}}}),

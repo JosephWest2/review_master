@@ -1957,14 +1957,9 @@ export function App() {
     const restore = mode === "restore";
     const startup = mode === "startup";
     if (restore || startup) route = sound(route);
-    const leads = !route.revised && !!(route.item || route.target);
+    let leads = !route.revised && !!(route.item || route.target);
     const replace = restore || startup || mode === "replace";
     const seq = typeof mode === "object" ? mode.show : undefined;
-    // An agent chose what comes, or the page goes on to a newer version by itself.
-    const shows =
-      seq !== undefined ||
-      mode === "replace" ||
-      (startup && !!session.requested);
     const retry = interrupted?.seq === seq ? interrupted : undefined;
     // A file choice during reconnect cancels only the interrupted command.
     if (retry && retry.id !== navigation) return;
@@ -1998,10 +1993,14 @@ export function App() {
     }
     try {
       if (startup && session.requested) {
-        route = await read(() =>
-          request<Comparison>("viewer_start", { view: session.view }),
+        const start = await read(() =>
+          request<{ snapshot: Comparison; leads: boolean }>("viewer_start", {
+            view: session.view,
+          }),
         );
         if (navigation !== id) return;
+        route = start.snapshot;
+        leads = start.leads;
       }
       if (!route.review_id && !route.exploration_id) {
         setLauncher(true);
@@ -2220,7 +2219,12 @@ export function App() {
         const opens = behaviour("viewer.open_summary");
         const always = opens === "always" && another;
         const first =
-          opens === "first" && !leads && !shows && unopened(data as View);
+          opens === "first" &&
+          !leads &&
+          // An agent chose it, or the page goes on to a newer version by itself.
+          typeof mode !== "object" &&
+          mode !== "replace" &&
+          unopened(data as View);
         uncover(
           asked,
           !!route.review_id &&
@@ -2757,6 +2761,10 @@ export function App() {
         locations.show();
     }),
   );
+  // Several places that an agent names come as a list, and lie under no summary either.
+  createEffect(() => {
+    if (locations.list() && untrack(summary) === "first") setSummary(false);
+  });
   const search = searchTools(
     snapshot,
     newest,
