@@ -39,10 +39,10 @@ export async function fileNotes(page, review, window) {
       ? window.evaluate((w, size) => w.setContentSize(...size), [width, height])
       : page.setViewportSize({ width, height });
   const bar = page.locator(".note");
-  const toggle = bar.locator("button[aria-expanded]");
+  const toggle = page.locator(".noteFrame > button");
   const open = (id) => page.locator(`[data-item="${id}"] .itemLink`).click();
-  const folded = () => bar.getByRole("button", { name: "Expand", expanded: false }).waitFor();
-  const expanded = () => bar.getByRole("button", { name: "Collapse", expanded: true }).waitFor();
+  const folded = () => page.getByRole("button", { name: "Expand", expanded: false }).waitFor();
+  const expanded = () => page.getByRole("button", { name: "Collapse", expanded: true }).waitFor();
   const fits = () => toggle.waitFor({ state: "detached" });
   const code = page.locator(".code");
   const position = () =>
@@ -222,7 +222,7 @@ export async function fileNotes(page, review, window) {
     await page.keyboard.press("w");
     await list.locator(".results button").first().waitFor();
     await bar.hover(padding);
-    await page.locator(".note[data-foremost]").waitFor();
+    await page.locator(".noteFrame[data-foremost]").waitFor();
     await page.keyboard.press("q");
     await folded();
     assert.equal(await list.count(), 1);

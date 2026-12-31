@@ -58,8 +58,11 @@ sees the agent's chosen path.
 **Decision.** A left and a right panel, each of which can be put away. The right one holds the chat with
 the assistant. The open item's note and the review's summary open at the top right. The first time a
 review or its newest revision is opened, it opens on the summary, unless a link or an agent leads to a place.
+The card of the note keeps the size it was dragged to. A few lines of code stay in view below it, and in a
+wide window it can cover the buttons beside it. It opens by itself only where it leaves the lines of the
+entry in view, so a large one can stay closed until it is asked for.
 
-**Status.** From the owner 2026-12-11; a working reference, not final. The left panel, item note and
+**Status.** From the owner 2026-12-11, the size of the card 2026-12-31 (#1247); a working reference, not final. The left panel, item note and
 summary are built. The right panel and the chat are not.
 
 **Reason.** The chat is also how a reading list gets written when there is none. Why a change is needed

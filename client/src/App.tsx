@@ -454,8 +454,10 @@ export function App() {
     );
   });
   function closeNote() {
+    // Its edges go with it.
+    const within = document.activeElement?.closest(".noteSlot");
     setNoteView(false);
-    if (document.activeElement?.closest(".note")) focusReader();
+    if (within) focusReader();
   }
   function nextNote({ target }: Place) {
     noteStands = false;
@@ -4797,6 +4799,7 @@ export function App() {
                               requestAnimationFrame(() => fitNote()),
                             )
                           }
+                          fail={fail}
                         />
                       </Show>
                     </div>
