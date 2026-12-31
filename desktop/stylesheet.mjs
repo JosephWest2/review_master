@@ -106,7 +106,7 @@ export async function ownStylesheet(page, repo, env, rvw, openPlain) {
     // wrong takes nothing else with it.
     const outside = `@import url("${away}/import.css");
       @font-face { font-family: Pears; src: url("${away}/font.woff2"); }
-      :root { --paper: rgb(1, 2, 3); --line-spacing: pears; }
+      :root { --paper: rgb(1, 2, 3); --ground: rgb(1, 2, 3); --line-spacing: pears; }
       %% { color: red; }
       header { padding-left: 33px; }
       [data-area="side-panel"] { background: rgb(8, 9, 10); }
@@ -121,10 +121,10 @@ export async function ownStylesheet(page, repo, env, rvw, openPlain) {
       state: "attached",
     });
     await drawn(bar, "color", "rgb(4, 5, 6)");
-    // Both lists of the panel are on its own background.
+    // Both lists of the panel have its background.
     await drawn('[data-area="side-panel"]', "background-color", "rgb(8, 9, 10)");
     for (const list of ["reading-list", "file-explorer"])
-      await drawn(`[data-area="${list}"]`, "background-color", "rgba(0, 0, 0, 0)");
+      await drawn(`[data-area="${list}"]`, "background-color", "rgb(8, 9, 10)");
     await drawn(":root", "--line-spacing", "1");
     await spacing(31);
     await drawn(bar, "padding-left", "33px");

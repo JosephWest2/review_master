@@ -26,7 +26,7 @@ Press `?` or `Ctrl-Shift-P` anytime to search every command and shortcut (use `�
 - Press `l` to copy a line or selection reference; click the file path to copy the full path.
 - Press `o` to open the current file on disk in your editor (**Settings → Reading → Editor command**, or the system default).
 - Markdown files open as rendered pages with Mermaid diagrams and reading-list ranges marked. Press `m` (or click **Source** / **Rendered**) to switch to source when commenting or viewing diffs, HTML, and open discussions.
-- Drag the borders between panes (or Tab to a divider and use arrow keys; double-click resets it). Press `[` to toggle the left panel.
+- Drag the gaps between panes (or Tab to a gap and use arrow keys; double-click resets it). Press `[` to toggle the left panel.
 - Working-tree views refresh automatically. If lines on screen changed or a card is open on them, **Changed on disk** waits for **Reload**.
 - Everything works with keyboard alone and with a screen reader.
 

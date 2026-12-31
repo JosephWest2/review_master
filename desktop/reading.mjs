@@ -1484,7 +1484,7 @@ async function keepsNoteHeight(page, url) {
     await change(page, "viewer.note_card_width");
     await page.waitForFunction(() => {
       const { offsetWidth } = document.querySelector(".note");
-      return offsetWidth === document.querySelector(".noteSlot").offsetWidth;
+      return offsetWidth === document.querySelector(".noteSlot").offsetWidth - 5;
     });
   }
   // One that makes the card lower is kept, for a short note and for one that was cut off,

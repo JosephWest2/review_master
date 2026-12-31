@@ -16,6 +16,8 @@ Your rules take precedence over built-in styles and settings without `!important
 | Meaning | `--blue` (accent), `--green`, `--red`, `--amber` |
 | Code colors | `--code-paper`, `--selection`, `--current-line`, `--added`, `--deleted`, `--keyword`, `--string`, `--comment`, `--function`, `--type`, `--number` |
 | Fonts | `--interface-font`, `--code-font` |
+| Background behind the lists and the code | `--ground`, `--glow` (at its top left) |
+| Lists and code | `--radius` of their corners, `--gap` between them |
 | Sizes (`1` is normal) | `--interface-scale` (0.75 to 1.5), `--code-scale`, `--line-spacing`, `--list-spacing`, `--prose-scale` |
 
 | Area | Selector |
