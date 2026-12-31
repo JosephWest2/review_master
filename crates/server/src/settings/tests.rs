@@ -528,6 +528,8 @@ async fn reader_appearance_uses_global_defaults_and_undo() {
         "viewer.split_width",
         "viewer.second_width",
         "viewer.second_height",
+        "viewer.note_card_height",
+        "viewer.note_card_width",
         "viewer.show.added_sign",
         "viewer.wrap_lines",
         "viewer.tab_width",
@@ -2016,6 +2018,8 @@ async fn window_edits_and_file_rejections_share_the_registry() {
         "viewer.split_width",
         "viewer.second_width",
         "viewer.second_height",
+        "viewer.note_card_height",
+        "viewer.note_card_width",
     ] {
         assert!(
             schema["settings"]

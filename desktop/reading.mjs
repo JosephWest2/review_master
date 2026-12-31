@@ -3,7 +3,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { changeAndRead } from "./installation.mjs";
+import { change, changeAndRead } from "./installation.mjs";
 import { frames } from "./navigation.mjs";
 import { news, openRevision, setLayout, since, whole as wholeReview } from "./responses.mjs";
 
@@ -810,7 +810,8 @@ export async function readReview(page, root, env, rvw) {
     };
     step();
   });
-  const noteButton = (name) => page.locator(".note").getByRole("button", { name, exact: true });
+  const noteButton = (name) =>
+    page.locator(".noteFrame").getByRole("button", { name, exact: true });
   for (const [width, height, layout, opens] of [
     [700, 800, "Unified", false],
     [1000, 700, "Split", false],
@@ -878,6 +879,19 @@ export async function readReview(page, root, env, rvw) {
   // What a person opens stays open.
   await page.keyboard.press("Shift+n");
   await noteButton("Collapse").waitFor();
+  // So does what they resize, although it opened by itself.
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.keyboard.press("k");
+  await at("store/count.txt", "line 60");
+  await page.keyboard.press("j");
+  await at("basket/count.txt", "line 3");
+  const lower = page.getByRole("separator", { name: "Resize the note height" });
+  await lower.press("ArrowUp");
+  await page.setViewportSize({ width: 700, height: 800 });
+  await frames(page);
+  await frames(page);
+  await noteButton("Collapse").waitFor();
+  await lower.dblclick();
   await page.setViewportSize(usual);
   await frames(page);
   assert.equal(await page.locator(".note.expanded").count(), 1);
@@ -972,29 +986,61 @@ export async function readReview(page, root, env, rvw) {
       document.querySelector(".code").getBoundingClientRect().top,
     ]);
   const [closed, top] = await heights();
-  assert.equal(await button("Show all").count(), 0);
   await page.keyboard.press("j");
-  await button("Show all").waitFor();
+  await button("Collapse").waitFor();
   const [open, same] = await heights();
   assert.ok(open > 0.35 * 720 && open > closed, `${open} px of note`);
   assert.equal(same, top);
-  // One action shows all of it. The keys scroll it, and the next entry closes it.
-  await button("Show all").click();
-  const full = page.locator(".note.whole");
-  await full.locator("canvas").waitFor();
+  const lengths = submit("A long and a short note", [
+    { path: "store/count.txt", note: long },
+    { path: "basket/count.txt", note: "Some words of a note. ".repeat(10) },
+  ]);
+  await resizesNote(page, lengths.items[0].url);
+  agent("withdraw", { review_id: lengths.review_id });
+  await page.goto(review.items[1].url);
+  await page.locator(".note.expanded").waitFor();
+  // The button and the key do the same. The keys scroll what is open, and Escape closes it.
+  const full = page.locator(".note.expanded");
   const focused = (selector) =>
     page.waitForFunction((s) => document.activeElement.matches(s), selector);
-  await focused(".note");
-  assert.equal((await heights())[1], top);
   await page.keyboard.press("Escape");
   await button("Expand").waitFor();
   assert.deepEqual(await heights(), [closed, top]);
   await focused(".code");
   for (const shown of [1, 0]) {
     await page.keyboard.press("Shift+n");
-    await page.waitForFunction((n) => document.querySelectorAll(".note.whole").length === n, shown);
+    await button(shown ? "Collapse" : "Expand").waitFor();
     await focused(shown ? ".note" : ".code");
   }
+  // All of the closed bar opens it, up to the corner of the window. Collapse fills that
+  // corner of the card, over its edges, also while the note is scrolled.
+  const place = await page.locator(".noteSlot").boundingBox();
+  const right = place.x + place.width - 1;
+  const [above, below] = [place.y + 1, place.y + place.height - 2];
+  await page.mouse.click(right, below);
+  await full.evaluate((el) => el.scrollTo(0, 90));
+  const corner = await page.evaluate(
+    (points) => points.map(([x, y]) => document.elementFromPoint(x, y).textContent),
+    [
+      [right, above],
+      [right, below],
+      [right - 70, above],
+      [right - 70, below],
+    ],
+  );
+  assert.deepEqual(corner, Array(4).fill("Collapse"));
+  const free = await page.evaluate(() => {
+    const { left } = document.querySelector(".noteFrame > button").getBoundingClientRect();
+    const text = document.createRange();
+    text.selectNodeContents(document.querySelector(".note > div"));
+    return [...text.getClientRects()].every((ink) => ink.right <= left);
+  });
+  assert.ok(free, "the text runs under the button");
+  // A click on the text at the top is for the text.
+  await page.mouse.click(place.x + 40, above + 12);
+  await button("Collapse").waitFor();
+  await page.mouse.click(right, above);
+  await button("Expand").waitFor();
   // Closing the start page leaves the focus where it was too.
   await page.keyboard.press("Shift+l");
   await focused(".launcher input");
@@ -1003,8 +1049,18 @@ export async function readReview(page, root, env, rvw) {
   await page.keyboard.press("Shift+n");
   await focused(".note");
   await page.setViewportSize({ width: 1280, height: 420 });
+  // Its diagram is drawn once it is in view, in another height than its text. A key that
+  // jumps, as without smooth scrolling, would pass it by.
+  await full
+    .locator(".md-diagram, [data-diagram]")
+    .first()
+    .evaluate((diagram) => diagram.scrollIntoView());
+  await full.locator("canvas").waitFor();
   await page.keyboard.press("End");
-  await page.waitForFunction(() => document.querySelector(".note").scrollTop > 0);
+  await page.waitForFunction(() => {
+    const { scrollTop, scrollHeight, clientHeight } = document.querySelector(".note");
+    return scrollTop > 0 && scrollTop + clientHeight >= scrollHeight - 1;
+  });
   await page.keyboard.press("k");
   await full.waitFor({ state: "detached" });
   await page.setViewportSize({ width: 1280, height: 720 });
@@ -1298,4 +1354,150 @@ export async function readReview(page, root, env, rvw) {
   agent("withdraw", { review_id: bare.review_id });
   agent("withdraw", { review_id: review.review_id });
   await page.setViewportSize(size);
+}
+
+// The edges of an open note follow the pointer, over code that stays where it is.
+async function resizesNote(page, lengths) {
+  const note = page.locator(".note.expanded");
+  const edge = (label) => page.getByRole("separator", { name: label, exact: true });
+  const [lower, left] = [edge("Resize the note height"), edge("Resize the note width")];
+  const code = () =>
+    page.evaluate(() => {
+      const code = document.querySelector(".code");
+      const { x, y, width, height } = code.getBoundingClientRect();
+      return [x, y, width, height, code.scrollTop, code.querySelector(".row").offsetTop];
+    });
+  const size = async () => {
+    await frames(page);
+    const { x, y, width, height } = await note.boundingBox();
+    return { left: x, right: x + width, bottom: y + height, height };
+  };
+  const near = (a, b, what) => assert.ok(Math.abs(a - b) <= 1, `${what}: ${a} px, not ${b}`);
+  const [still, start] = [await code(), await size()];
+  // At the corner both follow, also in the middle of a drag, and Escape takes them back.
+  const by = async (x, y, dx, dy) => {
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    for (const part of [0.5, 1]) {
+      await page.mouse.move(x + dx * part, y + dy * part);
+      const now = await size();
+      near(now.left, start.left + dx * part, "the left edge");
+      near(now.bottom, start.bottom + dy * part, "the lower edge");
+      near(now.right, start.right, "the right edge");
+      assert.deepEqual(await code(), still);
+    }
+  };
+  await by(start.left + 3, start.bottom - 3, -90, -60);
+  await page.keyboard.press("Escape");
+  await page.mouse.up();
+  assert.deepEqual(await size(), start);
+  await by(start.left + 3, start.bottom - 3, -90, -60);
+  await page.mouse.up();
+  // The keys move an edge, and the size is there again in another window.
+  await left.press("ArrowLeft");
+  await lower.press("ArrowUp");
+  const kept = await size();
+  near(kept.left, start.left - 100, "the left edge after a key");
+  assert.ok(kept.height < start.height - 60);
+  await page.reload();
+  // The sizes of the edges are read after the page.
+  await page.waitForFunction(
+    (left) => document.querySelector(".note.expanded")?.getBoundingClientRect().left === left,
+    kept.left,
+  );
+  assert.deepEqual(await size(), kept);
+  // A small window keeps some code below it, and the button.
+  await lower.press("ArrowDown");
+  await page.mouse.move(kept.left + 200, kept.bottom + 7);
+  const usual = page.viewportSize();
+  await page.setViewportSize({ width: 500, height: 360 });
+  const small = await size();
+  const [, y, , height] = await code();
+  assert.ok(small.left >= 0 && small.bottom + 40 <= y + height, JSON.stringify(small));
+  const { x, width } = await page.getByRole("button", { name: "Collapse" }).boundingBox();
+  assert.ok(x >= 0 && x + width <= 500, `the button at ${x} px`);
+  // Its edge is at that of the window there, and follows from the first pixels on.
+  await left.dblclick();
+  await page.mouse.move(3, small.bottom - 60);
+  await page.mouse.down();
+  await page.mouse.move(8, small.bottom - 60);
+  near((await size()).left, 5, "the left edge in a narrow window");
+  await page.keyboard.press("Escape");
+  await page.mouse.up();
+  await page.setViewportSize(usual);
+  // The widest card leaves its edge beside that of the side panel.
+  await page.mouse.move(start.left, kept.bottom - 60);
+  await page.mouse.down();
+  await page.mouse.move(0, kept.bottom - 60);
+  await page.mouse.up();
+  assert.ok((await size()).left < 330);
+  // A double click goes back to the size of the start.
+  await lower.dblclick();
+  await left.dblclick();
+  assert.deepEqual(await size(), start);
+  await keepsNoteHeight(page, lengths);
+}
+
+// A short note ends with its text. A pull beyond that leaves the height for the others.
+async function keepsNoteHeight(page, url) {
+  const note = page.locator(".note.expanded");
+  const size = async () => {
+    await frames(page);
+    const { x, y, width, height } = await note.boundingBox();
+    return { x, y, width, height };
+  };
+  const go = async (key, name) => {
+    await page.keyboard.press(key);
+    await page.locator(`.code[aria-label="${name}/count.txt"] .source`).first().waitFor();
+    if (!(await note.count())) await page.keyboard.press("Shift+n");
+    return size();
+  };
+  // From the corner, or from the lower edge.
+  const pull = async ({ x, y, width, height }, dx, dy) => {
+    const from = [dx ? x + 3 : x + width / 2, y + height - (dx ? 3 : 1)];
+    await page.mouse.move(...from);
+    await page.mouse.down();
+    await page.mouse.move(from[0] + dx, from[1] + dy, { steps: 3 });
+    await page.mouse.up();
+  };
+  const near = (a, b, what) => assert.ok(Math.abs(a - b) <= 1, `${what}: ${a} px, not ${b}`);
+  await page.goto(url);
+  await note.waitFor();
+  for (const kept of [undefined, 60]) {
+    await change(page, "viewer.note_card_height", kept);
+    if (kept) await page.waitForFunction(() => document.querySelector(".note").offsetHeight > 400);
+    for (const [dx, dy] of [
+      [-60, 3],
+      [-60, -3],
+      [0, 40],
+      [0, 200],
+    ]) {
+      const what = `${kept} % after ${dx}, ${dy}`;
+      const before = await size();
+      const short = await go("j", "basket");
+      assert.ok(short.height < before.height - 60, `${short.height} px of a short note`);
+      await pull(short, dx, dy);
+      const after = await go("k", "store");
+      near(after.height, before.height, `the height, ${what}`);
+      near(after.width, before.width - dx, `the width, ${what}`);
+    }
+    await change(page, "viewer.note_card_width");
+    await page.waitForFunction(() => {
+      const { offsetWidth } = document.querySelector(".note");
+      return offsetWidth === document.querySelector(".noteSlot").offsetWidth;
+    });
+  }
+  // One that makes the card lower is kept, for a short note and for one that was cut off,
+  // also if that is wider then and ends before the pointer.
+  const lower = async (width, height) => {
+    const before = await go("j", "basket");
+    await pull(before, width, height);
+    near((await go("k", "store")).height, before.height + height, "a note made lower");
+  };
+  await lower(0, -20);
+  await change(page, "viewer.note_card_height", 25);
+  await page.waitForFunction(() => document.querySelector(".note").offsetHeight === 180);
+  await lower(-300, -10);
+  await change(page, "viewer.note_card_width");
+  await change(page, "viewer.note_card_height");
 }
