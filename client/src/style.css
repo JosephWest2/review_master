@@ -933,9 +933,6 @@ main {
 }
 .items {
   container-type: scroll-state;
-  /* These would override the look of the scroll bar below. */
-  scrollbar-width: auto;
-  scrollbar-color: auto;
 }
 /* Nothing is behind it, and a person's own background shows. */
 @container not scroll-state(scrollable: x) {
