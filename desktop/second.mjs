@@ -727,7 +727,7 @@ async function place(page, url, noted) {
   await page.keyboard.press("v");
   await second(page).locator(".currentRange").first().waitFor();
   await change(page, "viewer.note_card_height", 100);
-  await page.locator(".note").getByRole("button", { name: "Expand" }).click();
+  await page.locator(".noteFrame").getByRole("button", { name: "Expand" }).click();
   await page.waitForFunction(() => {
     const [note, code] = [".note.expanded", "#source"].map((name) =>
       document.querySelector(name)?.getBoundingClientRect(),

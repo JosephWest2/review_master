@@ -69,7 +69,7 @@ export function Note(props: {
   const [more, setMore] = createSignal(false);
   createEffect(() => {
     if (!props.view || !more()) return;
-    opens(card, props.close, { scrolls: ".note", behind: props.unasked });
+    opens(frame, props.close, { scrolls: ".note", behind: props.unasked });
   });
   onMount(() => {
     props.bind({
@@ -85,15 +85,9 @@ export function Note(props: {
         if (!more()) return;
         const open = card.classList.contains("expanded");
         card.classList.add("expanded");
-        const { x, y, width, height } = card.getBoundingClientRect();
-        // The buttons of the open card are wider, which can take one more line.
-        const { lineHeight, maxHeight } = getComputedStyle(card);
-        const most = Math.min(
-          height + parseFloat(lineHeight),
-          Math.max(height, parseFloat(maxHeight)),
-        );
+        const box = card.getBoundingClientRect();
         if (!open) card.classList.remove("expanded");
-        return new DOMRect(x, y, width, open ? height : most);
+        return box;
       },
     });
     const slot = card.closest<HTMLElement>(".noteSlot") as HTMLElement;
@@ -126,6 +120,7 @@ export function Note(props: {
       const widest = Math.max(slot.offsetWidth, head.clientWidth - 24);
       slot.style.setProperty("--card-widest", `${widest}px`);
       card.style.setProperty("--room", `${room}px`);
+      slot.style.setProperty("--slot-height", `${slot.offsetHeight}px`);
       // The buttons must never be the reason that a note needs them. The text can be
       // shorter meanwhile, which would leave the note scrolled less far.
       const { scrollTop } = card;
@@ -200,27 +195,26 @@ export function Note(props: {
         }}
       >
         <Markdown text={props.text} events={events} />
-        <Show when={more()}>
-          <span class="noteActions">
-            <button
-              type="button"
-              aria-expanded={!!props.view}
-              title={
-                props.view
-                  ? tip("Back to the bar", "close")
-                  : tip("Open the note over the code", "read_note")
-              }
-              onClick={() => props.show(!props.view)}
-            >
-              <Show when={!props.view}>
-                <Keys id="read_note" first />
-              </Show>
-              <Icon name="down" />
-              {props.view ? "Collapse" : "Expand"}
-            </button>
-          </span>
-        </Show>
       </div>
+      {/* Beside what scrolls, so that it stays in the corner. */}
+      <Show when={more()}>
+        <button
+          type="button"
+          aria-expanded={!!props.view}
+          title={
+            props.view
+              ? tip("Back to the bar", "close")
+              : tip("Open the note over the code", "read_note")
+          }
+          onClick={() => props.show(!props.view)}
+        >
+          <Show when={!props.view}>
+            <Keys id="read_note" first />
+          </Show>
+          <Icon name="down" />
+          {props.view ? "Collapse" : "Expand"}
+        </button>
+      </Show>
       <Show when={props.view && more()}>
         <Divider
           size={noteHeight}

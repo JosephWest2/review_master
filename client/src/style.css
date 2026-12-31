@@ -209,7 +209,7 @@ select {
   .locations,
   .messages,
   .banner,
-  .note,
+  .noteFrame,
   .waiting
 ) {
   --hover-here: var(--highlight);
@@ -933,6 +933,9 @@ main {
 }
 .items {
   container-type: scroll-state;
+  /* These would override the look of the scroll bar below. */
+  scrollbar-width: auto;
+  scrollbar-color: auto;
 }
 /* Nothing is behind it, and a person's own background shows. */
 @container not scroll-state(scrollable: x) {
@@ -1327,11 +1330,8 @@ main {
   z-index: 3;
   min-height: 100%;
   display: grid;
-}
-/* A width of its own goes over the bar too. */
-.noteFrame:has(> .expanded:not(.measuring)) {
-  left: auto;
-  width: var(--card-width, 100%);
+  grid-template-columns: minmax(0, 1fr) auto;
+  --collapse: 7.6rem;
 }
 .note {
   min-width: 0;
@@ -1368,29 +1368,42 @@ main {
 .note:not(.expanded) {
   overflow: clip;
 }
+/* In the closed bar and in the corner of the open card, which it fills. There it is
+   over the edges and the scroll bar, which begins below it, and the text keeps clear. */
+.noteFrame > button {
+  --rest: var(--raised);
+  min-height: var(--slot-height, var(--bar-height));
+  padding: 0 1rem;
+  font-size: 0.85rem;
+  color: var(--muted);
+  white-space: nowrap;
+  border-radius: 0;
+}
+.noteFrame > button[aria-expanded="true"] {
+  --over: var(--hover-here);
+  --down: var(--press-here);
+  position: absolute;
+  inset: 0 0 auto auto;
+  z-index: 3;
+  width: var(--collapse);
+  padding: 0;
+}
+/* All of the closed bar opens it. */
+.noteFrame:has(> .expandable):hover > :is(.note, button) {
+  --rest: color-mix(in srgb, var(--ink) 6%, var(--raised));
+}
 .note > div {
   flex: 1;
   min-width: 0;
-}
-.noteActions {
-  position: sticky;
-  top: 0;
-  display: grid;
-  gap: 0.35rem;
-  justify-items: end;
-}
-.note button {
-  font-size: 0.85rem;
-  color: var(--muted);
-  /* Room for the focus ring around the text. */
-  padding: 0.15rem 0.4rem;
-  margin: -0.15rem -0.4rem;
 }
 /* The last line in view fades while there are more below it, so that it is not
    cut in half. The fade takes no room: a note that grew while a key scrolls it
    would stop before its end. */
 .note.expanded {
   container-type: scroll-state;
+  /* These would override the look of the scroll bar below. */
+  scrollbar-width: auto;
+  scrollbar-color: auto;
 }
 /* A diagram is drawn later, and must not make the card grow then. One from left to
    right gets the room of the lowest, because most are low. */
@@ -1399,6 +1412,21 @@ main {
 }
 .note.expanded [data-diagram="wide"]:not(details > *) {
   min-height: 8.4rem;
+}
+.note.expanded::-webkit-scrollbar {
+  width: 0.75rem;
+  height: 0.75rem;
+}
+.note.expanded::-webkit-scrollbar-track:vertical {
+  margin-top: var(--slot-height, var(--bar-height));
+}
+.note.expanded::-webkit-scrollbar-thumb {
+  background: var(--thumb) content-box;
+  border: solid transparent;
+  border-width: 0 2px;
+}
+.note.expanded:not(.measuring) {
+  padding-right: calc(var(--collapse) + 0.6rem);
 }
 @container scroll-state(scrollable: bottom) {
   .note.expanded > div::after {
@@ -1412,15 +1440,25 @@ main {
     pointer-events: none;
   }
 }
+/* The button must never be the reason that a note needs it. */
+.note:is(.expanded, .measuring) {
+  grid-column: 1 / -1;
+  grid-row: 1;
+}
+/* A width of its own goes over the bar too. */
+.noteFrame:has(> .expanded:not(.measuring)) {
+  left: auto;
+  width: var(--card-width, 100%);
+}
 /* An arrow turns with what it opens. */
 [data-icon="arrow"],
-.note [data-icon] {
+.noteFrame [data-icon] {
   transition: rotate var(--move) var(--curve);
 }
 [aria-expanded="true"] > [data-icon="arrow"] {
   rotate: 90deg;
 }
-.note :where([aria-expanded="true"]) > [data-icon] {
+.noteFrame :where([aria-expanded="true"]) > [data-icon] {
   rotate: 180deg;
 }
 .empty {
@@ -2824,9 +2862,6 @@ textarea {
 }
 :is(.note, .summary, .annotationBox) .md-source {
   white-space: pre-wrap;
-}
-.note.measuring .noteActions {
-  position: absolute;
 }
 .note .md-link {
   cursor: text;

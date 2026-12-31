@@ -810,7 +810,8 @@ export async function readReview(page, root, env, rvw) {
     };
     step();
   });
-  const noteButton = (name) => page.locator(".note").getByRole("button", { name, exact: true });
+  const noteButton = (name) =>
+    page.locator(".noteFrame").getByRole("button", { name, exact: true });
   for (const [width, height, layout, opens] of [
     [700, 800, "Unified", false],
     [1000, 700, "Split", false],
@@ -1004,6 +1005,35 @@ export async function readReview(page, root, env, rvw) {
     await button(shown ? "Collapse" : "Expand").waitFor();
     await focused(shown ? ".note" : ".code");
   }
+  // All of the closed bar opens it, up to the corner of the window. Collapse fills that
+  // corner of the card, over its edges, also while the note is scrolled.
+  const place = await page.locator(".noteSlot").boundingBox();
+  const right = place.x + place.width - 1;
+  const [above, below] = [place.y + 1, place.y + place.height - 2];
+  await page.mouse.click(right, below);
+  await full.evaluate((el) => el.scrollTo(0, 90));
+  const corner = await page.evaluate(
+    (points) => points.map(([x, y]) => document.elementFromPoint(x, y).textContent),
+    [
+      [right, above],
+      [right, below],
+      [right - 70, above],
+      [right - 70, below],
+    ],
+  );
+  assert.deepEqual(corner, Array(4).fill("Collapse"));
+  const free = await page.evaluate(() => {
+    const { left } = document.querySelector(".noteFrame > button").getBoundingClientRect();
+    const text = document.createRange();
+    text.selectNodeContents(document.querySelector(".note > div"));
+    return [...text.getClientRects()].every((ink) => ink.right <= left);
+  });
+  assert.ok(free, "the text runs under the button");
+  // A click on the text at the top is for the text.
+  await page.mouse.click(place.x + 40, above + 12);
+  await button("Collapse").waitFor();
+  await page.mouse.click(right, above);
+  await button("Expand").waitFor();
   // Closing the start page leaves the focus where it was too.
   await page.keyboard.press("Shift+l");
   await focused(".launcher input");
@@ -1373,7 +1403,7 @@ async function resizesNote(page) {
   const small = await size();
   const [, y, , height] = await code();
   assert.ok(small.left >= 0 && small.bottom + 40 <= y + height, JSON.stringify(small));
-  const { x, width } = await note.getByRole("button", { name: "Collapse" }).boundingBox();
+  const { x, width } = await page.getByRole("button", { name: "Collapse" }).boundingBox();
   assert.ok(x >= 0 && x + width <= 500, `the button at ${x} px`);
   // Its edge is at that of the window there, and follows from the first pixels on.
   await left.dblclick();
