@@ -500,7 +500,7 @@ footer,
 .toolbar,
 .secondHead,
 .findBar,
-aside .cap {
+:where(aside) .cap {
   --lift: 4px;
   --side: 2px;
   --round: 6px;
@@ -549,14 +549,6 @@ aside .cap {
   &.current {
     box-shadow: none;
   }
-}
-.item > label,
-.rangeRow > label {
-  margin-left: calc(-1 * var(--end));
-}
-.item > button:last-child,
-.rangeRow > button:last-child {
-  margin-right: calc(-1 * var(--end));
 }
 /* An entry and its open range are one. */
 .item.current:has(+ .itemRanges > .current:first-child) {
@@ -1564,9 +1556,9 @@ main {
 .workspace {
   --grip: max(8px, var(--space));
 }
-.panelEdge:not(:hover, :focus-visible, :active),
-.listEdge:not(:hover, :focus-visible, :active),
-.secondEdge:not(:hover, :focus-visible, :active) {
+.panelEdge:where(:not(:hover, :focus-visible, :active)),
+.listEdge:where(:not(:hover, :focus-visible, :active)),
+.secondEdge:where(:not(:hover, :focus-visible, :active)) {
   background-image: none;
 }
 .panelEdge {
@@ -2963,4 +2955,13 @@ footer > button:last-child::before,
   content: "";
   position: absolute;
   inset: calc(-1 * var(--lift)) calc(-1 * var(--side));
+}
+/* The controls of a row reach over the ends that its fill leaves free. */
+.item > label,
+.rangeRow > label {
+  margin-left: calc(-1 * var(--end));
+}
+.item > button:last-child,
+.rangeRow > button:last-child {
+  margin-right: calc(-1 * var(--end));
 }
