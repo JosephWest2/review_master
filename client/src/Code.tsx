@@ -580,12 +580,13 @@ export function Code(props: {
         gone: asked - ranges.length,
         oldRanges: !!page.marks?.base.length,
         leftOut: hidden.flatMap(([first, last]) =>
-          onPage(ranges, page.after ? "head" : "base")
-            .filter(([from, to]) => first <= to && from <= last)
+          ranges
+            .filter((r) => r.side === (page.after ? "head" : "base"))
+            .filter((r) => first <= r.last && r.first <= last)
             .map(
-              ([from, to]): Interval => [
-                Math.max(first, from),
-                Math.min(last, to),
+              (r): Interval => [
+                Math.max(first, r.first),
+                Math.min(last, r.last),
               ],
             ),
         ),
@@ -689,7 +690,8 @@ export function Code(props: {
           props.display(display);
           setDoc(read.events);
           markLines(lines);
-          setLeftOut(display.leftOut);
+          // Without lines the whole file is meant.
+          setLeftOut(shown.ranges.length ? display.leftOut : hidden);
           setDocumentOf(page);
           if (differs) setChanged(!!page.after);
           setNotices(
@@ -961,7 +963,7 @@ export function Code(props: {
             props.display(display);
             const side = display.document?.side;
             if (side) markLines(onPage(display.ranges, side));
-            setLeftOut(display.leftOut);
+            setLeftOut(display.ranges.length ? display.leftOut : hidden);
             viewer?.ranges(marks, place.pointed ?? display.current);
           }
           amend().catch((e) => latest && props.fail(e));

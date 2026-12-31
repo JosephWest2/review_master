@@ -206,7 +206,7 @@ The source opens for old lines, a deleted file, a search match, a jump, a commen
 and lines of which none has a place on the page, such as a comment. One line above the page says, each
 with a way there, that the file changed, which lines of the entry have text that the page lacks, such as
 HTML, and how many discussions are open. An entry with such lines goes to the source once before it is
-checked off.
+checked off. An entry for a whole file does not, because the line names all that the page lacks.
 
 **Status.** From the owner 2026-12-31 (#1236).
 

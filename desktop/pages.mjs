@@ -33,7 +33,7 @@ export async function markdownPages(page, root, env, rvw) {
   put("mixed.md", "# Plums\n\n<p>Weigh once.</p>\n\nWash.\n");
   commit();
   put("guide.md", `${guide("ten")}The end.\n`);
-  put("late.md", "# Late\n\nPlums\n");
+  put("late.md", "# Late\n\nPlums\n\n<p>Rinse them.</p>\n");
   put("new.md", "# New\n");
   put("mixed.md", "# Figs\n\n<p>Weigh twice.</p>\n\nWash.\n");
   unlinkSync(join(repo, "old.md"));
@@ -120,6 +120,18 @@ export async function markdownPages(page, root, env, rvw) {
   await open("late");
   await doc.getByText("Plums").waitFor();
   assert.deepEqual(await marked(), []);
+  // Its page names what it lacks of the whole file, and that is enough to check it off.
+  await banner("Not on this page: line 5");
+  await press("x");
+  await saved(read, 1);
+  // Above the first change a step stops and says so, where the setting has it.
+  await changeAndRead(page, { "viewer.after_last_change": "stop" });
+  await open("late");
+  await doc.getByText("Plums").waitFor();
+  await press("Alt+ArrowUp");
+  await page.getByText("No earlier change in this file").waitFor();
+  await open("late");
+  await doc.getByText("Plums").waitFor();
   const locations = JSON.stringify([{ path: "late.md", lines: [3, 3], quote: "Plums" }]);
   execFileSync(rvw, ["show", "--review", review_id, "--locations", locations], options);
   await doc.locator(".md-range").filter({ hasText: "Plums" }).waitFor();
@@ -162,9 +174,9 @@ export async function markdownPages(page, root, env, rvw) {
   await press("x");
   await page.getByText("Showing the lines of this entry. Check again once read.").waitFor();
   await source("mixed.md");
-  assert.equal(read(), 0);
+  assert.equal(read(), 1);
   await press("x");
-  await saved(read, 1);
+  await saved(read, 2);
 
   await set(page, "viewer.markdown", "automatic");
   await page.goto("about:blank");

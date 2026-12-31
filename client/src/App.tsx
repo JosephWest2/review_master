@@ -3559,26 +3559,29 @@ export function App() {
     });
   }
   // The next change from where the page is.
-  function sourceAtChange(direction = 1) {
+  function sourceAtChange(direction = 1, round = true) {
     sourceAt(inView());
     const id = navigation;
     afterLanding = () => {
-      if (navigation === id) viewer()?.change(direction, true, false, true);
+      if (navigation !== id) return;
+      if (!viewer()?.change(direction, round, false, true)) noChange(direction);
     };
   }
+  const noChange = (direction: number) =>
+    toast(`No ${direction > 0 ? "later" : "earlier"} change in this file`);
   function change(direction: number) {
     locations.seek();
     search.leave();
-    if (display()?.document?.changed) return sourceAtChange(direction);
     const after = behaviour("viewer.after_last_change");
+    if (display()?.document?.changed)
+      return sourceAtChange(direction, after !== "stop");
     // On into the next file, where no list says which that is.
     const on =
       compared() &&
       (after === "next_file" || (after === "usual" && !items().length));
     const v = viewer();
     if (v?.change(direction, !on && after !== "stop")) return;
-    if (after === "stop" && v)
-      toast(`No ${direction > 0 ? "later" : "earlier"} change in this file`);
+    if (after === "stop" && v) noChange(direction);
     if (!on || (!v && !drawn)) return;
     // A second press while the first one looks for the file does not skip it.
     const from = path();
