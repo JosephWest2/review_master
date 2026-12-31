@@ -6220,8 +6220,8 @@ fn the_names_of_a_file_are_its_functions_types_and_constants() {
         ),
         (
             "a.ts",
-            "const LIMIT = 1;\nexport const go = async (a: number) => { const inner = () => 1; };\nlet count = 0;\ninterface Shape {\n area(): number;\n}\nclass Store {\n path = 1;\n load(id: string) {}\n keep = () => 1;\n}\nfunction main<T>(a: T) {}\n",
-            "LIMIT constant, go function, Shape interface, Shape.area method, Store class, Store.load method, Store.keep function, main function",
+            "const LIMIT = 1;\nexport const go = async (a: number) => { const inner = () => 1; };\nlet count = 0;\ninterface Shape {\n area(): number;\n}\nclass Store {\n path = 1;\n load(id: string) {}\n keep = () => 1;\n}\nfunction main<T>(a: T) {}\ntype Size = { class: string };\n",
+            "LIMIT constant, go function, Shape interface, Shape.area method, Store class, Store.load method, Store.keep function, main function, Size type",
         ),
         (
             "a.py",

@@ -40,13 +40,12 @@ export async function findsSymbols(page, repo, agent) {
     "NamedSt|keep",
   );
 
-  // Enter is for what is typed, not for the rows of what was typed before.
-  let free;
-  const held = new Promise((done) => {
-    free = done;
-  });
-  const hold = (route) => held.then(() => route.continue());
-  await page.route(asked, hold, { times: 1 });
+  // Enter is for what is typed, not for the rows of what was typed before, and waits
+  // for the best of all files.
+  const other = { name: "LIMITER", marks: [], kind: "class", path: "named/other.py" };
+  const part = { ...early, names: [{ ...other, line: 1, columns: [7, 16] }], total: 1 };
+  const { promise: held, resolve: free } = Promise.withResolvers();
+  await page.route(asked, (route) => held.then(() => route.fulfill({ json: part })), { times: 1 });
   await field.fill("limit");
   await press("Enter");
   free();

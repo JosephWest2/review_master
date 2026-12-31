@@ -81,7 +81,8 @@ export function Symbols(props: {
         });
         current = true;
         if (next.pending) again = window.setTimeout(() => ask(true), 700);
-        if (waiting && (next.names.length || !next.pending)) choose(index());
+        // Nobody has seen these rows, and a better one can still come.
+        if (waiting && !next.pending) choose(index());
       } catch (e) {
         if (stop.signal.aborted) return;
         batch(() => {
@@ -127,11 +128,11 @@ export function Symbols(props: {
       return "The names in this file are not known. It is too large or took too long.";
     if (here()) return "No matching names in this file";
     const left = found.unread
-      ? ` ${found.unread} of them were not read.`
+      ? ` Files that were not read: ${found.unread}.`
       : found.incomplete
-        ? " Not all of them could be read."
+        ? " Not all files could be read."
         : "";
-    return `No matching names in the files of languages that the parser reads.${left}`;
+    return `No matching names in the languages that the parser reads.${left}`;
   };
   const hint = () => {
     const found = reply();

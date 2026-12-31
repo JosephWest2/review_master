@@ -84,7 +84,7 @@ fn prototype(grammar: Grammar, d: &Definition) -> bool {
 }
 
 /// What a list calls it.
-fn label(grammar: Grammar, d: &Definition) -> &'static str {
+fn label(grammar: Grammar, name: &str, d: &Definition) -> &'static str {
     match d.kind {
         Kind::Method => "method",
         Kind::Macro => "macro",
@@ -99,10 +99,18 @@ fn label(grammar: Grammar, d: &Definition) -> &'static str {
                 "union",
                 "record",
             ];
-            let mut words = d.signature.split(|c: char| !c.is_alphanumeric());
-            words
-                .find_map(|w| TYPES.into_iter().find(|t| *t == w))
-                .unwrap_or("type")
+            // Before the name, or right after it in Go. What follows is not about it, as in
+            // `type A = { class: B }`.
+            let words = d
+                .signature
+                .split(|c: char| !c.is_alphanumeric() && c != '_');
+            let words: Vec<_> = words.collect();
+            let at = words.iter().position(|word| *word == name);
+            let near = words.iter().take(at.map_or(0, |at| at + 2));
+            let word = near
+                .copied()
+                .find_map(|word| TYPES.into_iter().find(|t| *t == word));
+            word.unwrap_or("type")
         }
         // `exports.LIMIT = 1` is one for the index.
         Kind::Function if !d.signature.starts_with("exports.") => "function",
@@ -504,7 +512,7 @@ fn found<'a>(row: &Row<'a>, query: &Query, removed: bool) -> Found<'a> {
     Found {
         name: text.into_iter().collect(),
         marks,
-        kind: label(row.file.symbols.grammar, row.d),
+        kind: label(row.file.symbols.grammar, row.name, row.d),
         path: &row.file.path,
         span: row.span(),
         removed,
