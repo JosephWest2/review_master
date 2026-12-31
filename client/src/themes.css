@@ -23,12 +23,13 @@
    --stock-added, -deleted and -current fill those lines. Every syntax colour of
    the scheme is readable on them. style.css uses them only while the other
    --stock-* colours are not replaced with a person's own.
+   --glow lies on the background at the top left.
    --lit-least and --lit-most are how light and how dark a text is that reads at 4.5:1
    on a row that is current and under the pointer, in a light scheme also pressed. */
 :root {
   color-scheme: dark;
   --stock-paper: #282c34;
-  --panel: #21252b;
+  --stock-panel: #21252b;
   --raised: #2c313a;
   --ink: #abb2bf;
   --strong: #e6e9ef;
@@ -49,6 +50,7 @@
   --stock-added: #172c22;
   --stock-deleted: #3b1e28;
   --stock-current: #08265299;
+  --glow: #2f5866;
   --lit-least: 0.882;
   --lit-most: 1;
 }
@@ -56,7 +58,7 @@
 :root[data-theme="GitHub Dark"] {
   color-scheme: dark;
   --stock-paper: #0d1117;
-  --panel: #010409;
+  --stock-panel: #010409;
   --raised: #161b22;
   --ink: #e6edf3;
   --strong: #f0f6fc;
@@ -83,7 +85,7 @@
 :root[data-theme="Dracula"] {
   color-scheme: dark;
   --stock-paper: #282a36;
-  --panel: #21222c;
+  --stock-panel: #21222c;
   --raised: #343746;
   --ink: #f8f8f2;
   --strong: #ffffff;
@@ -110,7 +112,7 @@
 :root[data-theme="Nord"] {
   color-scheme: dark;
   --stock-paper: #2e3440;
-  --panel: #262c36;
+  --stock-panel: #262c36;
   --raised: #3b4252;
   --ink: #d8dee9;
   --strong: #eceff4;
@@ -138,7 +140,7 @@
   color-scheme: light;
   --tint: 12%;
   --stock-paper: #ffffff;
-  --panel: #f6f8fa;
+  --stock-panel: #f6f8fa;
   --raised: #ffffff;
   --ink: #1f2328;
   --strong: #101318;
@@ -159,6 +161,7 @@
   --stock-added: #dafbe1;
   --stock-deleted: #ffebe9;
   --stock-current: #ddf0ffa0;
+  --glow: #a9d3e0;
   --lit-least: 0;
   --lit-most: 0.385;
 }
@@ -167,7 +170,7 @@
   color-scheme: light;
   --tint: 12%;
   --stock-paper: #fdf6e3;
-  --panel: #eee8d5;
+  --stock-panel: #eee8d5;
   --raised: #fffbef;
   --ink: #546a71;
   --strong: #073642;
@@ -188,12 +191,14 @@
   --stock-added: #e9f9d0;
   --stock-deleted: #fff0e6;
   --stock-current: #e3f6ffb0;
+  --glow: #a9d3e0;
   --lit-least: 0;
   --lit-most: 0.38;
 }
 
 :root {
   --paper: var(--stock-paper);
+  --panel: var(--stock-panel);
   --blue: var(--stock-blue);
   --green: var(--stock-green);
   --red: var(--stock-red);
@@ -204,15 +209,15 @@
   --edge: color-mix(in srgb, var(--ink) 32%, var(--panel));
   --thumb: color-mix(in srgb, var(--ink) 37%, var(--panel));
   --highlight: color-mix(in srgb, var(--blue) var(--tint, 19%), var(--panel));
-  --hover: color-mix(in srgb, var(--ink) 10%, var(--panel));
+  --hover: color-mix(in srgb, var(--ink) 10%, transparent);
   --subtle: color-mix(in srgb, var(--ink) 72%, var(--muted));
   --caution: color-mix(in srgb, var(--amber) 12%, var(--panel));
   --annotation: light-dark(#7545bb, #c5a2ff);
 
   /* One use each. Every property with a colour setting names what it paints,
      and starts from a scheme colour so that changing that one carries over. */
-  --bar: var(--panel);
-  --status: var(--panel);
+  --bar: transparent;
+  --status: transparent;
   --focus: var(--blue);
   --primary: #2c6943;
   --primary-ink: #f3fff6;
@@ -231,7 +236,7 @@
   --match-current-ink: var(--paper);
   --jump: var(--blue);
   --use: color-mix(in srgb, var(--blue) 15%, transparent);
-  --strip: var(--panel);
+  --strip: var(--code-paper);
   --sign-ink: var(--subtle);
   --constant: var(--number);
   --constructor: var(--type);

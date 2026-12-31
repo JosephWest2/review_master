@@ -18,6 +18,7 @@ const systemFonts = new Map([
   ["System monospace", "ui-monospace"],
 ]);
 const parts = "viewer.show.";
+const GLOW = "viewer.glow";
 
 export function appearance(
   notSaved: (text: string, keys: string[]) => void,
@@ -32,14 +33,14 @@ export function appearance(
 
   // A repository can have its own. Without one, or if it is gone, the
   // window's value counts.
-  async function ownTabWidth(repo: string) {
+  async function own(setting: string, repo: string) {
     if (!repo) return;
     try {
-      const { settings } = await request<{ settings: { value: number }[] }>(
+      const { settings } = await request<{ settings: Setting[] }>(
         "get_setting",
-        { setting: "viewer.tab_width", repo },
+        { setting, repo },
       );
-      return settings[0].value;
+      return settings[0];
     } catch {
       return;
     }
@@ -50,11 +51,12 @@ export function appearance(
     const id = ++version;
     const initial = id === 1 ? readSizes() : undefined;
     try {
-      const [{ settings: rows, ...file }, tab] = await Promise.all([
+      const [{ settings: rows, ...file }, tab, glow] = await Promise.all([
         request<{ settings: Setting[] } & FileState>("find_settings", {
           query: "appearance",
         }),
-        ownTabWidth(repo()),
+        own("viewer.tab_width", repo()),
+        own(GLOW, repo()),
       ]);
       initial?.(rows);
       if (id !== version) return;
@@ -67,12 +69,16 @@ export function appearance(
       const setting = (key: string) => current.get(key)?.value;
       const scheme = (key: string, light: boolean): Scheme => ({
         theme: String(setting(key)),
-        colors: Object.fromEntries(
-          [...current.values()]
-            .filter((s) => s.control === "color")
-            .filter((s) => (s.group === LIGHT) === light)
-            .map((s) => [(s.accepted as Colors).property, cssColor(s)]),
-        ),
+        colors: {
+          ...Object.fromEntries(
+            [...current.values()]
+              .filter((s) => s.control === "color")
+              .filter((s) => (s.group === LIGHT) === light)
+              .map((s) => [(s.accepted as Colors).property, cssColor(s)]),
+          ),
+          // One for both schemes.
+          glow: cssColor(glow ?? current.get(GLOW)),
+        },
       });
       holdMotion();
       const restyled = applyStylesheet(
@@ -118,7 +124,7 @@ export function appearance(
           // 0 is the whole width of the pane. Less than 40 reads as 40.
           "document-width": columns ? `${Math.max(40, columns)}ch` : "100cqw",
           "card-lines": String(setting("viewer.card_lines")),
-          "tab-width": String(tab ?? setting("viewer.tab_width")),
+          "tab-width": String(tab?.value ?? setting("viewer.tab_width")),
           "interface-font": font("viewer.interface_font"),
           "code-font": font("viewer.code_font"),
         },

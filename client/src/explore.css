@@ -1,5 +1,5 @@
 .waiting {
-  background: var(--raised);
+  background: var(--card);
   padding-bottom: 0.6rem;
   max-height: 23%;
   overflow: auto;
@@ -24,7 +24,7 @@
   color: var(--ink);
 }
 :where(.selector) {
-  --rest: var(--panel);
+  --rest: color-mix(in srgb, var(--ink) 8%, transparent);
 }
 /* A native list that looks like the pickers beside it. */
 .revision {
@@ -157,7 +157,6 @@ button.selector[aria-busy="true"] {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  background: var(--panel);
   border-bottom: 1px solid var(--line);
   flex: none;
 }

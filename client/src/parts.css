@@ -59,6 +59,9 @@
   & .app {
     --status-row: auto;
   }
+  & .workspace {
+    padding-bottom: var(--space);
+  }
   & footer > * {
     display: none;
   }

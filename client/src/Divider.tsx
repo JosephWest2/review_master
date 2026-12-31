@@ -60,7 +60,7 @@ createRoot(() => {
   createRenderEffect(() => {
     const width = panelWidth.value() ? `${panelWidth.value()}px` : "22rem";
     aside.width = `min(${width}, var(--panel-max))`;
-    panelEdge.left = `calc(${aside.width} - 3px)`;
+    panelEdge.left = aside.width;
   });
   createRenderEffect(() => {
     list.height = listHeight.value() ? share(listHeight) : "";
@@ -191,7 +191,9 @@ export function Divider(props: {
       return { unit, initial, min, max: pane.max };
     }
     const initial = vertical
-      ? edge.left + (panel ? edge.width / 2 : 0) - box.left
+      ? panel
+        ? (handle.previousElementSibling?.getBoundingClientRect().width ?? 0)
+        : edge.left - box.left
       : (handle.previousElementSibling?.getBoundingClientRect().height ?? 0);
     let { min, max } = pane;
     if (panel) {

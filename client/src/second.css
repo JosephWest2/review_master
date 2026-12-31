@@ -22,15 +22,42 @@
   container-type: inline-size;
   position: relative;
   flex: none;
-  background: var(--panel);
+  background: var(--code-paper);
+  border-radius: var(--radius);
 }
-.panes[data-place="right"] > .secondPane {
-  border-left: 1px solid var(--edge);
+/* Each pane is a card. Below, the bar stays on that of the main one. To the right, it is
+   a card too, over both. */
+main:has(.panes[data-place]) {
+  background: none;
+}
+.panes[data-place] {
+  gap: var(--space);
+  > .mainPane {
+    background: var(--code-paper);
+    border-radius: 0 0 var(--radius) var(--radius);
+  }
+}
+main:has(.panes[data-place]) > :is(.readerHead, .banner, .findBar) {
+  background: var(--code-paper);
+}
+main:has(.panes[data-place="bottom"]) > .readerHead {
+  border-radius: var(--radius) var(--radius) 0 0;
+}
+main:has(.panes[data-place="right"]) > :is(.readerHead, .banner, .findBar) {
+  border: 0;
+  border-radius: var(--radius);
+  margin-bottom: var(--space);
+  box-shadow: none;
+}
+.panes[data-place="right"] > .mainPane {
+  border-radius: var(--radius);
+  .canvas {
+    border-radius: var(--radius);
+  }
 }
 .panes[data-place="bottom"] > .secondPane {
   /* In a low window its bar and about six lines, while the code keeps a third. */
   min-height: min(12.8rem, 67%);
-  border-top: 1px solid var(--edge);
 }
 /* There the card of a note gives way too. In a higher window it keeps its height. */
 main:has(.panes[data-place="bottom"])
@@ -42,15 +69,13 @@ main:has(.panes[data-place="bottom"])
   min-height: min(17rem, 75%);
 }
 .divider.secondEdge {
-  inset: 0 auto 0 -4px;
+  inset: 0 auto 0 calc(var(--space) / -2 - 4px);
 }
 .panes[data-place="bottom"] .divider.secondEdge {
-  inset: -4px 0 auto;
+  inset: calc(var(--space) / -2 - 4px) 0 auto;
   width: auto;
   height: 8px;
   cursor: row-resize;
-  background:
-    linear-gradient(var(--edge), var(--edge)) center / 100% 1px no-repeat;
 }
 .panes[data-place="bottom"]
   .divider.secondEdge:where(:hover, :focus-visible, :active) {
@@ -90,10 +115,7 @@ main:has(.panes[data-place="bottom"])
     display: none;
   }
 }
-/* The code would cover a line around the whole pane. */
+/* Around the card, where the code does not cover it. */
 .panes > .secondPane[data-foremost] {
-  outline: none;
-}
-.secondPane[data-foremost] > .secondHead {
-  box-shadow: inset 0 1px var(--muted);
+  outline-offset: 0;
 }
