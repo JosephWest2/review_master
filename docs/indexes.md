@@ -1,60 +1,41 @@
 # Precise indexes
 
-The built-in parser answers without any setup. An index is made by the language's own analyzer, knows
-types, and gives exact definitions and uses: for Rust, TypeScript, JavaScript, Python, Go, Java and C#.
+Review Master's built-in parser gives highlighting and navigation with zero setup. When you want exact type-aware definitions, uses, and hover docs, build a SCIP index using the language's own analyzer — supported for **Rust**, **TypeScript**, **JavaScript**, **Python**, **Go**, **Java**, and **C#**.
 
-## Getting one
+## Build and manage indexes
 
-- A window on a repository without an index offers one, once. After *Build* it is kept up to date while a
-  window shows the repository. The answer is the setting `index.build`.
-- *Repository indexes* (`Shift-i`) builds, cancels and removes them, and says what is missing. From a
-  terminal: `rvw index build`, with `--language` or `--project <directory>` for a part, and
-  `rvw index list`.
-- **A build runs the project's own build scripts and macros**, as building it would. The first one also
-  downloads the indexer. It takes seconds to minutes, and for a large project several GB of memory.
-- You can read and commit meanwhile. If a file changes, the build is discarded and says so.
-- An index answers only for the code it was built from, and those of older commits are removed
-  (`index.max_commits`). Elsewhere, and in files it leaves out, the parser answers.
-- A window has none of your shell's variables. If a build needs them, run `rvw index build` in the shell
-  once. Later builds use the paths and flags it had, but no options that could hold a password.
-- To attach an index that you made elsewhere: `rvw index attach <rev> <file.scip>`.
+- **One-click offer:** opening a repository without an index offers to build one once. After you click **Build**, Review Master keeps it up to date while a window shows the repository (controlled by `index.build`).
+- **In the app:** press `Shift-I` for **Repository indexes** to build, cancel, detach, or remove indexes and see missing prerequisites.
+- **From the terminal:** run `rvw index build` (optionally `--language <lang>` or `--project <dir>`), `rvw index list`, or `rvw index attach <rev> <file.scip>` for a prebuilt SCIP file.
+- **What a build runs:** building an index fetches the language's pinned indexer on first use and **runs the project's own build scripts and macros**, just like compiling the project. Builds take seconds to minutes and can use several GB of memory on large projects.
+- **Reading while building:** you can keep reading and committing during a build. If tracked files change, the build is discarded and reported. An index answers only for the code it was built from (older commit indexes are pruned via `index.max_commits`); everywhere else, the parser answers.
+- **Shell environment:** the desktop window does not inherit your shell variables. If a build needs them, run `rvw index build` once from your shell — later builds reuse those toolchain paths and flags (excluding options that could hold passwords).
 
-## What a project needs
+## What each language needs
 
-| Language | Before you build |
+| Language | Prerequisite |
 | --- | --- |
-| Rust | Cargo. The build writes to the project's `target/` and can create `Cargo.lock` |
-| TypeScript, JavaScript | Its packages installed |
-| Python | Its packages in the active environment or in a `.venv` of the project |
-| Go | Go. If checksums are missing, run `go mod download all`. There is no indexer for Macs with Intel |
-| Java | A JDK, 17 or newer, and Maven or Gradle, or the project's wrapper. The code has to compile |
-| C# | The .NET SDK that the project asks for, and a runtime of .NET 8 or newer beside it |
+| Rust | Cargo. Writes to the project's `target/` and may create `Cargo.lock` |
+| TypeScript, JavaScript | Project packages installed (`node_modules`) |
+| Python | Project packages installed in the active environment or `.venv` |
+| Go | Go toolchain. If checksums are missing, run `go mod download all`. No indexer for Intel Macs |
+| Java | JDK 17+ and Maven, Gradle, or the project wrapper; code must compile |
+| C# | Required .NET SDK plus a .NET 8+ runtime |
 
-Projects are found by their usual files, such as `Cargo.toml`, `package.json`, `pyproject.toml`,
-`go.mod`, `pom.xml` or a solution. Names such as `vendor`, `node_modules`, `tests` and `examples` are
-passed over: name such a directory with `--project` to build it. One build takes up to
-`index.max_projects`, and building again goes on with the rest.
+Projects are discovered from standard manifests (`Cargo.toml`, `package.json`, `pyproject.toml`, `go.mod`, `pom.xml`, `.sln`, etc.). Directories like `vendor`, `node_modules`, `tests`, and `examples` are skipped unless named explicitly with `--project`. Each build covers up to `index.max_projects` projects; running it again continues with the rest.
 
-### Java
+### Java notes
 
-- The build runs in a private copy and compiles everything, so it needs disk space for that. Your own
-  `target/` and `build/` stay as they are.
-- A build that reads files outside the repository by a relative path does not find them, and one that
-  names an absolute path writes there.
-- A module that needs the packaged file of another one finds it only after `mvn install`. That writes
-  `target/` directories into your checkout and the modules into `~/.m2`.
+- Builds run in a private copy so your checkout's `target/` and `build/` stay untouched (this requires extra disk space).
+- Builds referencing relative paths outside the repository will not find them; absolute paths write where they point.
+- Multi-module Maven projects that depend on sibling artifacts need `mvn install` first (which writes to `target/` and `~/.m2`).
 
-### C#
+### C# notes
 
-- The solution that names the most projects is loaded, or without one every project in the directory.
-  Name another directory with `--project`.
-- The build runs in a private copy, as for Java. What cannot be loaded is named in a warning.
-- For a project with several target frameworks the index has one of them.
-- For some code scip-dotnet has no certain answer, such as constructor calls, some overloads and code
-  from source generators. The parser answers there, and a list of uses says that it can be incomplete.
+- Review Master loads the solution naming the most projects (or all projects in the directory without one); use `--project` to target another directory.
+- Builds run in a private copy like Java; unloadable projects are listed in warnings. Multi-target projects index one target framework.
+- Where `scip-dotnet` cannot be certain (such as constructor calls, some overloads, and source-generated code), the parser fills in and usage lists note they may be incomplete.
 
 ## Limits
 
-An import that is too large names the setting to raise (`rvw config search index.max`) and the value it
-needs. The previous index stays. Files over 2 MB have no navigation inside them. A build is stopped when
-it passes `index.memory_mb` or `index.timeout_minutes`.
+If an import exceeds a size limit, the message names the setting to raise (`rvw config search index.max`) and the previous index stays intact. Files over 2 MiB have no navigation inside them. Builds stop if they exceed `index.memory_mb` or `index.timeout_minutes`.
