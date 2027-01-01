@@ -254,8 +254,14 @@ const story = (film) => {
 
 // Runs however this ends: at the end, after an error or when it is stopped.
 function clean() {
-  run(rvw, ["stop"]);
-  rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+  try {
+    execFileSync(rvw, ["stop"], { ...options, cwd: root, timeout: 10_000 });
+  } catch (error) {
+    console.error(`The daemon may still run: ${error.message.split("\n")[0]}`);
+    process.exitCode ||= 1;
+  } finally {
+    rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+  }
 }
 process.on("exit", clean);
 for (const [signal, number] of [
