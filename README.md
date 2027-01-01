@@ -1,36 +1,23 @@
 # Review Master
 
-A local app for reading and reviewing code with a coding agent — or exploring a repository on your own.
+A local desktop and browser app for reviewing code with a coding agent or exploring a repository on your own. Your reviews, comments, and reading progress stay on your machine.
 
-Coding agents write changes faster than you can review raw diffs in a terminal. Review Master gives your agent a real reader to hand you: a curated reading list with notes, built-in code navigation without a build or language server, and live comments beside the code while your agent listens and replies. Your reviews, comments, and reading progress stay on your machine.
+## Use cases
 
-## Why Review Master
+- **Review an agent's change:** read a submitted change through a curated reading list with notes, check off items, comment inline, and respond.
+- **Have a codebase explained:** ask an agent how code works; using your view as context, it writes a reading list, opens locations, or annotates code.
+- **Explore on your own:** open any Git commit, branch, tag, working tree, or plain directory, compare revisions, and read rendered Markdown with Mermaid diagrams.
 
-### Guided reviews, not raw diffs
+## Key features
 
-Your agent organizes its change into sections in the order that makes sense, with notes explaining why each piece is there. Check off items as you read, spot anything the list left out in the file tree, and respond when you are ready.
-
-### Point at a name, see what it does
-
-Hover over a name to read its signature and doc comment beside the code, jump to its definition, open it in a second pane, or find where it is used — with no compiler, dependencies, or language server to set up. Built-in navigation covers Rust, TypeScript, JavaScript, Python, Go, C, C++, Java, C#, and PHP ([full language list](docs/parser-support.md)); when you want exact type-aware navigation, build a [precise index](docs/indexes.md) for Rust, TypeScript, JavaScript, Python, Go, Java, or C#.
-
-### A live loop with your agent
-
-Comment on any line or selection, or push code straight to your agent to ask a question — if no agent is listening yet, the next one gets it. Your agent sees what you are looking at, can point out files and lines in your window, and can write reading lists that explain how an unfamiliar codebase works.
-
-### Read any version, with or without a diff
-
-Open a Git repository at any commit, branch, tag, or working tree — or open a plain directory — and compare any two versions whenever you want. Markdown files open as readable pages with Mermaid diagrams.
-
-### Built for reading, not editing
-
-No text cursor, no editor clutter, and single-key navigation from start to finish. Works in the desktop app or your browser, with keyboard and screen-reader support, light and dark color schemes, custom [shortcuts](docs/using.md#shortcuts), and [your own CSS](docs/styling.md).
+- **Navigation with no build or language server:** go to definition, find references (*Where used*), hover documentation, and a second pane in Rust, TypeScript, JavaScript, Python, Go, Java, C#, C, C++, and PHP ([support](docs/parser-support.md)); optional [precise indexes](docs/indexes.md) for the first seven.
+- **Search and diff:** go to file (*Find a file*), go to symbol (*Find a symbol*), find in files on any revision, file filters, and unified, split, or *Changes only* diff views.
+- **Live comments:** post or hold code comments, or *Push* code to a listening agent (or the next one that listens).
+- **Keyboard-driven reader:** read-only (no text cursor), command palette (`?`), light/dark schemes, custom [shortcuts](docs/using.md#shortcuts), and [your own CSS](docs/styling.md).
 
 ## Install from source
 
-There are no prebuilt downloads yet. Build and install on Linux or macOS with Git 2.36+, Git LFS, GNU Make, `rustup`, a C/C++ build toolchain, and Node 22.12+ with `npm`.
-
-Clone the repository and install the desktop app and `rvw` command:
+There are no prebuilt downloads yet. Requires Linux or macOS with Git 2.36+, Git LFS, GNU Make, `rustup`, a C/C++ toolchain, and Node 22.12+ with `npm`.
 
 ```sh
 git clone https://github.com/JosephWest2/review_master.git
@@ -40,63 +27,40 @@ git lfs pull
 make desktop-install
 ```
 
-Add `rvw` to your `PATH` (and put the same line in your shell startup file), then check `rvw --version`:
+Add `rvw` to `PATH` (and your shell startup file), then check `rvw --version`:
 
 | Platform | Add to `PATH` (Bash / Zsh) | Launch the app |
 | --- | --- | --- |
-| Linux | `export PATH="$HOME/.local/bin:$PATH"` | Choose **Review Master** in your launcher, or run `"$HOME/.local/lib/review-master/review-master"` |
-| macOS | `export PATH="$HOME/Applications/bin:$PATH"` | Open **Review Master.app** in `~/Applications` |
+| Linux | `export PATH="$HOME/.local/bin:$PATH"` | **Review Master** in your launcher, or `"$HOME/.local/lib/review-master/review-master"` |
+| macOS | `export PATH="$HOME/Applications/bin:$PATH"` | **Review Master.app** in `~/Applications` |
 
-For `fish`, custom install prefixes, browser-only builds, data locations, or troubleshooting, see [Installing](docs/installing.md).
+See [Installing](docs/installing.md) for `fish`, custom `PREFIX`, browser-only builds, backups, and troubleshooting.
 
 ## Connect an agent
 
-Skip this if you only want to explore repositories on your own. To connect a coding agent over MCP, run:
+Optional for standalone exploration. Run `rvw install` once to register the local MCP server with **Codex**, **Claude Code**, **Antigravity**, and **Gemini CLI**, then restart your client (`--dry-run` previews; `rvw uninstall` removes). Then ask your agent to submit a review with a reading list, or to explain part of a repository in Review Master.
+
+## Open a project
 
 ```sh
-rvw install
+rvw .                   # open the current repository or directory
+rvw . --compare HEAD    # compare a Git working tree with HEAD
+rvw path/to/file:1      # open a file at line 1
 ```
 
-It detects and configures **Codex**, **Claude Code**, **Antigravity**, and **Gemini CLI**. Restart your agent client to pick up the server. Preview changes first with `rvw install --dry-run`, or remove them later with `rvw uninstall`.
-
-Once connected, ask your agent things like:
-- *"Submit this change to Review Master with a reading list explaining each part, and wait for my feedback."*
-- *"Write a reading list explaining how authentication works in this repository."*
-- *"Show me where sessions expire."*
-
-## Open your first project
-
-Inside a Git repository (a plain directory works for `rvw .` and file paths too):
-
-```sh
-rvw .                         # open the current repository or directory
-rvw . --compare HEAD          # compare your working tree with HEAD
-rvw path/to/file:1            # open a file at line 1
-```
-
-Each command launches the app if it is not already open. Add `--browser` to open it in your browser instead.
-
-A few keys to start with (on macOS, use `Cmd` in place of `Ctrl`):
-
-- `?` — list every command and shortcut
-- `Shift-L` — open the launcher (reviews, explanations, and repositories)
-- `j` / `k` / `x` / `r` — step through a reading list, check off an item, and respond
-- `g` / `v` / `w` — go to definition, open definition in a second pane, or find uses of the name under your pointer (`Alt-←` goes back)
-- `Ctrl-P` / `Ctrl-O` / `Ctrl-Shift-F` — find a file, find a symbol, or search all files
-- `c` / `p` — comment on a line or selection, or push it straight to an agent
-- `Ctrl-,` — open Settings
+Each command launches the app if it is not running (add `--browser` to use your browser). Press `?` for all commands and shortcuts, or see [Using Review Master](docs/using.md).
 
 ## Guides
 
-- [Using Review Master](docs/using.md) — reviewing, reading, navigating, commenting, and settings
+- [Using Review Master](docs/using.md) — workflows, shortcuts, and settings
 - [Installing](docs/installing.md) — install options, browser mode, stopping, backups, and troubleshooting
-- [Precise indexes](docs/indexes.md) — exact type-aware navigation using each language's own analyzer
+- [Precise indexes](docs/indexes.md) — type-aware navigation using each language's own analyzer
 - [Your own CSS](docs/styling.md) — stable CSS variables and area selectors
 - [Agents and CLI reference](docs/agents.md) — MCP tools, CLI commands, and Git hooks
 
 ## Contributing and design
 
-Building, testing, and repository conventions live in [AGENTS.md](AGENTS.md#development). Architecture, requirements, security boundaries, performance budgets, decisions, and roadmap are indexed in [docs/README.md](docs/README.md).
+Building, testing, and repository conventions are in [AGENTS.md](AGENTS.md#development). Architecture, requirements, security boundaries, performance budgets, decisions, and roadmap are indexed in [docs/README.md](docs/README.md).
 
 ## License
 
