@@ -118,6 +118,18 @@ async function olderRevisions(page, agent, answered, open) {
     const all = page.locator(".standing button");
     assert.deepEqual(await all.evaluateAll((els) => els.map((el) => el.ariaLabel)), names);
     await fillsBar(page);
+    await filled();
+  };
+  // Its colour does not say that each can be clicked.
+  const filled = async () => {
+    const plain = await page.locator(".standing button").evaluateAll((els) =>
+      els.filter((el) => {
+        const link = el.querySelector(".link");
+        const { backgroundColor } = getComputedStyle(link?.offsetWidth ? link : el);
+        return backgroundColor === "rgba(0, 0, 0, 0)";
+      }),
+    );
+    assert.equal(plain.length, 0, "a way out has no fill");
   };
   const footer = () => page.locator("footer").textContent();
   const summary = page.locator(".revisions");
@@ -139,6 +151,7 @@ async function olderRevisions(page, agent, answered, open) {
     assert.ok(inside, "a way out of the comparison is cut off");
   }
   await fillsBar(page);
+  await filled();
   await page.setViewportSize({ width: 1280, height: 720 });
   await button("What changed from revision 1 to 3 · Back to revision 3").click();
   await bar("The agent has sent changes · Open the new version");
@@ -999,6 +1012,8 @@ export async function readReview(page, root, env, rvw) {
   agent("withdraw", { review_id: lengths.review_id });
   await page.goto(review.items[1].url);
   await page.locator(".note.expanded").waitFor();
+  // Hidden until the file is there.
+  await page.locator(".code .source").first().waitFor();
   // The button and the key do the same. The keys scroll what is open, and Escape closes it.
   const full = page.locator(".note.expanded");
   const focused = (selector) =>

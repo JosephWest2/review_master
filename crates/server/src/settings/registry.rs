@@ -138,9 +138,9 @@ const SCHEME_COLORS: &[(&str, &[SchemeColor])] = &[
     ]),
     ("Window", &[
         ["backdrop", "scrim", "Backdrop", "Shade over the window behind a dialog.", "overlay dim"],
-        ["background", "paper", "Background", "Page and text fields. The code follows it unless Code background is set, and what the lists and the code lie on is a shade of it.", "white black dark light page"],
+        ["background", "paper", "Background", "Page, lists and text fields. The code follows it unless Code background is set, and what the lists and the code lie on is a shade of it. One on which the text cannot be read, such as a light one in a dark scheme, is only behind the code.", "white black dark light page"],
         ["hover", "hover", "Hover", "Fill under the pointer.", "pointer button"],
-        ["panel", "panel", "Panels", "Side panels and the launcher. The lists beside the code have the code background until this is set.", "sidebar file tree"],
+        ["panel", "panel", "Panels", "Side panels and the launcher. The lists beside the code have the color of Background until this is set.", "sidebar file tree"],
         ["popup", "raised", "Pop-ups and buttons", "Fill of dialogs, menus, cards and buttons.", "dialog menu tooltip card"],
         ["scroll_bar", "thumb", "Scroll bars", "Handle of each scroll bar.", "scrollbar thumb"],
         ["selected", "highlight", "Selected item", "Fill behind the selected item, open menus and buttons that are on.", "current active pressed"],

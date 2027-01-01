@@ -25,9 +25,33 @@ async function cards(page, config) {
       picker: [picker.top + 1, picker.bottom - 1].every((y) =>
         at(middle(picker.left, picker.right), y, ".selector"),
       ),
+      // A row has round ends. The handle of the panel is over the last pixels.
+      file: [
+        [2, 0.5],
+        [-4, 0.5],
+        [2, -0.5],
+        [-4, -0.5],
+      ].every(([x, y]) => {
+        const row = box(".file");
+        const [side, end] = [x > 0 ? row.left : row.right, y > 0 ? row.top : row.bottom];
+        return at(side + x, end + y, ".file");
+      }),
+      // These lie on the glow, where a blue could not be read.
+      neutral: [".brand", ".indexSource"].every(
+        (name) =>
+          getComputedStyle(document.querySelector(name)).color ===
+          getComputedStyle(document.querySelector("footer")).color,
+      ),
     };
   });
-  assert.deepEqual(found, { gaps: [7, 7, 7, 7], handles: true, corners: true, picker: true });
+  assert.deepEqual(found, {
+    gaps: [7, 7, 7, 7],
+    handles: true,
+    corners: true,
+    picker: true,
+    file: true,
+    neutral: true,
+  });
   // Over the code in a narrow window, the lists are still on cards.
   const usual = page.viewportSize();
   await page.setViewportSize({ width: 760, height: 700 });
@@ -51,6 +75,23 @@ async function cards(page, config) {
     seen.push(await glow.jsonValue());
   }
   config("unset", "viewer.glow");
+  // A page on which the text could not be read is only behind the code.
+  const papers = () =>
+    page.evaluate(() => [
+      getComputedStyle(document.querySelector(".files"), "::before").backgroundColor,
+      ...["main", ".app", ".canvas"].map(
+        (name) => getComputedStyle(document.querySelector(name)).backgroundColor,
+      ),
+      getComputedStyle(document.documentElement).backgroundColor,
+    ]);
+  const before = await papers();
+  config("set", "viewer.colors.background=#f3ead2");
+  await page.waitForFunction(
+    () =>
+      getComputedStyle(document.querySelector(".canvas")).backgroundColor === "rgb(243, 234, 210)",
+  );
+  assert.deepEqual(await papers(), before.with(3, "rgb(243, 234, 210)"));
+  config("unset", "viewer.colors.background");
 }
 
 export async function resizePanes(page, review, config) {

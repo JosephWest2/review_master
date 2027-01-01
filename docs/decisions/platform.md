@@ -128,10 +128,11 @@ to share across threads.
 
 ## D45: The lists and the code lie on a background
 
-**Decision.** The reading list, the files and each code pane are rounded cards of the code's colour. The
+**Decision.** The reading list, the files and each code pane are rounded cards of the page's colour. The
 gaps between them are their handles. The background is a tenth of the text's colour on the page's, so
 that every scheme and a person's own page colour have one. A glow lies on it, with one setting for both
-schemes. A colour set for the panel or a bar paints all of it, as before.
+schemes. A colour set for the panel paints the lists, no longer the top and the status bar, which have
+settings of their own. A page colour too close to the text's is only behind the code.
 
 **Status.** The look is from the owner 2026-12-31
 ([#1248](https://github.com/JosephWest2/review_master/issues/1248)). The rest is built and proposed.
@@ -139,7 +140,8 @@ schemes. A colour set for the panel or a bar paints all of it, as before.
 **What a change must keep.** What is painted is smaller than what takes the click, so a rounded button
 still fills its bar and the corner of the window. The code stays where it is when a second pane opens,
 so the bar above it belongs to the card of the main pane. Text and icons on the background are neutral,
-so that they go with any colour, and only a warning is amber. They have a contrast of at least 4.5 over
+so that they go with any colour, and only a warning is amber. What can be clicked in the middle of a
+bar has a fill, since its colour does not say so. They have a contrast of at least 4.5 over
 any glow, whose lightness is limited for that. A narrow window has no gap at its sides, because the code needs the room.
 
 **Alternatives.** A bar on a card of its own: it moved the code by the gap. A colour setting for the
