@@ -8,6 +8,14 @@ A local desktop and browser app for reviewing code with a coding agent or explor
 - **Have a codebase explained:** ask an agent how code works; using your view as context, it writes a reading list, opens locations, or annotates code.
 - **Explore on your own:** open any Git commit, branch, tag, working tree, or plain directory, compare revisions, and read rendered Markdown with Mermaid diagrams.
 
+Review an agent's change:
+
+![Opening a review, reading its list, going to a definition, commenting on a line, reading the answer and the changes since, and approving](docs/demo/review.webp)
+
+Find your way in a codebase:
+
+![Go to file, hover documentation, go to definition, find references, back, find in files and a reading list by an agent](docs/demo/explore.webp)
+
 ## Key features
 
 - **Navigation with no build or language server:** go to definition, find references (*Where used*), hover documentation, and a second pane in Rust, TypeScript, JavaScript, Python, Go, Java, C#, C, C++, and PHP ([support](docs/parser-support.md)); optional [precise indexes](docs/indexes.md) for the first seven.
