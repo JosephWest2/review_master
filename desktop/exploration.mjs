@@ -1072,11 +1072,7 @@ export async function exploration(page, root, env, rvw, pair, { agent, path, lis
   await page.locator(".top .hold button").click();
   await seen.waitFor({ state: "detached" });
   const end = await newer.boundingBox();
-  assert.ok(
-    await back.evaluate(
-      (el) => getComputedStyle(el).overflowX !== "visible" || el.scrollWidth <= el.clientWidth,
-    ),
-  );
+  assert.ok(await back.locator(".cut").evaluate((el) => el.scrollWidth <= el.clientWidth));
   await page.mouse.click(end.x + end.width - 4, end.y + end.height / 2);
   await newer.waitFor({ state: "hidden" });
   await button("Respond").click();
