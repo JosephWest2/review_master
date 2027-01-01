@@ -105,6 +105,7 @@ jobs:
         run: make acceptance
       - name: Rehearse the demo film
         if: matrix.part == 'checks' && runner.os == 'macOS' && github.event_name != 'pull_request'
+        timeout-minutes: 5
         run: make demo REHEARSE=1
       - name: Remove the sandbox profile
         if: always()

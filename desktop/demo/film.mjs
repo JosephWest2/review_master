@@ -45,8 +45,8 @@ export async function openFilm(env, { rehearse } = {}) {
   });
   await context.clock.install({ time: start });
   await context.clock.pauseAt(start);
-  // Keys look the same wherever it is made. The daemon has a real clock, so an
-  // answer is due 15 seconds after the page first hears of it.
+  // Keys look the same wherever it is made. The daemon has a real clock, so an answer
+  // is due 15 seconds after the page first hears of it.
   await context.addInitScript(() => {
     Object.defineProperty(navigator, "platform", { get: () => "Linux x86_64" });
     // A move to the same place is none. See frame().
@@ -90,9 +90,16 @@ export async function openFilm(env, { rehearse } = {}) {
   });
   page.on("request", (r) => r.url().endsWith("/owner/events") || open.add(r));
   for (const end of ["requestfinished", "requestfailed"]) page.on(end, (r) => open.delete(r));
+  // A page that hangs would stop all of this for good, as most calls to it have no limit.
+  const hung = Promise.withResolvers();
+  hung.promise.catch(() => {});
+  let turned = Date.now();
+  const watch = setInterval(() => {
+    if (Date.now() - turned > 30_000) hung.reject(Error("The page hangs."));
+  }, 1000);
   // A turn of the page's real loop. Its timers stand still.
-  const turn = () =>
-    page.evaluate(
+  const turn = async () => {
+    await page.evaluate(
       () =>
         new Promise((done) => {
           const { port1, port2 } = new MessageChannel();
@@ -100,6 +107,8 @@ export async function openFilm(env, { rehearse } = {}) {
           port2.postMessage(0);
         }),
     );
+    turned = Date.now();
+  };
   // Every answer is there before the next frame, so it always comes in the same one.
   async function answered() {
     const end = Date.now() + 20_000;
@@ -261,6 +270,8 @@ export async function openFilm(env, { rehearse } = {}) {
       return { x: left, y: top, width: right - left, height: bottom - top };
     },
     prepare,
+    // Fails when the page hangs.
+    hung: hung.promise,
     seconds: () => time / fps,
     hold: (ms) => over(ms, () => {}),
     // Lets the page go on off camera, until something is there. Its clock moves in even
@@ -315,6 +326,7 @@ export async function openFilm(env, { rehearse } = {}) {
     },
     async close() {
       clearInterval(alive);
+      clearInterval(watch);
       await browser.close();
     },
     // What went wrong in the page while nobody looked.
