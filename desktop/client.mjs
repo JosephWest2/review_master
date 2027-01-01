@@ -1175,7 +1175,7 @@ async function schemeColors(page, config) {
       [theme, among, overridden],
     );
   const background = () =>
-    page.evaluate(() => getComputedStyle(document.documentElement).backgroundColor);
+    page.evaluate(() => getComputedStyle(document.querySelector(".canvas")).backgroundColor);
   const original = await background();
   // Menus and check boxes, which the browser draws, go by the background.
   const drawn = () => page.evaluate(() => getComputedStyle(document.documentElement).colorScheme);
@@ -1499,7 +1499,7 @@ async function appearance(page, dialog) {
           [...document.fonts].some(
             (f) => f.family.replaceAll('"', "") === family && f.status === "loaded",
           ) &&
-          getComputedStyle(document.documentElement).backgroundColor === paper &&
+          getComputedStyle(document.querySelector(".canvas")).backgroundColor === paper &&
           (joins
             ? style.fontFeatureSettings.includes("ss01") &&
               style.fontFeatureSettings.includes("ss02")
@@ -3673,7 +3673,7 @@ async function panelHeadings(page, filter, include) {
     assert.ok(Math.abs(box.x - outer.x) < 1 && Math.abs(box.height - outer.height) < 1);
     assert.ok(Math.abs(box.x + box.width - next.x) < 1);
     const open = await arrow();
-    await heading.click({ position: { x: box.width - 3, y: box.height - 3 } });
+    await page.mouse.click(box.x + box.width - 3, box.y + box.height - 3);
     await body.waitFor({ state: "hidden" });
     assert.equal(await heading.getAttribute("aria-expanded"), "false");
     const closed = await arrow();
@@ -3738,6 +3738,8 @@ export async function filesPanel(page, repo, agent) {
     style.setProperty("--highlight", "rgb(255 0 0 / 30%)");
     style.setProperty("--panel", "rgb(0 255 0 / 30%)");
     style.setProperty("--paper", "rgb(0 0 255 / 30%)");
+    // A panel like this lets it through, and the count has one colour.
+    style.setProperty("--glow", "transparent");
     return style;
   });
   await fold.evaluate((el) =>

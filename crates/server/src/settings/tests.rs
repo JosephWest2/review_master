@@ -441,9 +441,16 @@ fn each_color_of_the_client_has_one_setting() {
         .lines()
         .filter_map(|line| line.trim().strip_prefix("--")?.split_once(": "))
         .filter(|(_, value)| {
-            ["#", "var(", "color-mix(", "light-dark(", "currentcolor"]
-                .iter()
-                .any(|start| value.starts_with(start))
+            [
+                "#",
+                "var(",
+                "color-mix(",
+                "light-dark(",
+                "currentcolor",
+                "transparent",
+            ]
+            .iter()
+            .any(|start| value.starts_with(start))
         })
         .map(|(name, _)| name)
         // What a scheme has for a colour that no setting replaced.
@@ -477,12 +484,16 @@ fn each_color_of_the_client_has_one_setting() {
         // Names are literal here. One that stood for a scheme colour would let
         // two of these settings follow each other.
         assert_eq!(d.color_hex(&json!("Blue")).as_deref(), Some("#0000ffff"));
-        for refused in ["Amber", "Line", "Off", "var(--blue)"] {
+        let off = d.accepted["transparent"] == "Off";
+        assert_eq!(d.check(&json!("Off")).is_ok(), off, "{}", d.key);
+        for refused in ["Amber", "Line", "var(--blue)"] {
             assert!(d.check(&json!(refused)).is_err(), "{} {refused}", d.key);
         }
     }
     let missing: Vec<_> = colors.difference(&settings).collect();
     assert!(missing.is_empty(), "no setting for {missing:?}");
+    // One glow is for both sets.
+    assert!(settings.remove("glow"));
     assert_eq!(light, settings);
 }
 

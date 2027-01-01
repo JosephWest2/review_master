@@ -2107,13 +2107,13 @@ async function installed(t, part, pages, phase) {
   cli("open", submission.review.review_id);
   await page.locator(".toolbar h1").filter({ hasText: "Read labels" }).waitFor();
   await reviewSettings(page);
-  // Resizing uncovers the window behind the page, in the page's own colour.
+  // Resizing uncovers the window behind the page, in the colour that the cards lie on.
   cli("config", "set", "viewer.colors.background=#123456");
   const until = Date.now() + 5000;
   let behind;
-  while (behind !== "#123456" && Date.now() < until)
+  while (behind !== "#214160" && Date.now() < until)
     behind = await window.evaluate((w) => w.getBackgroundColor());
-  assert.equal(behind, "#123456");
+  assert.equal(behind, "#214160");
   cli("config", "unset", "viewer.colors.background");
   phase("desktop comment");
   await desktopComment(page);
@@ -2415,7 +2415,7 @@ async function reviewsInBrowser(
 ) {
   const submission = fixture(root, env, rvw);
   phase("resize reader panes");
-  await resizePanes(tab, submission.review);
+  await resizePanes(tab, submission.review, (...args) => cli("config", ...args));
   await browserSelections(tab, submission, phase);
   phase("browser comments");
   await browserComments(tab, submission);

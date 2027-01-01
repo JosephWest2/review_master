@@ -1,7 +1,100 @@
 import assert from "node:assert/strict";
 import { setLayout } from "./responses.mjs";
 
-export async function resizePanes(page, review) {
+// The code and the lists are on cards. Their gaps, the bars and the corners of the window
+// take the pointer as the edges did before.
+async function cards(page, config) {
+  const found = await page.evaluate(() => {
+    const box = (name) => document.querySelector(name).getBoundingClientRect();
+    const [list, files, main] = [".reading", ".files", "main"].map(box);
+    const at = (x, y, name) => !!document.elementFromPoint(x, y)?.closest(name);
+    const middle = (from, to) => (from + to) / 2;
+    const picker = box(".toolbar .selector");
+    return {
+      gaps: [list.left, files.top - list.bottom, main.left - files.right, innerWidth - main.right],
+      // Eight pixels, which is no less than before.
+      handles: [1, 7].every(
+        (by) =>
+          at(box(".panelEdge").left + by, middle(main.top, main.bottom), ".panelEdge") &&
+          at(middle(list.left, list.right), box(".listEdge").top + by, ".listEdge"),
+      ),
+      corners:
+        at(0, 0, ".panelButton") &&
+        at(0, innerHeight - 1, "footer button") &&
+        at(innerWidth - 1, innerHeight - 1, "footer button"),
+      picker: [picker.top + 1, picker.bottom - 1].every((y) =>
+        at(middle(picker.left, picker.right), y, ".selector"),
+      ),
+      // A row has round ends. The handle of the panel is over the last pixels.
+      file: [
+        [2, 0.5],
+        [-4, 0.5],
+        [2, -0.5],
+        [-4, -0.5],
+      ].every(([x, y]) => {
+        const row = box(".file");
+        const [side, end] = [x > 0 ? row.left : row.right, y > 0 ? row.top : row.bottom];
+        return at(side + x, end + y, ".file");
+      }),
+      // These lie on the glow, where a blue could not be read.
+      neutral: [".brand", ".indexSource"].every(
+        (name) =>
+          getComputedStyle(document.querySelector(name)).color ===
+          getComputedStyle(document.querySelector("footer")).color,
+      ),
+    };
+  });
+  assert.deepEqual(found, {
+    gaps: [7, 7, 7, 7],
+    handles: true,
+    corners: true,
+    picker: true,
+    file: true,
+    neutral: true,
+  });
+  // Over the code in a narrow window, the lists are still on cards.
+  const usual = page.viewportSize();
+  await page.setViewportSize({ width: 760, height: 700 });
+  await page.keyboard.press("[");
+  await page.locator("aside").waitFor();
+  const behind = await page
+    .locator(".files")
+    .evaluate((el) => getComputedStyle(el).backgroundColor);
+  assert.equal(behind, "rgba(0, 0, 0, 0)");
+  await page.keyboard.press("[");
+  await page.setViewportSize(usual);
+  await page.locator("aside").waitFor();
+  // What is painted at the top left is another for each value.
+  const seen = [];
+  for (const value of ["Scheme", "rgb(120 20 20)", "Off"]) {
+    config("set", `viewer.glow=${value}`);
+    const glow = await page.waitForFunction((seen) => {
+      const { backgroundImage } = getComputedStyle(document.querySelector(".app"));
+      return !seen.includes(backgroundImage) && backgroundImage;
+    }, seen);
+    seen.push(await glow.jsonValue());
+  }
+  config("unset", "viewer.glow");
+  // A page on which the text could not be read is only behind the code.
+  const papers = () =>
+    page.evaluate(() => [
+      getComputedStyle(document.querySelector(".files"), "::before").backgroundColor,
+      ...["main", ".app", ".canvas"].map(
+        (name) => getComputedStyle(document.querySelector(name)).backgroundColor,
+      ),
+      getComputedStyle(document.documentElement).backgroundColor,
+    ]);
+  const before = await papers();
+  config("set", "viewer.colors.background=#f3ead2");
+  await page.waitForFunction(
+    () =>
+      getComputedStyle(document.querySelector(".canvas")).backgroundColor === "rgb(243, 234, 210)",
+  );
+  assert.deepEqual(await papers(), before.with(3, "rgb(243, 234, 210)"));
+  config("unset", "viewer.colors.background");
+}
+
+export async function resizePanes(page, review, config) {
   async function open() {
     await page.goto(review.items[0].url);
     await page.locator(".code .row").first().waitFor();
@@ -9,6 +102,7 @@ export async function resizePanes(page, review) {
     await page.locator(".code.split .row").first().waitFor();
   }
   await open();
+  await cards(page, config);
   // The handle of the list leaves the whole bar below it to its button, and the
   // list above it to its rows. In the narrowest panel a long count leaves the
   // title whole, and the largest size leaves it beside its arrow.

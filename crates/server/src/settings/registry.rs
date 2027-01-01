@@ -138,9 +138,9 @@ const SCHEME_COLORS: &[(&str, &[SchemeColor])] = &[
     ]),
     ("Window", &[
         ["backdrop", "scrim", "Backdrop", "Shade over the window behind a dialog.", "overlay dim"],
-        ["background", "paper", "Background", "Page and text fields. The code follows it unless Code background is set.", "white black dark light page"],
+        ["background", "paper", "Background", "Page, lists and text fields. The code follows it unless Code background is set, and what the lists and the code lie on is a shade of it. One on which the text cannot be read, such as a light one in a dark scheme, is only behind the code.", "white black dark light page"],
         ["hover", "hover", "Hover", "Fill under the pointer.", "pointer button"],
-        ["panel", "panel", "Panels", "Side panels, headings inside them and scroll bar tracks.", "sidebar file tree"],
+        ["panel", "panel", "Panels", "Side panels and the launcher. The lists beside the code have the color of Background until this is set.", "sidebar file tree"],
         ["popup", "raised", "Pop-ups and buttons", "Fill of dialogs, menus, cards and buttons.", "dialog menu tooltip card"],
         ["scroll_bar", "thumb", "Scroll bars", "Handle of each scroll bar.", "scrollbar thumb"],
         ["selected", "highlight", "Selected item", "Fill behind the selected item, open menus and buttons that are on.", "current active pressed"],
@@ -1172,6 +1172,21 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         "Color scheme while the operating system is set to light, with colors of its own under Light colors. The other one is then for dark. None uses that one always.",
         "theme colours palette appearance light dark mode follow system automatic",
         "global",
+        false,
+        false,
+    );
+    let mut glow = scheme_color("glow");
+    glow["choices"] = json!(["Scheme", "Off"]);
+    glow["transparent"] = json!("Off");
+    add(
+        "viewer.glow",
+        In("Appearance", "Glow"),
+        TEXT,
+        json!("Scheme"),
+        glow,
+        "Light on the background at the top left of the window. Scheme is teal, in the shade that suits the color scheme. Any other color keeps its hue, and is made as light or as dark as the text on it needs.",
+        "color colour gradient teal background backdrop tint",
+        BOTH,
         false,
         false,
     );

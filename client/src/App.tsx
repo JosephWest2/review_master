@@ -4623,7 +4623,8 @@ export function App() {
                   fail={fail}
                 />
               </Show>
-              <main>
+              {/* For the style sheet. A :has() would look again at each row of code. */}
+              <main data-second={second.place()}>
                 <div class="readerHead">
                   <div class="toolbar bar" data-area="toolbar">
                     <h1 class="cut" title={rev()?.title}>

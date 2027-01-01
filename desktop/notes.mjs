@@ -171,7 +171,8 @@ export async function fileNotes(page, review, window) {
     }
     await expanded();
     await page.evaluate(() => getSelection().removeAllRanges());
-    const padding = { position: { x: 3, y: 3 } };
+    // Beside the edge that resizes it.
+    const padding = { position: { x: 6, y: 3 } };
     await bar.click(padding);
     await expanded();
     await page.keyboard.press("Escape");
