@@ -8,11 +8,13 @@ the suggested files and ranges in the author's order. Expand a note, follow a de
 switch to the explorer to see what the list left out. You can comment as you read. The agent
 can follow the discussion, send a revision and wait for your answer.
 
-![An agent submits a change. The reader follows a name to the code behind it, finds that a customer could pay twice and asks on the line. The agent answers and sends a fix, and the reader approves it.](docs/demo/film.webp)
+Review an agent's change:
 
-| A note on each place | Questions on the line | What changed since |
-| --- | --- | --- |
-| ![The reading list, the changed code and the agent's note](docs/demo/reading-list.webp) | ![A comment with the agent's answer over the code](docs/demo/answer.webp) | ![The lines that changed since the reader's comment](docs/demo/changes.webp) |
+![Opening a review, reading its list, going to a definition, commenting on a line, reading the answer and the changes since, and approving](docs/demo/review.webp)
+
+Find your way in a codebase:
+
+![Go to file, hover documentation, go to definition, find references, back, find in files and a reading list by an agent](docs/demo/explore.webp)
 
 ## Install from source
 
