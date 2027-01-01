@@ -142,7 +142,7 @@ Run `make client` before using Cargo or rust-analyzer directly, including after 
 | `make notices` | Generates `THIRD-PARTY-NOTICES.txt` with Rust, native library, grammar, query, JavaScript and runtime notices. |
 | `make desktop-install` | Installs the packaged Electron app and a relative command link under `PREFIX`. Use a temporary prefix during development. |
 | `make desktop-test` | Tests packaging, browser and desktop workflows in temporary profiles. `PART=1` or `PART=2` runs one part alone. |
-| `make demo` | Films the app with the story in `desktop/demo/story.mjs` for the README, in about 3 minutes. Needs Chrome and ffmpeg with libx264. `REHEARSE=1` only goes through the story, as the daily macOS run does. Make it again when a change shows in the film, before a release at the latest. |
+| `make demo` | Films the two workflows in `desktop/demo/review.mjs` and `explore.mjs` for the README, in about 2 minutes. Needs Chrome. `REHEARSE=1` only goes through them, as the daily macOS run does. Make the films again when a change shows in them, before a release at the latest. |
 | `make acceptance` | Builds a temporary installation, exercises the issue #1 workflow from a fresh home and checks the measurement report. |
 
 CI runs build, test, lint, notices, desktop tests and acceptance on Linux for every pull request

@@ -68,10 +68,11 @@ acceptance: export RVW_TEST_MAKE := $(MAKE)
 acceptance: desktop/node_modules/.installed
 	$(HEADLESS) node --test desktop/acceptance.mjs
 
-# REHEARSE=1 goes through the story in the app and writes nothing.
+# REHEARSE=1 goes through both workflows in the app and writes nothing.
 .PHONY: demo
 demo: export REHEARSE := $(REHEARSE)
 demo:
 	node desktop/demo/needs.mjs
 	$(MAKE) --no-print-directory build desktop/node_modules/.installed
-	node desktop/demo/story.mjs
+	node desktop/demo/make.mjs review
+	node desktop/demo/make.mjs explore

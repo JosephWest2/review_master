@@ -1,112 +1,104 @@
-// Writes an animated WebP for the README. Chrome encodes the pictures. A frame has only the
-// part that changed, and one that is soon gone is drawn coarser than one that stays.
+// Writes an animated WebP. Chrome compares and encodes the pictures on a page of its own. A
+// picture has only the part that changed.
+import { readFileSync } from "node:fs";
 
-const all = (box) => box.width * box.height;
-const join = (a, b) => {
-  if (!a || !b) return a ?? b;
-  const [x, y] = [Math.min(a.x, b.x), Math.min(a.y, b.y)];
-  const right = Math.max(a.x + a.width, b.x + b.width);
-  const bottom = Math.max(a.y + a.height, b.y + b.height);
-  return { x, y, width: right - x, height: bottom - y };
-};
+const inter = readFileSync(new URL("../../client/src/fonts/inter.woff2", import.meta.url));
 
-// The smallest box around what differs between two pictures of 4 bytes per pixel. Its
-// corner is at even numbers, as the format wants.
-export function changed(before, after, width, height) {
-  const row = width * 4;
-  const same = (y) => before.compare(after, y * row, (y + 1) * row, y * row, (y + 1) * row) === 0;
-  let top = 0;
-  while (top < height && same(top)) top++;
-  if (top === height) return;
-  let bottom = height;
-  while (same(bottom - 1)) bottom--;
-  let [left, right] = [width, 0];
-  for (let y = top; y < bottom; y++) {
-    const at = (x) => (y * width + x) * 4;
-    for (let x = 0; x < left; x++)
-      if (before.readUInt32LE(at(x)) !== after.readUInt32LE(at(x))) left = x;
-    for (let x = width - 1; x >= right; x--)
-      if (before.readUInt32LE(at(x)) !== after.readUInt32LE(at(x))) right = x + 1;
-  }
-  const [x, y] = [left & ~1, top & ~1];
-  return { x, y, width: right - x, height: bottom - y };
-}
-
-// `page` is any page of Chrome. `frames` gives the pictures one by one.
-export async function animate(page, frames, { width, height, fps, moving, still }) {
+// `bar` is the height of the line for the label, below the window.
+export async function animation(page, { width, height, bar, scale, fps }) {
+  const size = { width: width * scale, height: (height + bar) * scale };
   const parts = [];
-  // What the last pictures left coarse, for the next one that stays.
-  let coarse;
-  let before;
-  let held;
-  async function put({ picture, count, box }) {
-    const stays = count >= fps / 4 || all(box) < (width * height) / 8;
-    const area = stays ? join(box, coarse) : box;
-    coarse = stays ? undefined : join(coarse, box);
-    const data = Buffer.alloc(all(area) * 4);
-    for (let y = 0; y < area.height; y++) {
-      const from = ((area.y + y) * width + area.x) * 4;
-      picture.copy(data, y * area.width * 4, from, from + area.width * 4);
-    }
-    const image = await encode(page, data, area, stays ? still : moving);
-    const head = Buffer.alloc(16);
-    head.writeUIntLE(area.x / 2, 0, 3);
-    head.writeUIntLE(area.y / 2, 3, 3);
-    head.writeUIntLE(area.width - 1, 6, 3);
-    head.writeUIntLE(area.height - 1, 9, 3);
-    head.writeUIntLE(Math.round((count * 1000) / fps), 12, 3);
-    // Replaces what was there.
-    head[15] = 2;
-    parts.push(chunk("ANMF", Buffer.concat([head, image])));
-  }
-  for await (const picture of frames) {
-    const box = before ? changed(before, picture, width, height) : { x: 0, y: 0, width, height };
-    before = picture;
-    if (!box) {
-      held.count++;
-      continue;
-    }
-    if (held) await put(held);
-    held = { picture, count: 1, box };
-  }
-  await put(held);
-  const size = Buffer.alloc(10);
-  size[0] = 2;
-  size.writeUIntLE(width - 1, 4, 3);
-  size.writeUIntLE(height - 1, 7, 3);
-  const body = [Buffer.from("WEBP"), chunk("VP8X", size), chunk("ANIM", Buffer.alloc(6)), ...parts];
-  return chunk("RIFF", Buffer.concat(body));
-}
-
-function chunk(name, data) {
-  const head = Buffer.alloc(8);
-  head.write(name);
-  head.writeUInt32LE(data.length, 4);
-  return Buffer.concat([head, data, Buffer.alloc(data.length % 2)]);
-}
-
-async function encode(page, pixels, { width, height }, quality) {
-  const file = await page.evaluate(
-    async ([data, width, height, quality]) => {
-      const pixels = Uint8ClampedArray.from(atob(data), (c) => c.charCodeAt(0));
-      const canvas = new OffscreenCanvas(width, height);
-      canvas.getContext("2d").putImageData(new ImageData(pixels, width, height), 0, 0);
-      const blob = await canvas.convertToBlob({ type: "image/webp", quality });
-      return new Promise((done) => {
-        const reader = new FileReader();
-        reader.onload = () => done(reader.result.split(",")[1]);
-        reader.readAsDataURL(blob);
-      });
+  await page.evaluate(ready, [size, inter.toString("base64")]);
+  return {
+    async add(window, label) {
+      const part = await page.evaluate(next, [window, label, height, scale]);
+      if (part) parts.push({ ...part, frames: 0 });
+      parts.at(-1).frames++;
     },
-    [pixels.toString("base64"), width, height, quality],
-  );
-  // The picture itself, without the header of a file of its own.
-  const webp = Buffer.from(file, "base64");
-  for (let at = 12; at < webp.length; ) {
-    const size = webp.readUInt32LE(at + 4);
-    const end = at + 8 + size + (size % 2);
-    if (webp.toString("latin1", at, at + 4) === "VP8 ") return webp.subarray(at, end);
-    at = end;
+    same: () => parts.at(-1).frames++,
+    file: () => file(parts, size, fps),
+  };
+}
+
+// These two run in the page.
+async function ready([{ width, height }, inter]) {
+  const bytes = Uint8Array.from(atob(inter), (c) => c.charCodeAt(0));
+  document.fonts.add(await new FontFace("Inter", bytes, { weight: "400 750" }).load());
+  const canvas = new OffscreenCanvas(width, height);
+  window.film = { canvas, draw: canvas.getContext("2d", { willReadFrequently: true }) };
+}
+async function next([data, [action = "", key = ""], top, scale]) {
+  const { canvas, draw, before } = window.film;
+  const { width, height } = canvas;
+  const png = Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
+  draw.drawImage(await createImageBitmap(new Blob([png])), 0, 0);
+  draw.fillStyle = "#15171c";
+  draw.fillRect(0, top * scale, width, height - top * scale);
+  const middle = (top * scale + height) / 2;
+  draw.textBaseline = "middle";
+  draw.font = `500 ${15 * scale}px Inter`;
+  draw.fillStyle = "#d5d9e0";
+  draw.fillText(action, 16 * scale, middle);
+  const after = 16 * scale + draw.measureText(action).width + 12 * scale;
+  draw.fillStyle = "#8ab8f5";
+  draw.fillText(key, after, middle);
+
+  const now = new Uint32Array(draw.getImageData(0, 0, width, height).data.buffer);
+  window.film.before = now;
+  let [left, right, first, last] = [width, -1, height, -1];
+  for (let i = 0; i < now.length; i++) {
+    if (before && before[i] === now[i]) continue;
+    const x = i % width;
+    if (x < left) left = x;
+    if (x > right) right = x;
+    last = Math.floor(i / width);
+    if (first > last) first = last;
   }
-  throw Error("Chrome did not write a WebP picture.");
+  if (last < 0) return;
+  // The format wants a corner at even numbers.
+  const box = { x: left & ~1, y: first & ~1 };
+  Object.assign(box, { width: right + 1 - box.x, height: last + 1 - box.y });
+  const part = new OffscreenCanvas(box.width, box.height);
+  part.getContext("2d").drawImage(canvas, -box.x, -box.y);
+  const blob = await part.convertToBlob({ type: "image/webp", quality: 0.85 });
+  const image = Array.from(new Uint8Array(await blob.arrayBuffer()), (c) => String.fromCharCode(c));
+  return { ...box, image: btoa(image.join("")) };
+}
+
+// The image in a file of its own. Chrome can put a colour profile before it, which has no
+// place in an animation.
+function imageOf(file) {
+  for (let at = 12; at < file.length; ) {
+    const end = at + 8 + file.readUInt32LE(at + 4);
+    if (/^VP8[ L]$/.test(file.toString("latin1", at, at + 4)))
+      return file.subarray(at, end + (end % 2));
+    at = end + (end % 2);
+  }
+  throw Error("Chrome made no WebP image.");
+}
+
+function file(parts, { width, height }, fps) {
+  const number = (value, bytes) => {
+    const data = Buffer.alloc(bytes);
+    data.writeUIntLE(value, 0, bytes);
+    return data;
+  };
+  const chunk = (name, ...data) => {
+    const body = Buffer.concat(data);
+    const fill = Buffer.alloc(body.length % 2);
+    return Buffer.concat([Buffer.from(name), number(body.length, 4), body, fill]);
+  };
+  const pictures = parts.map((part) =>
+    chunk(
+      "ANMF",
+      ...[part.x / 2, part.y / 2, part.width - 1, part.height - 1].map((n) => number(n, 3)),
+      number(Math.round((part.frames * 1000) / fps), 3),
+      // Replaces what was there.
+      number(2, 1),
+      imageOf(Buffer.from(part.image, "base64")),
+    ),
+  );
+  const size = [number(2, 4), number(width - 1, 3), number(height - 1, 3)];
+  const head = [Buffer.from("WEBP"), chunk("VP8X", ...size), chunk("ANIM", Buffer.alloc(6))];
+  return chunk("RIFF", ...head, ...pictures);
 }

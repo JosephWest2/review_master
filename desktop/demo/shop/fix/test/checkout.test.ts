@@ -18,12 +18,12 @@ test("tries again when the provider does not answer", async () => {
   expect(await checkout(order)).toEqual(paid);
 });
 
-test("sends the same key every time, so nobody pays twice", async () => {
+test("sends the same key every time", async () => {
   vi.mocked(post).mockClear();
   vi.mocked(post).mockRejectedValueOnce(new TimeoutError());
   vi.mocked(post).mockResolvedValueOnce(paid);
   await checkout(order);
-  const [first, second] = vi.mocked(post).mock.calls.map(([, body]) => body);
-  expect(first).toMatchObject({ key: order.id });
+  const [first, second] = vi.mocked(post).mock.calls;
+  expect(first[1]).toMatchObject({ key: order.id });
   expect(second).toEqual(first);
 });

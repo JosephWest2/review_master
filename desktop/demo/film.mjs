@@ -1,20 +1,15 @@
 // Records a page as a film, one frame at a time. The clock of the page only moves from one
-// frame to the next, so a slow machine takes longer and records the same. The story is in
-// story.mjs.
-import { spawn } from "node:child_process";
-import { once } from "node:events";
-import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+// frame to the next, so a slow machine takes longer and records the same.
 import { setTimeout } from "node:timers/promises";
 import { chromium } from "playwright-core";
 import { flags } from "../installation.mjs";
-import { animate } from "./webp.mjs";
+import { nameBox } from "../navigation.mjs";
+import { animation } from "./webp.mjs";
 
-const fps = 30;
-// The window as the page sees it, and where it stands in the picture.
-const view = { width: 1200, height: 700 };
-const picture = { width: 1920, height: 1200 };
-const screen = { x: 90, y: 46, width: 1740, height: 1015 };
+// The README shows it about 830 pixels wide, and letters have to be read there.
+const view = { width: 960, height: 640 };
+const picture = { ...view, bar: 32, scale: 2, fps: 20 };
+const { fps } = picture;
 const start = new Date("2026-06-03T09:41:00Z");
 
 // As a hand moves: slow to start, slow to stop.
@@ -28,7 +23,7 @@ export async function openFilm(env, { rehearse } = {}) {
     // Chrome has no sandbox for root. The pages are this project's own.
     chromiumSandbox: process.getuid?.() !== 0,
     env,
-    // story.mjs ends everything itself.
+    // make.mjs ends everything itself.
     handleSIGINT: false,
     handleSIGTERM: false,
     handleSIGHUP: false,
@@ -55,8 +50,26 @@ export async function openFilm(env, { rehearse } = {}) {
   // the page first hears of it.
   await context.addInitScript((start) => {
     Object.defineProperty(navigator, "platform", { get: () => "Linux x86_64" });
+    // A move to the same place is none. See frame().
+    for (const type of ["pointermove", "mousemove"]) {
+      let last;
+      const still = (event) => {
+        const at = `${event.clientX} ${event.clientY}`;
+        if (at === last) event.stopImmediatePropagation();
+        last = at;
+      };
+      window.addEventListener(type, still, true);
+    }
     const show = Date.prototype.toLocaleString;
     Date.prototype.toLocaleString = (...how) => show.apply(new Date(start), how);
+    // The page paints before it reads the end of a long answer. Its clock waits for the whole
+    // answer, so it gets it at once.
+    const ask = window.fetch;
+    window.fetch = async (...all) => {
+      const answer = await ask(...all);
+      const body = await answer.arrayBuffer();
+      return new Response(body.byteLength ? body : null, answer);
+    };
     const due = new Map();
     Response.prototype.json = async function () {
       return JSON.parse(await this.text(), (key, value) => {
@@ -92,8 +105,11 @@ export async function openFilm(env, { rehearse } = {}) {
     );
   // Every answer is there before the next frame, so it always comes in the same one.
   async function answered() {
+    const end = Date.now() + 20_000;
     for (let quiet = 0; quiet < 2; quiet = open.size ? 0 : quiet + 1) {
       await turn();
+      const [late] = open;
+      if (late && Date.now() > end) throw Error(`No answer in 20 s: ${late.url()}`);
       if (open.size) await setTimeout(2);
     }
   }
@@ -129,16 +145,12 @@ export async function openFilm(env, { rehearse } = {}) {
   // The daemon forgets a window that does not ask for a while. Taking a frame can be slow.
   const alive = setInterval(() => news && ask(news).catch(() => {}), 5000);
 
-  const film = { page, clips: [], stills: [] };
-  const frames = join(env.HOME, "frames");
-  mkdirSync(frames);
   const cdp = await context.newCDPSession(page);
-  // Each picture with the number of frames that show it.
-  const shots = [];
+  const pictures = await animation(await browser.newPage(), picture);
   let time = 0;
   let shown = "";
-  const pointer = { x: 760, y: 420, down: 0 };
-  const camera = { x: 0, y: 0, width: view.width };
+  let label = [];
+  const pointer = { x: 620, y: 420, down: 0 };
 
   // Draws the pointer over everything, dialogs too, and sees whether anything changed.
   async function prepare() {
@@ -152,7 +164,7 @@ export async function openFilm(env, { rehearse } = {}) {
       const hand = document.createElement("div");
       hand.id = "film";
       hand.popover = "manual";
-      hand.innerHTML = `<svg width="28" height="28" viewBox="0 0 28 28"><path fill="#fff"
+      hand.innerHTML = `<svg width="24" height="24" viewBox="0 0 28 28"><path fill="#fff"
           stroke="#111" stroke-width="1.6" stroke-linejoin="round"
           d="M3 2v19l5-4.6 3.3 7.6 3.6-1.6-3.3-7.4h7.2z"/></svg>`;
       document.body.append(hand);
@@ -198,24 +210,22 @@ export async function openFilm(env, { rehearse } = {}) {
     const ms = Math.round(((time + 1) * 1000) / fps) - Math.round((time * 1000) / fps);
     await page.clock.runFor(ms);
     await answered();
+    // Chrome notices at any time that something new is under a pointer at rest. This makes it
+    // do so now, in the same frame of every film.
+    await page.mouse.move(pointer.x, pointer.y);
+    await answered();
     const dirty = await draw(pointer);
     time++;
     if (rehearse) return;
-    const now = JSON.stringify([pointer, camera]);
-    if (dirty || now !== shown || !shots.length) {
-      const scale = screen.width / camera.width;
-      const height = screen.height / scale;
-      const { data } = await cdp.send("Page.captureScreenshot", {
-        format: "png",
-        optimizeForSpeed: true,
-        clip: { x: camera.x, y: camera.y, width: camera.width, height, scale },
-      });
-      const path = join(frames, `${shots.length}.png`);
-      writeFileSync(path, data, "base64");
-      shots.push({ path, frames: 0 });
-      shown = now;
-    }
-    shots.at(-1).frames++;
+    const now = JSON.stringify([pointer, label]);
+    if (!dirty && now === shown) return pictures.same();
+    shown = now;
+    const { data } = await cdp.send("Page.captureScreenshot", {
+      format: "png",
+      optimizeForSpeed: true,
+      clip: { x: 0, y: 0, ...view, scale: picture.scale },
+    });
+    await pictures.add(data, label);
   }
   const count = (ms) => Math.max(1, Math.round((ms * fps) / 1000));
   async function over(ms, change) {
@@ -233,7 +243,18 @@ export async function openFilm(env, { rehearse } = {}) {
     return found;
   };
 
-  Object.assign(film, {
+  const film = {
+    page,
+    // A name on the first line with a text.
+    name: (text, name) => async () => {
+      const { left, right, top, bottom } = await nameBox(
+        page.locator("#source"),
+        text,
+        name,
+        "head",
+      );
+      return { x: left, y: top, width: right - left, height: bottom - top };
+    },
     prepare,
     seconds: () => time / fps,
     hold: (ms) => over(ms, () => {}),
@@ -276,49 +297,16 @@ export async function openFilm(env, { rehearse } = {}) {
       await frame();
       await heard();
     },
-    // A character per frame reads as fast, even typing.
+    // About 13 characters a second.
     async type(text) {
-      for (const char of text) {
+      for (const [i, char] of [...text].entries()) {
         await page.keyboard.type(char);
-        await frame();
+        for (let n = 0; n <= i % 2; n++) await frame();
       }
     },
-    // Moves close to a part of the window, or back to all of it.
-    async look(target, zoom = 1, ms = 900) {
-      const from = { ...camera };
-      const to = { x: 0, y: 0, width: view.width / zoom };
-      if (target) {
-        const height = view.height / zoom;
-        const at = await box(target);
-        const near = (v, room) => Math.min(Math.max(v, 0), room);
-        to.x = near(at.x + at.width / 2 - to.width / 2, view.width - to.width);
-        to.y = near(at.y + at.height / 2 - height / 2, view.height - height);
-      }
-      await over(ms, (t) => {
-        for (const key of ["x", "y", "width"]) camera[key] = between(from[key], to[key], t);
-      });
-    },
-    // Text under the window, until the next one.
-    say: (text) => film.clips.push({ text, from: time }),
-    // A card over the whole picture.
-    async card(html, ms) {
-      film.clips.push({ card: html, from: time });
-      await film.hold(ms);
-      film.clips.push({ from: time });
-    },
-    // A picture of the whole window, without the pointer.
-    async still(name) {
-      if (rehearse) return;
-      const hand = page.locator("#film");
-      await hand.evaluate((el) => el.hidePopover());
-      const { data } = await cdp.send("Page.captureScreenshot", {
-        format: "webp",
-        quality: 85,
-        clip: { x: 0, y: 0, ...view, scale: 1.5 },
-      });
-      writeFileSync(join(frames, `${name}.webp`), data, "base64");
-      await hand.evaluate((el) => el.showPopover());
-      film.stills.push(name);
+    // The action and its key, in the line below the window.
+    say(action, key) {
+      label = [action, key];
     },
     async close() {
       clearInterval(alive);
@@ -328,146 +316,7 @@ export async function openFilm(env, { rehearse } = {}) {
     check() {
       if (failed.length) throw Error(`The page had an error: ${failed[0]}`);
     },
-    write: (out) => write(context, { ...film, shots, length: time, dir: frames }, out),
-  });
-  return film;
-}
-
-// Cuts a stream into pictures of one size.
-async function* pictures(stream, size) {
-  let picture = Buffer.alloc(size);
-  let filled = 0;
-  for await (let data of stream)
-    while (data.length) {
-      const part = data.subarray(0, size - filled);
-      part.copy(picture, filled);
-      filled += part.length;
-      data = data.subarray(part.length);
-      if (filled < size) continue;
-      yield picture;
-      picture = Buffer.alloc(size);
-      filled = 0;
-    }
-}
-
-const inter = readFileSync(new URL("../../client/src/fonts/inter.woff2", import.meta.url));
-const style = `
-  @font-face { font-family: Inter; font-weight: 400 750;
-    src: url(data:font/woff2;base64,${inter.toString("base64")}) format("woff2"); }
-  * { margin: 0; box-sizing: border-box; }
-  body { font: 500 46px/1.2 Inter; color: #e8edf5; letter-spacing: -0.012em; }
-  .say { width: ${picture.width}px; height: 139px; display: grid; place-content: center;
-    text-align: center; }
-  kbd { font: 600 38px/1 Inter; padding: 4px 16px 7px; margin: 0 4px; border-radius: 10px;
-    background: #2b3a50; border: 2px solid #4a5f7d; border-bottom-width: 5px; }
-  .back { width: ${picture.width}px; height: ${picture.height}px;
-    background: radial-gradient(120% 90% at 50% 0, #1d3557, #101826 62%, #0b111b); }
-  .card { display: grid; place-content: center; justify-items: center; text-align: center;
-    gap: 34px; }
-  .card h1 { font-size: 104px; font-weight: 700; letter-spacing: -0.035em; line-height: 1.06; }
-  .card p { font-size: 50px; color: #a9b8cd; font-weight: 450; }
-  .card small { font-size: 38px; color: #6fb3ff; letter-spacing: 0; }
-  .hole { position: absolute; left: ${screen.x}px; top: ${screen.y}px;
-    width: ${screen.width}px; height: ${screen.height}px; border-radius: 18px; }
-`;
-
-// Puts the pictures in their window, with the captions, and writes the files.
-async function write(context, { clips, stills, shots, length, dir }, out) {
-  const page = await context.newPage();
-  await page.setViewportSize(picture);
-  const draw = async (name, html, height) => {
-    await page.setContent(`<style>${style}</style>${html}`);
-    await page.evaluate(() => document.fonts.ready);
-    const path = join(dir, name);
-    await page.screenshot({
-      path,
-      omitBackground: true,
-      clip: { x: 0, y: 0, width: picture.width, height },
-    });
-    return path;
+    file: pictures.file,
   };
-  // The background with a hole for the window, whose corners are round.
-  const { x, y, width, height } = screen;
-  const [w, h, r] = [picture.width, picture.height, 18];
-  const hole = `M0 0H${w}V${h}H0ZM${x + r} ${y}a${r} ${r} 0 0 0 ${-r} ${r}v${height - 2 * r}a${r} ${r} 0 0 0 ${r} ${r}h${width - 2 * r}a${r} ${r} 0 0 0 ${r} ${-r}v${2 * r - height}a${r} ${r} 0 0 0 ${-r} ${-r}z`;
-  const inputs = [
-    await draw(
-      "frame.png",
-      `<div class="back" style="clip-path: path(evenodd, '${hole}')"></div>
-      <div class="hole" style="box-shadow: inset 0 0 0 2px #ffffff26"></div>`,
-      picture.height,
-    ),
-  ];
-  const fade = 0.25;
-  const steps = [
-    `color=black:s=${w}x${h}:r=${fps}[black]`,
-    `[black][0:v]overlay=${x}:${y}:shortest=1[a0]`,
-    `[1:v]loop=-1:1,setpts=N/${fps}/TB[f]`,
-    `[a0][f]overlay=shortest=1[b0]`,
-  ];
-  let last = "b0";
-  for (const [i, { text, card, from }] of clips.entries()) {
-    if (!text && !card) continue;
-    const until = clips[i + 1]?.from ?? length;
-    const path = await draw(
-      `clip${i}.png`,
-      card ? `<div class="back card">${card}</div>` : `<div class="say"><p>${text}</p></div>`,
-      card ? h : 139,
-    );
-    inputs.push(path);
-    const n = inputs.length;
-    const [a, b] = [from / fps, until / fps];
-    // The film begins on a card and ends on one, so those edges are hard.
-    const come = from ? `,fade=in:st=${a}:d=${fade}:alpha=1` : "";
-    const go = until < length ? `,fade=out:st=${b - fade}:d=${fade}:alpha=1` : "";
-    steps.push(
-      `[${n}:v]loop=-1:1,setpts=N/${fps}/TB,format=rgba${come}${go}[c${n}]`,
-      `[${last}][c${n}]overlay=0:${card ? 0 : y + height}:shortest=1:enable='between(t,${a},${b})'[v${n}]`,
-    );
-    last = `v${n}`;
-  }
-  const small = { width: out.readme.width, height: 2 * Math.round((out.readme.width * h) / w / 2) };
-  steps.push(
-    `[${last}]split[full][small]`,
-    `[full]format=yuv420p[film]`,
-    `[small]fps=${out.readme.fps},scale=${small.width}:${small.height}:flags=lanczos[readme]`,
-  );
-  const args = [
-    ...["-y", "-v", "error", "-f", "image2pipe", "-c:v", "png", "-framerate", String(fps)],
-    ...["-i", "-", ...inputs.flatMap((path) => ["-i", path])],
-    ...["-filter_complex", steps.join(";")],
-    ...["-map", "[film]", "-c:v", "libx264", "-preset", "medium", "-crf", "23"],
-    ...["-movflags", "+faststart", "-map_metadata", "-1", join(dir, "film.mp4")],
-    ...["-map", "[readme]", "-f", "rawvideo", "-pix_fmt", "rgba", "-"],
-  ];
-  const ffmpeg = spawn("ffmpeg", args, { stdio: ["pipe", "pipe", "inherit"], detached: true });
-  process.prependOnceListener("exit", () => ffmpeg.kill("SIGKILL"));
-  const done = once(ffmpeg, "close");
-  // It says itself why it ended.
-  ffmpeg.stdin.on("error", () => {});
-  async function give() {
-    for (const { path, frames } of shots) {
-      const data = readFileSync(path);
-      for (let i = 0; i < frames; i++)
-        if (!ffmpeg.stdin.write(data)) await Promise.race([once(ffmpeg.stdin, "drain"), done]);
-    }
-    ffmpeg.stdin.end();
-  }
-  const [film] = await Promise.all([
-    animate(page, pictures(ffmpeg.stdout, small.width * small.height * 4), {
-      ...small,
-      ...out.readme,
-    }),
-    give(),
-  ]);
-  const [code] = await done;
-  if (code) throw Error("ffmpeg could not write the film.");
-  writeFileSync(join(dir, "film.webp"), film);
-  await page.close();
-  // All of them, or none.
-  for (const path of [out.film, out.readme.path]) mkdirSync(dirname(path), { recursive: true });
-  copyFileSync(join(dir, "film.mp4"), out.film);
-  copyFileSync(join(dir, "film.webp"), out.readme.path);
-  for (const name of stills)
-    copyFileSync(join(dir, `${name}.webp`), join(dirname(out.readme.path), `${name}.webp`));
+  return film;
 }
