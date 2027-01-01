@@ -1,57 +1,52 @@
 # Overview
 
-Review Master is one local application for reviewing a change an agent submits and for exploring
-a code base. Both use the same viewer.
+Review Master is a local application for reviewing code submitted by a coding agent and exploring repositories on your own, using one viewer for both.
 
-- **Reviewing.** An agent submits a snapshot, an optional comparison and a reading list. You read,
-  comment and respond, with one of the answers the submission offers or without.
-- **Exploring.** Open a repository or a directory, search it and follow names. An agent can point
-  out code and leave notes in your window.
+For installation and user guides, start at [README.md](../README.md). All pages are indexed in [docs/README.md](README.md).
 
-Installing: [README](../README.md). The other pages: [docs/README.md](README.md).
+## Architecture
+
+```mermaid
+flowchart LR
+    agent["Coding agent"] -->|"Submit snapshot + reading list over MCP or CLI"| daemon["Review Master daemon (Rust)"]
+    daemon -->|"reads objects, never checks out"| repo[("Git repository")]
+    daemon <-->|"HTTP + live events"| ui["Review UI"]
+    human["You"] -->|"read, check off, comment"| ui
+    daemon -->|"Live feedback over MCP or CLI"| agent
+```
 
 ## Priorities
 
-Five things decide trade-offs: the first four in this order, after correctness; the fifth for
-everything agents read.
+Trade-offs follow the first four priorities in order (after correctness), and the fifth for everything agents read:
 
 1. **Fast.** Every interaction has a [budget](budgets.md).
-2. **Out of the box.** Nothing to configure before first use
-   ([requirements](requirements.md#out-of-the-box)).
-3. **Minimal.** It is for viewing and exploring code, not editing it. The UI shows what a review
-   needs and little else.
-4. **Good defaults, then full configurability.** No option is required. Every setting can be
-   changed by asking an agent, through the CLI or MCP. The answers a review offers and the
-   guidance agents get are configuration too ([D19](decisions/principles.md#d19-mechanism-in-the-core-behaviour-in-configuration)).
+2. **Out of the box.** No configuration required before first use ([requirements](requirements.md#out-of-the-box)).
+3. **Minimal.** Built for reading and reviewing, not editing; the UI shows only what a review needs.
+4. **Good defaults, full configurability.** No required options. Every setting — plus review options and agent guidance — is configurable via Settings, CLI, or MCP ([D19](decisions/principles.md#d19-mechanism-in-the-core-behaviour-in-configuration)).
 5. **Written for capable agents** ([D17](decisions/principles.md#d17-agent-facing-guidance-assumes-capable-agents)).
 
 ## Scope
 
-In scope:
-- Exploring any repository, at any commit or on disk, alone or compared, with no agent or review.
-- Code reviews of a snapshot, optionally compared, over MCP or the CLI, of merged or uncommitted work.
-- A curated reading list with free-form sections and notes.
-- A whole-file diff with split view as a toggle, and an explorer that reveals the open file.
-- Highlighting and go-to-definition with no checkout and no build.
-- Blocking and non-blocking reviews, check-offs, comments delivered live to agents.
-- Location lists, reading lists and annotations from connected agents.
+**In scope:**
+- Exploring any repository or directory, at any commit or working tree, alone or compared.
+- Code reviews of a snapshot (optionally compared) over MCP or CLI, for committed or uncommitted work.
+- Curated reading lists with free-form sections and notes, whole-file diffs with split toggle, and an explorer that reveals the open file.
+- Highlighting and go-to-definition without a checkout or build, plus optional precise SCIP indexes.
+- Blocking and non-blocking reviews, check-offs, live comments, and agent-driven locations, reading lists, and annotations.
 
-Deliberately left out:
-- Standalone questions, decisions, plans and other review types ([D34](decisions/principles.md#d34-project-scope)).
-- Typing code. The viewer is read-only; agents make changes.
-- Terminals, debuggers, extensions and source control operations.
-- Hosting. It is a local tool: the browser and the window run on the daemon's machine, and it does
-  not replace a pull request on a hosting service.
+**Out of scope:**
+- Standalone questions, decisions, plans, and other non-code review types ([D34](decisions/principles.md#d34-project-scope)).
+- Code editing (the viewer is read-only; agents edit code), terminals, debuggers, extensions, and source control operations.
+- Hosting: it is a local tool and does not replace pull requests on a hosting service.
 
-Asking an agent for a change from inside Review Master is under consideration ([D14](decisions/assistant.md#d14-changing-code-from-inside-review-master)).
+Requesting code changes from inside Review Master is under consideration ([D14](decisions/assistant.md#d14-changing-code-from-inside-review-master)).
 
-## The ideas it rests on
+## Foundational ideas
 
-- A snapshot is the unit; a comparison is optional: [D13](decisions/principles.md#d13-a-diff-is-a-layer).
-- People and agents curate the reading list, in free-form sections: [D24](decisions/reading.md#d24-solid-code-a-plain-header-and-a-curated-reading-list), [D32](decisions/reviews.md#d32-the-sections-of-a-reading-list-are-free-form), [D33](decisions/reviews.md#d33-an-item-the-owner-added-is-the-owners).
-- Feedback is an event log agents wait on with a cursor: [D6](decisions/platform.md#d6-feedback-delivery).
-- Navigation comes in tiers, and gives lists rather than guesses: [D3](decisions/reading.md#d3-navigation-without-a-language-server).
-- A read-only client draws rows and tokens the daemon computed: [D2](decisions/platform.md#d2-code-viewer), [D7](decisions/platform.md#d7-where-highlighting-happens).
-- The viewer's tools are open to any agent: [D20](decisions/assistant.md#d20-the-viewers-tools-are-open-to-any-agent).
-- One daemon owns the data and the work: [D5](decisions/platform.md#d5-one-rust-daemon).
-- Exploring and reviewing are one system, and exploring has no status: [D22](decisions/reviews.md#d22-exploring-and-reviewing-are-one-system).
+- A snapshot is the unit; a comparison is an optional layer ([D13](decisions/principles.md#d13-a-diff-is-a-layer)).
+- Reading lists are curated in free-form sections, and reader-added items stay theirs ([D24](decisions/reading.md#d24-solid-code-a-plain-header-and-a-curated-reading-list), [D32](decisions/reviews.md#d32-the-sections-of-a-reading-list-are-free-form), [D33](decisions/reviews.md#d33-an-item-the-owner-added-is-the-owners)).
+- Feedback is an append-only event log polled with a cursor ([D6](decisions/platform.md#d6-feedback-delivery)).
+- Navigation is tiered and shows ranked lists instead of guessing ([D3](decisions/reading.md#d3-navigation-without-a-language-server)).
+- A read-only client renders rows and tokens computed by one Rust daemon ([D2](decisions/platform.md#d2-code-viewer), [D5](decisions/platform.md#d5-one-rust-daemon), [D7](decisions/platform.md#d7-where-highlighting-happens)).
+- Viewer tools are open to any agent ([D20](decisions/assistant.md#d20-the-viewers-tools-are-open-to-any-agent)).
+- Exploring and reviewing are one system, and exploring carries no review status ([D22](decisions/reviews.md#d22-exploring-and-reviewing-are-one-system)).
