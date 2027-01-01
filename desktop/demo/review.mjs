@@ -141,13 +141,17 @@ export default {
         const since = find(".summary").getByText("What changed since revision 1", { exact: true });
         await film.click(since, 800);
         await film.until(line("key: order.id,"));
-        await film.hold(3200);
+        await film.hold(2700);
       },
       "Next entry": async () => {
         film.say("Next entry", "j");
         await film.press("j");
         await film.until(note("The first answer is lost."));
         await film.hold(2800);
+        film.say("Check off and next", "x");
+        await film.press("x");
+        await film.until(note("The payment now goes"));
+        await film.hold(1000);
       },
       Respond: async () => {
         film.say("Respond", "r");
