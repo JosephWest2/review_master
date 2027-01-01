@@ -63,6 +63,19 @@ for (const [signal, number] of [
     process.exit(128 + number);
   });
 
+async function record(link) {
+  await film.page.goto(pathToFileURL(link).href, { waitUntil: "commit" });
+  await film.page.waitForURL("**/#explore=*");
+  await film.until(film.page.locator("main").getByText(workflow.opens).first());
+  await film.prepare();
+  for (const [name, act] of Object.entries(workflow.steps(film, tools))) {
+    step = name;
+    await act();
+    film.check();
+    console.log(`${film.seconds().toFixed(1).padStart(5)} s  ${name}`);
+  }
+}
+
 let film;
 let step = "Prepare the repository";
 try {
@@ -76,16 +89,7 @@ try {
   film = await openFilm(env, { rehearse });
   run(rvw, [join(repo, open), "--browser"]);
   const link = readFileSync(join(env.HOME, "launch"), "utf8");
-  await film.page.goto(pathToFileURL(link).href, { waitUntil: "commit" });
-  await film.page.waitForURL("**/#explore=*");
-  await film.until(film.page.locator("main").getByText(workflow.opens).first());
-  await film.prepare();
-  for (const [name, act] of Object.entries(workflow.steps(film, tools))) {
-    step = name;
-    await act();
-    film.check();
-    console.log(`${film.seconds().toFixed(1).padStart(5)} s  ${name}`);
-  }
+  await Promise.race([record(link), film.hung]);
   if (rehearse) console.log(`The steps of ${name}.mjs still fit the app. No film was written.`);
   else {
     const file = film.file();

@@ -1,6 +1,6 @@
 // Finding your way in a codebase you don't know. The example is KaTeX, which draws formulas:
-// the client uses it, so its source is already there.
-import { readFileSync } from "node:fs";
+// mermaid, which the client uses, brings its source along.
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -8,14 +8,18 @@ const source = fileURLToPath(new URL("../../client/node_modules/katex", import.m
 
 // The lines from the first with one text to the next with another.
 function lines(path, from, to) {
-  const all = readFileSync(join(source, path), "utf8").split("\n");
+  const file = join(source, path);
+  const all = existsSync(file) ? readFileSync(file, "utf8").split("\n") : [];
   const first = all.findIndex((line) => line.includes(from));
   const last = all.findIndex((line, i) => i >= first && line.includes(to));
-  if (first < 0 || last < 0) throw Error(`${path} has no lines from "${from}" to "${to}".`);
+  if (first < 0 || last < 0) {
+    const missing = first < 0 ? from : to;
+    throw Error(`KaTeX has no "${missing}" in ${path}. The reading list in explore.mjs needs it.`);
+  }
   return [[first + 1, last + 1]];
 }
 
-const list = {
+const readingList = () => ({
   title: "How \\sqrt is drawn",
   items: [
     {
@@ -34,13 +38,16 @@ const list = {
       note: "Picks the smallest root sign that is high enough.",
     },
   ],
-};
+});
+
+let list;
 
 export default {
   repository: "katex",
   agent: "explain-sqrt",
   opens: "katex",
   prepare({ commit }) {
+    list = readingList();
     commit(source, "KaTeX", (path) => !/katex\/(node_modules|dist)$/.test(path));
     return "katex.ts";
   },
@@ -96,12 +103,12 @@ export default {
         film.say("Find in files", "Ctrl-Shift-F");
         await film.press("Control+Shift+f");
         await film.until(page.getByLabel("Search in all files", { exact: true }));
-        await film.type("Double superscript");
-        const hit = find(".results button").filter({ hasText: "Double superscript" }).first();
+        await film.type("surd");
+        const hit = find(".results button").filter({ hasText: "Pick the desired surd" }).first();
         await film.until(hit);
-        await film.hold(1300);
+        await film.hold(2300);
         await film.click(hit, 800);
-        await film.until(line("Double superscript"));
+        await film.until(line("Pick the desired surd"));
         await film.hold(2000);
       },
       "Reading list by an agent": async () => {
