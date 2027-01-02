@@ -1,11 +1,4 @@
-import {
-  createEffect,
-  createSignal,
-  For,
-  type JSX,
-  onCleanup,
-  onMount,
-} from "solid-js";
+import { createEffect, For, type JSX, onCleanup, onMount } from "solid-js";
 import {
   choice,
   closes,
@@ -15,47 +8,30 @@ import {
   type Shortcut,
   shown,
   spoken,
-  writable,
 } from "./commands";
 import { fadeOut } from "./motion";
 
-// Whether the focus is where text is typed.
-const [typing, setTyping] = createSignal(false);
-for (const event of ["focusin", "focusout"])
-  document.addEventListener(event, (e) =>
-    setTyping(event === "focusin" && writable(e.target as Element)),
-  );
-
 // The keys in use for a command, each followed by a space. A button has them as
-// its shortcuts, and not in its name.
+// its shortcuts, and not in its name. They are the same wherever the focus is, also
+// in a text field, where a letter is typed.
 export function Keys(props: {
   id: Shortcut;
   first?: boolean;
-  // Letters are text here, wherever the focus is.
+  // Letters are text here, wherever the focus is, so none of them works.
   writes?: boolean;
 }) {
+  const all = () =>
+    keys(props.id).filter((key) => !(props.writes && edits(key)));
   let marks!: HTMLSpanElement;
   onMount(() => {
     const button = marks.closest("button");
     if (!button) return;
     marks.ariaHidden = "true";
-    createEffect(() =>
-      button.setAttribute("aria-keyshortcuts", spoken(props.id)),
-    );
+    createEffect(() => button.setAttribute("aria-keyshortcuts", spoken(all())));
   });
   return (
     <span class="keys" ref={marks}>
-      <For
-        each={keys(props.id)
-          // Where text is typed, a letter does not close.
-          .filter(
-            (key) =>
-              props.id !== "close" ||
-              !(props.writes || typing()) ||
-              !edits(key),
-          )
-          .slice(0, props.first ? 1 : undefined)}
-      >
+      <For each={all().slice(0, props.first ? 1 : undefined)}>
         {(key) => (
           <>
             <kbd>{shown(key)}</kbd>{" "}

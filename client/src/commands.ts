@@ -66,9 +66,9 @@ export const shown = (key: string) =>
     .replace(/\w+$/, (name) => symbols[name] ?? name)
     .replace("Ctrl-", mac ? "⌘-" : "Ctrl-");
 
-// The keys as aria-keyshortcuts writes them.
-export const spoken = (id: Shortcut) =>
-  keys(id)
+// Keys as aria-keyshortcuts writes them.
+export const spoken = (keys: string[]) =>
+  keys
     .map((key) =>
       key
         .replace(/-?\+$/, (end) => end.replace("+", "Plus"))
