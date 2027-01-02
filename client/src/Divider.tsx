@@ -1,5 +1,4 @@
 import {
-  batch,
   createRenderEffect,
   createRoot,
   createSignal,
@@ -23,7 +22,7 @@ export const splitWidth = size("viewer.split_width", 50, 20, 80);
 // The share of the pane that comes after the divider.
 export const secondWidth = size("viewer.second_width", 50, 20, 80);
 export const secondHeight = size("viewer.second_height", 40, 20, 80);
-// Of the open card of a note: the share of the window, and pixels.
+// Of the open note: the share of the window, and pixels.
 export const noteHeight = size("viewer.note_card_height", 0, 10, 100);
 export const noteWidth = size("viewer.note_card_width", 0, 240, 4000);
 export const sizes = [
@@ -83,7 +82,7 @@ createRoot(() => {
   createRenderEffect(() => {
     below.height = share(secondHeight);
   });
-  // Without a size of its own the card has the one that the style sheet gives it.
+  // Without a size of its own the note has the one that the style sheet gives it.
   const card = (name: string, size: string, most: string) =>
     slot.setProperty(name, size && `min(${size}, var(${most}))`);
   createRenderEffect(() => {
@@ -121,59 +120,61 @@ export async function loadSizes() {
 }
 
 type Size = typeof panelWidth;
-const flat = [listHeight, secondHeight, noteHeight];
-const pixels = [panelWidth, noteWidth];
+export function saveSizes(
+  changes: { pane: Size; next: number; previous: number }[],
+  fail: (e: unknown) => void,
+) {
+  const made = changes.filter(({ next, previous }) => next !== previous);
+  if (!made.length) return;
+  version++;
+  for (const { pane, next } of made) pane.set(next);
+  writes = writes.then(async () => {
+    try {
+      await request("change_settings", {
+        changes: made.map(({ pane: { key, initial }, next }) => ({
+          key,
+          value: next === initial ? undefined : next,
+        })),
+      });
+    } catch (error) {
+      fail(error);
+      void loadSizes().catch(fail);
+    }
+  });
+}
 
-// `also` is the size on the other axis, for a corner. The edges beside it have the keys.
 export function Divider(props: {
   size: Size;
-  also?: Size;
   label: string;
   fail: (e: unknown) => void;
 }) {
   const pane = props.size;
-  const vertical = !flat.includes(pane);
   const second = pane === secondWidth || pane === secondHeight;
-  const note = pane === noteWidth || pane === noteHeight;
+  const vertical = pane !== listHeight && pane !== secondHeight;
+  const panel = pane === panelWidth;
   let handle!: HTMLHRElement;
-  function save(changes: { pane: Size; next: number; previous: number }[]) {
-    const made = changes.filter(({ next, previous }) => next !== previous);
-    if (!made.length) return;
-    version++;
-    for (const { pane, next } of made) pane.set(next);
-    writes = writes.then(async () => {
-      try {
-        await request("change_settings", {
-          changes: made.map(({ pane: { key, initial }, next }) => ({
-            key,
-            value: next === initial ? undefined : next,
-          })),
-        });
-      } catch (error) {
-        props.fail(error);
-        void loadSizes().catch(props.fail);
-      }
-    });
-  }
+  const save = (next: number, previous = pane.value()) =>
+    saveSizes([{ pane, next, previous }], props.fail);
 
-  interface Axis extends ReturnType<typeof measure> {
-    pane: Size;
-    start: number;
-    original: number;
-    next?: number;
-  }
-  let drag: { id: number; axes: Axis[] } | undefined;
+  let drag:
+    | (ReturnType<typeof measure> & {
+        start: number;
+        id: number;
+        original: number;
+        next?: number;
+      })
+    | undefined;
   let frame = 0;
   function finish(commit = false) {
     if (!drag) return;
-    const { axes, id } = drag;
+    const { next, original, id } = drag;
     drag = undefined;
     cancelAnimationFrame(frame);
     frame = 0;
     window.removeEventListener("keydown", cancelOnEscape, true);
     if (handle.hasPointerCapture(id)) handle.releasePointerCapture(id);
-    if (commit) settle(axes);
-    for (const { pane } of axes) pane.show();
+    if (commit && next !== undefined) save(next, original);
+    pane.show();
     // ResizeObserver sees the final width after the next frame callbacks.
     frame = requestAnimationFrame(() => {
       frame = requestAnimationFrame(() => {
@@ -182,28 +183,6 @@ export function Divider(props: {
       });
     });
   }
-  const preview = (axes: Axis[]) =>
-    batch(() => {
-      for (const { pane, next, original } of axes) pane.show(next ?? original);
-    });
-  function settle(axes: Axis[]) {
-    preview(axes);
-    save(
-      axes.map(({ pane, next, original, unit, initial, most }) => {
-        if (next !== undefined && pane === noteHeight) {
-          // The card ends with its text. A pull beyond that is not kept, unless it made
-          // a card lower that was cut off before.
-          const shown = noteOf(handle).offsetHeight;
-          const asked = next * unit;
-          const lower = initial > most - 1 && asked < most;
-          if (asked > shown + 1 && !lower)
-            next =
-              most >= shown ? original : Math.ceil((shown / unit) * 100) / 100;
-        }
-        return { pane, next: next ?? original, previous: original };
-      }),
-    );
-  }
   function cancelOnEscape(e: KeyboardEvent) {
     if (!is(e, "cancel_drag")) return;
     e.preventDefault();
@@ -211,24 +190,15 @@ export function Divider(props: {
     finish();
   }
   onCleanup(() => finish());
-  const axis = (pane: Size, start = 0): Axis => ({
-    pane,
-    start,
-    original: pane.value(),
-    ...measure(handle, pane),
-  });
-  const coordinate = (pane: Size, e: PointerEvent) =>
-    flat.includes(pane) ? e.clientY : e.clientX;
+  const coordinate = (e: PointerEvent) => (vertical ? e.clientX : e.clientY);
   function nudge(direction: number) {
     if (drag) return;
-    const at = axis(pane);
-    const { initial, unit, sign } = at;
-    const step = pixels.includes(pane) ? 10 : 1;
+    const bounds = measure(handle, pane);
+    const { initial, unit, sign } = bounds;
     // The keys go from one whole number to the next.
-    const to = Math.round(initial / unit + sign * direction * step);
-    at.next = move(at, to * unit - initial);
-    settle([at]);
-    pane.show();
+    const to = Math.round(initial / unit + sign * direction * (panel ? 10 : 1));
+    const next = move(bounds, to * unit - initial, panel);
+    if (next !== undefined) save(next);
   }
   const back = () => nudge(-1);
   const on = () => nudge(1);
@@ -242,25 +212,19 @@ export function Divider(props: {
       ref={handle}
       class="divider"
       classList={{
-        panelEdge: pane === panelWidth,
+        panelEdge: panel,
         listEdge: pane === listHeight,
         secondEdge: second,
-        noteEdge: note,
-        flat: note && !vertical && !props.also,
-        corner: !!props.also,
       }}
-      aria-hidden={props.also ? "true" : undefined}
       aria-label={props.label}
       aria-orientation={vertical ? "vertical" : "horizontal"}
       aria-valuenow={pane.value()}
       aria-valuemin={pane.initial === 0 ? 0 : pane.min}
       aria-valuemax={pane.max}
       aria-valuetext={
-        pane.value()
-          ? `${pane.value()}${pixels.includes(pane) ? "px" : "%"}`
-          : "Automatic"
+        pane.value() ? `${pane.value()}${panel ? "px" : "%"}` : "Automatic"
       }
-      tabindex={props.also ? undefined : "0"}
+      tabindex="0"
       onPointerDown={(e) => {
         if (e.button !== 0 || drag) return;
         handle.setPointerCapture(e.pointerId);
@@ -268,19 +232,19 @@ export function Divider(props: {
         frame = 0;
         handle.dataset.dragging = "";
         window.addEventListener("keydown", cancelOnEscape, true);
-        const panes = props.also ? [pane, props.also] : [pane];
         drag = {
           id: e.pointerId,
-          axes: panes.map((pane) => axis(pane, coordinate(pane, e))),
+          original: pane.value(),
+          start: coordinate(e),
+          ...measure(handle, pane),
         };
       }}
       onPointerMove={(e) => {
         if (!drag || !handle.hasPointerCapture(e.pointerId)) return;
-        for (const at of drag.axes)
-          at.next = move(at, at.sign * (coordinate(at.pane, e) - at.start));
+        drag.next = move(drag, drag.sign * (coordinate(e) - drag.start), panel);
         frame ||= requestAnimationFrame(() => {
           frame = 0;
-          if (drag) preview(drag.axes);
+          if (drag) pane.show(drag.next ?? drag.original);
         });
       }}
       onPointerUp={(e) => {
@@ -289,54 +253,20 @@ export function Divider(props: {
       onLostPointerCapture={(e) => {
         if (drag?.id === e.pointerId) finish();
       }}
-      onDblClick={() =>
-        save(
-          [pane, props.also]
-            .filter((pane) => !!pane)
-            .map((pane) => ({
-              pane,
-              next: pane.initial,
-              previous: pane.value(),
-            })),
-        )
-      }
+      onDblClick={() => save(pane.initial)}
       onKeyDown={key}
     />
   );
 }
-
-const noteOf = (handle: Element) =>
-  handle.parentElement?.querySelector(".note") as HTMLElement;
 
 // The size that the divider starts from and its limits here. It grows as the divider goes
 // on, or back with the sign -1.
 function measure(handle: Element, pane: Size) {
   const parent = handle.parentElement;
   if (!parent) throw Error("Missing divider container");
-  const vertical = !flat.includes(pane);
+  const vertical = pane !== listHeight && pane !== secondHeight;
   const second = pane === secondWidth || pane === secondHeight;
   const panel = pane === panelWidth;
-  if (pane === noteHeight) {
-    const card = noteOf(handle);
-    const limit = () => parseFloat(getComputedStyle(card).maxHeight);
-    const unit = innerHeight / 100;
-    const initial = card.offsetHeight;
-    const most = limit();
-    card.style.maxHeight = "var(--card-most)";
-    const max = limit() / unit;
-    card.style.maxHeight = "";
-    // The bar and a line or two.
-    const least = (2 * (parent.parentElement?.clientHeight ?? 0)) / unit;
-    const min = Math.min(max, Math.max(pane.min, least));
-    return { sign: 1, unit, initial, min, max, most };
-  }
-  if (pane === noteWidth) {
-    const widest = getComputedStyle(parent).getPropertyValue("--card-widest");
-    const max = parseFloat(widest);
-    const min = Math.min(max, pane.min);
-    const initial = parent.offsetWidth;
-    return { sign: -1, unit: 1, initial, min, max, most: max };
-  }
   const around =
     pane === splitWidth
       ? parent.previousElementSibling
@@ -354,7 +284,7 @@ function measure(handle: Element, pane: Size) {
     );
     const floor = floors.length ? Math.min(pane.max, ...floors) : 0;
     const min = Math.max(pane.min, floor);
-    return { sign: -1, unit, initial, min, max: pane.max, most: 0 };
+    return { sign: -1, unit, initial, min, max: pane.max };
   }
   const initial = vertical
     ? panel
@@ -386,25 +316,18 @@ function measure(handle: Element, pane: Size) {
       max = Math.min(max, (initial + Math.min(room, rows)) / unit);
     }
   }
-  return { sign: 1, unit, initial, min, max, most: 0 };
+  return { sign: 1, unit, initial, min, max };
 }
 
 // The next size after a drag or a step by that much.
 function move(
-  {
-    pane,
-    initial,
-    unit,
-    min,
-    max,
-  }: ReturnType<typeof measure> & { pane: Size },
+  { initial, unit, min, max }: ReturnType<typeof measure>,
   delta: number,
+  panel: boolean,
 ) {
   const size = Math.max(min, Math.min(max, (initial + delta) / unit));
   // The styles round a percentage to the pixel, so two decimals are exact.
-  const next = pixels.includes(pane)
-    ? Math.round(size)
-    : Math.round(size * 100) / 100;
+  const next = panel ? Math.round(size) : Math.round(size * 100) / 100;
   // At a window limit the edge stays, and the limit is not saved.
   const offset = next * unit - initial;
   return offset * Math.sign(delta) > 0.5 ? next : undefined;
