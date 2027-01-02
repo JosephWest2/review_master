@@ -170,6 +170,11 @@ dialog .windowButtons {
     --bar-inset: 0.35rem;
   }
 }
+@container window (max-width: 33.24rem) {
+  .window-controls .top {
+    --bar-inset: 0.15rem;
+  }
+}
 @container window (max-width: 30.77rem) {
   /* Let search use the full width, in the desktop window below its controls. A
      browser gets the same. */

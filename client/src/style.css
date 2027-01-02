@@ -3169,6 +3169,16 @@ textarea {
   .bar {
     --bar-inset: 0.38rem;
   }
+  /* All of it fits in 360 pixels. */
+  :root .top {
+    --bar-inset: 0.15rem;
+  }
+  .top > .brand {
+    min-width: 2rem;
+  }
+  :root .top .response {
+    min-width: 4rem;
+  }
 }
 
 /* Closed, it shows as many whole lines as its place in the bar has. */

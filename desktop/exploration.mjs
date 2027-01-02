@@ -1055,7 +1055,7 @@ export async function exploration(page, root, env, rvw, pair, { agent, path, lis
   await page.locator("dialog button[type=submit]").click();
   const seen = page.locator(".top .heldLabel");
   await seen.waitFor();
-  for (const width of [640, 400, 620]) {
+  for (const width of [640, 360, 620]) {
     await page.setViewportSize({ width, height: 740 });
     assert.ok(
       await seen.evaluate((label) => {

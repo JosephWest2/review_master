@@ -147,7 +147,7 @@ async function titleInBar(page, agent, { review_id, revision }) {
     await page.evaluate((scale) => {
       document.documentElement.style.setProperty("--interface-scale", scale);
     }, scale);
-    for (const width of [1920, 1280, 920, 760, 640, 540, 400].map((width) => width * scale)) {
+    for (const width of [1920, 1280, 920, 760, 640, 540, 360].map((width) => width * scale)) {
       await page.setViewportSize({ width, height: 720 });
       await barFits(page, `${width} px at ${scale}`);
       assert.ok(await cut(title), `the title is not cut at ${width} px`);
