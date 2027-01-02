@@ -3176,7 +3176,7 @@ textarea {
   .top > .brand {
     min-width: 2rem;
   }
-  :root .top .response {
+  :root .top .response:not(.statusOnly) {
     min-width: 4rem;
   }
 }
