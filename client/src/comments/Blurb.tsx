@@ -352,7 +352,7 @@ export function Blurb(props: {
             when={props.pending && props.lists}
             fallback={
               <span>
-                <Keys id="close" first />
+                <Keys id="close" first writes />
                 Keep draft
               </span>
             }

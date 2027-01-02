@@ -2950,8 +2950,13 @@ Count all three.`,
   await search.fill("not a review");
   assert.equal(await find(".entry").count(), 0);
   assert.equal(await find(".launcher").getByText("Nothing matches").count(), 2);
-  // In a text field only the key that closes there is shown.
-  assert.deepEqual(await button("Back to code").locator("kbd").allTextContents(), ["Esc"]);
+  // The keys on the way back stay when the focus leaves the search field.
+  const way = button("Back to code");
+  const keysBack = async () => [await way.locator("kbd").allTextContents(), await way.boundingBox()];
+  const typing = await keysBack();
+  assert.deepEqual(typing[0], ["Esc", "q"]);
+  await page.getByLabel("Sort reviews").focus();
+  assert.deepEqual(await keysBack(), typing);
   const [back, name] = await Promise.all(
     [button("Back to code"), find(".launcher header .brand")].map((el) => el.boundingBox()),
   );

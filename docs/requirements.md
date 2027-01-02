@@ -70,6 +70,8 @@ A feature that cannot work without setup is justified on this page, and its setu
 - Whatever a person can set about what the window shows, an agent can set too, because agents
   drive the window as a first-class interface
   ([D30](decisions/reading.md#d30-file-filters-in-the-explorer)).
+- A key hint never changes with the focus or the pointer: it shows every key that can work there, also
+  while the focus is in a text field, where a letter is typed.
 
 ## The code renderer
 

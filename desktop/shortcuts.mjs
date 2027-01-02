@@ -123,6 +123,16 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   const press = (key) => page.keyboard.press(key);
   const button = (name, at = page) => at.getByRole("button", { name, exact: true });
   const dialog = (name) => page.getByRole("dialog", { name, exact: true });
+  // The keys on the button that closes a window, and where they stand.
+  const closingKeys = (at) =>
+    button("Close", at)
+      .locator("kbd")
+      .evaluateAll((all) =>
+        all.map((el) => {
+          const { x, y, width } = el.getBoundingClientRect();
+          return [el.textContent, x, y, width].join(" ");
+        }),
+      );
   const gone = (what) => what.waitFor({ state: "hidden" });
   const current = (path, at = page) =>
     at.locator(`.item.current[data-item]`).filter({ hasText: path }).waitFor();
@@ -471,12 +481,23 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
     .focus();
   await press("Space");
   await palette.waitFor();
+  const hint = await closingKeys(palette);
+  assert.deepEqual(
+    hint.map((key) => key.split(" ")[0]),
+    ["F4", "z"],
+  );
+  await palette.getByRole("button", { name: "Change shortcuts" }).focus();
+  assert.deepEqual(await closingKeys(palette), hint);
   await press("F4");
   await gone(palette);
   // Settings opens on its first group again.
   await press("F2");
   await settings.getByRole("group", { name: "Color scheme", exact: true }).waitFor();
+  await search.focus();
+  const inField = await closingKeys(settings);
   await page.locator(".settingsMain").click({ position: { x: 5, y: 5 } });
+  assert.equal(await search.evaluate((el) => el === document.activeElement), false);
+  assert.deepEqual(await closingKeys(settings), inField);
   await press("z");
   await gone(settings);
   await press("F1");
@@ -615,6 +636,10 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   await press("r");
   const answers = page.locator("dialog .option");
   assert.equal(await answers.first().locator("kbd").textContent(), "b");
+  // A letter is always text for the comment here, so none is shown as closing.
+  const respond = page.locator("dialog[open]");
+  assert.match((await closingKeys(respond)).join(), /^F4 [^,]+$/);
+  assert.equal(await button("Close", respond).getAttribute("aria-keyshortcuts"), "F4");
   await press("b");
   assert.equal(await answers.first().getAttribute("aria-pressed"), "true");
   await press("F4");
