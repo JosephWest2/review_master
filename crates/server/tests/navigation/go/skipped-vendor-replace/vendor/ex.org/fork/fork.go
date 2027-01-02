@@ -1,3 +1,0 @@
-package fork
-
-func Find() {}

@@ -1,1 +1,0 @@
-static partial class Constants {}

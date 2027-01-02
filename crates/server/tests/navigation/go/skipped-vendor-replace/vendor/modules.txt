@@ -1,3 +1,0 @@
-# ex.org/d v1.0.0 => ./d
-## explicit
-ex.org/d

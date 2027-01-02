@@ -1,3 +1,0 @@
-package slices
-
-func SortFunc() {}
