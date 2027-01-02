@@ -1,2 +1,0 @@
-function thirteen() {}
-exports = { thirteen };
