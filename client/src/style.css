@@ -720,19 +720,21 @@ header {
 /* The repository, the title and the way back give up their room in this order: the
    title, then the other two. The tag and the buttons keep theirs. */
 .top > .brand {
-  flex: 0 1 auto;
+  flex: 0 999 auto;
   min-width: 2.5rem;
   max-width: max(20%, 9rem);
   font-weight: 500;
 }
 .top h1 {
-  flex: 0 9999 auto;
+  flex: 0 999999 auto;
   padding-inline-start: 0.35rem;
   font-size: 1rem;
   font-weight: 650;
+  position: relative;
+  container-type: scroll-state;
 }
 .top > .link {
-  flex: 0 1 auto;
+  flex: 0 999 auto;
   min-width: 2.5rem;
 }
 .top > .link svg {
@@ -3019,6 +3021,14 @@ textarea {
   .top > .link svg {
     display: block;
   }
+  /* Its revision, and then the answer, are cut before Undo leaves the window. */
+  .top .hold {
+    flex: 0 1 auto;
+    min-width: 10.5rem;
+  }
+  :where(.top .hold) > .cut {
+    min-width: 0;
+  }
 }
 @container window (max-width: 41.85rem) {
   /* Leaves the search field its room. */
@@ -3033,6 +3043,7 @@ textarea {
   }
   /* Keep the answer above Undo on narrow screens. */
   .top .hold {
+    min-width: 5.8rem;
     flex-direction: column;
     align-items: flex-end;
     gap: 0;
@@ -3145,14 +3156,6 @@ textarea {
   .top .badge {
     padding-inline: 0.3rem;
     letter-spacing: 0;
-  }
-  /* The answer is cut before Undo leaves the window. */
-  .top .hold {
-    flex: 0 1 auto;
-    min-width: 5.8rem;
-  }
-  :where(.top .hold) > .cut {
-    min-width: 0;
   }
   .bar {
     --bar-inset: 0.38rem;

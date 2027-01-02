@@ -106,6 +106,20 @@ dialog .windowButtons {
 .window-controls :is(.top, .launcher header) :is(button, input, select, a) {
   app-region: no-drag;
 }
+/* What drags the window gets no pointer, so a tooltip cannot come there. The end of a
+   title that is cut shows the rest. */
+.window-controls .top h1 {
+  align-self: stretch;
+  line-height: var(--header-height);
+}
+@container scroll-state(scrollable: x) {
+  .window-controls .top .rest {
+    position: absolute;
+    inset: 0 0 0 auto;
+    width: min(100%, 4rem);
+    app-region: no-drag;
+  }
+}
 .window-controls dialog {
   inset-block-start: var(--controls-height);
   max-height: min(90vh, 100dvh - var(--controls-height) - 1rem);

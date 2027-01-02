@@ -4367,6 +4367,7 @@ export function App() {
                 {(title) => (
                   <h1 class="cut" title={title()}>
                     {title()}
+                    <span class="rest" />
                   </h1>
                 )}
               </Show>
