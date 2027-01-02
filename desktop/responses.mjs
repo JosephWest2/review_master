@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 // A JSON body read while waiting for a response, or undefined when the client
 // cancelled that request or its page has since gone. The reader replaces lookups
 // all the time, so a response can lose its body after its headers arrive. The

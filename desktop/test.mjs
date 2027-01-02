@@ -2150,9 +2150,23 @@ async function installed(t, part, pages, phase) {
     ],
     items: [{ path: submission.path }],
   });
-  await window.evaluate((w) => w.setContentSize(600, 520));
+  await window.evaluate((w) => w.setContentSize(1100, 520));
   await page.goto(queued.items[0].url);
-  await page.locator(".top h1").filter({ hasText: "Fix queue" }).waitFor();
+  const title = page.locator(".top h1");
+  await title.filter({ hasText: "Fix queue" }).waitFor();
+  // The title drags the window, which gets no tooltip. So the end of one that is cut does
+  // not drag.
+  const end = title.locator(".rest");
+  await end.waitFor({ state: "hidden" });
+  const rename = (to) =>
+    submission.agent("amend", { review_id: queued.review_id, revision: 1, title: to });
+  rename("Fix queue, ".repeat(20));
+  await end.waitFor();
+  const drags = (el) => el.evaluate((el) => getComputedStyle(el).getPropertyValue("app-region"));
+  assert.deepEqual([await drags(title), await drags(end)], ["none", "no-drag"]);
+  rename("Fix queue");
+  await end.waitFor({ state: "hidden" });
+  await window.evaluate((w) => w.setContentSize(600, 520));
   submission.agent("revise", {
     review_id: queued.review_id,
     head: "HEAD",

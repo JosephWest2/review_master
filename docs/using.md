@@ -6,7 +6,7 @@ Press `?` or `Ctrl-Shift-P` anytime to search every command and shortcut (use `�
 
 - Run `rvw .` or `rvw <path>[:line]` to open a repository, plain directory, or file. Pass `--at <rev>` and `--compare <rev>` to pick the snapshot and comparison. Linked worktrees and submodules open as repositories of their own.
 - Run `rvw open [review]` to open the launcher or a specific review. Commands and agent actions start the desktop app automatically.
-- Press `Shift-L` to open the launcher: pending reviews, **Explanations** (repository reading lists), **Resolved** reviews (where you can reopen or close them), and repositories (type a folder path, or click **Open a folder…** in the desktop app).
+- Press `Shift-L`, or click the name of the repository in the top bar, to open the launcher: pending reviews, **Explanations** (repository reading lists), **Resolved** reviews (where you can reopen or close them), and repositories (type a folder path, or click **Open a folder…** in the desktop app).
 - Flag a review in the launcher to find it later; agents do not see flags. New blocking reviews show a notice (`notify.*` settings control which notices appear).
 
 ## Review a change

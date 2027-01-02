@@ -40,9 +40,9 @@ where the eyes already are.
 ## D24: Solid code, a plain header and a curated reading list
 
 **Decision.** Nothing is inserted between lines of code: threads, drafts, questions and annotations are
-markers beside their lines and open over the code. The header is plain: the title, *Blocking* only when
-the review blocks, and the options, with no counters and no sign of whether an agent listens. The
-explorer shows every file. The reading list is curated and never filled from the diff.
+markers beside their lines and open over the code. The header is plain: the repository, the title,
+*Blocking* only when the review blocks, and the options, with no counters and no sign of whether an
+agent listens. The explorer shows every file. The reading list is curated and never filled from the diff.
 
 **Status.** Accepted as built.
 

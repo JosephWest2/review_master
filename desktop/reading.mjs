@@ -133,23 +133,29 @@ async function titleInBar(page, agent, { review_id, revision }) {
     assert.equal(await cut(title), false, `a short title is cut at ${width} px`);
   }
   const long = `${"Weigh the harvest of each basket again, ".repeat(6)}twice`;
+  await page.setViewportSize({ width: 1280, height: 720 });
   await rename(long);
   assert.equal(await title.getAttribute("title"), long);
+  // A part of a pixel is enough to cut the name beside it.
+  const room = await brand.locator(".cut").evaluate((el) => {
+    const text = document.createRange();
+    text.selectNodeContents(el);
+    return el.getBoundingClientRect().width - text.getBoundingClientRect().width;
+  });
+  assert.ok(room >= 0, `a long title takes ${-room} px from the name of the repository`);
   for (const scale of [1, 1.5]) {
     await page.evaluate((scale) => {
       document.documentElement.style.setProperty("--interface-scale", scale);
     }, scale);
-    for (const width of [1920, 1280, 920, 760, 640, 540].map((width) => width * scale)) {
+    for (const width of [1920, 1280, 920, 760, 640, 540, 400].map((width) => width * scale)) {
       await page.setViewportSize({ width, height: 720 });
       await barFits(page, `${width} px at ${scale}`);
       assert.ok(await cut(title), `the title is not cut at ${width} px`);
     }
   }
   await page.evaluate(() => document.documentElement.style.removeProperty("--interface-scale"));
-  await page.setViewportSize({ width: 400, height: 720 });
-  await barFits(page, "400 px");
-  await rename(before);
   await page.setViewportSize({ width: 1280, height: 720 });
+  await rename(before);
 }
 
 // What a person does with a review from an agent: read its notes beside the code,
