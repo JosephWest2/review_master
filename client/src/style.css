@@ -726,7 +726,7 @@ header {
   font-weight: 500;
 }
 /* The title cannot take all of what is missing. This is more than the share of the name. */
-.top > .brand .cut {
+:where(.top > .brand) .cut {
   padding-inline-end: 1px;
 }
 .top h1 {
@@ -740,9 +740,6 @@ header {
 .top > .link {
   flex: 0 999 auto;
   min-width: 2.5rem;
-}
-.top > .link svg {
-  display: none;
 }
 .brand.btn {
   --rest: transparent;
@@ -3017,13 +3014,16 @@ textarea {
     display: none;
   }
 }
-@container window (max-width: 59.08rem) {
-  .feedbackButton:has(.says) .word,
-  .top > .link .cut {
+/* The arrow stands for the words in a narrow window. */
+@container window (width > 59.08rem) {
+  .top > .link svg {
     display: none;
   }
-  .top > .link svg {
-    display: block;
+}
+@container window (max-width: 59.08rem) {
+  .feedbackButton:has(.says) .word,
+  :where(.top > .link) .cut {
+    display: none;
   }
   /* Its revision, and then the answer, are cut before Undo leaves the window. */
   .top .hold {
