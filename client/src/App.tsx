@@ -601,7 +601,12 @@ export function App() {
   const scope = createMemo(() => review()?.scope ?? shot()?.repo ?? "");
   // The button to the launcher, and what the bar names beside it.
   const repository = () => view()?.repository || "rvw";
-  const title = () => (review() ? rev()?.title : shot()?.list_title);
+  const title = () => {
+    if (review()) return rev()?.title;
+    const list = shot()?.list_title;
+    // What a list is called that the reader began.
+    return list === "Reading list" ? undefined : list;
+  };
   const membership = createMemo(() =>
     JSON.stringify([listId(), items().map((i) => [i.id, i.target.path])]),
   );

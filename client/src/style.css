@@ -718,19 +718,16 @@ header {
   font-size: 1rem;
 }
 /* The repository, the title and the way back give up their room in this order: the
-   title, then the other two. The tag and the buttons keep theirs. */
+   title, then the other two. The tag and the buttons keep theirs. The factors are that
+   far apart because a part of a pixel is enough to cut a name. */
 .top > .brand {
   flex: 0 999 auto;
   min-width: 2.5rem;
   max-width: max(20%, 9rem);
   font-weight: 500;
 }
-/* The title cannot take all of what is missing. This is more than the share of the name. */
-:where(.top > .brand) .cut {
-  padding-inline-end: 1px;
-}
 .top h1 {
-  flex: 0 999999 auto;
+  flex: 0 999999999 auto;
   padding-inline-start: 0.35rem;
   font-size: 1rem;
   font-weight: 650;
@@ -3062,6 +3059,9 @@ textarea {
   }
   .top > .brand {
     max-width: 7rem;
+  }
+  .top:has(> h1) > .brand {
+    max-width: 5.5rem;
   }
   .standing {
     --words: 5.5rem;

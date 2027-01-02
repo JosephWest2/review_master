@@ -775,6 +775,9 @@ export async function exploration(page, root, env, rvw, pair, { agent, path, lis
   await page.locator("dialog").getByText("Add item", { exact: true }).click();
   await page.locator(".reading .items").getByText(path, { exact: true }).first().waitFor();
   assert.equal(await toNewer.count(), 0);
+  // Nobody named this list, so the top bar has the repository alone.
+  assert.equal(await page.locator(".top .brand").textContent(), "thread-test");
+  assert.equal(await page.locator(".top h1").count(), 0);
   writeFileSync(join(repo, "extra.txt"), "automatic update");
   await row("extra.txt").waitFor({ timeout: 12000 });
   const git = (...args) => execFileSync("git", args, { cwd: repo, env, encoding: "utf8" }).trim();
