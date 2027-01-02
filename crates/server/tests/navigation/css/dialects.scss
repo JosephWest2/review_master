@@ -1,0 +1,59 @@
+// entry: css.def.dialects
+// a line comment; --gap: 0;
+$prefix: "app-";
+.grid {
+    --gap: #{$space}; // var(--gap)
+    // ^ def gap
+    --#{$prefix}gap: 1rem;
+    //           ^ plain text
+    gap: var(--gap);
+    //         ^ jump gap
+    margin: var(--gap-#{$side});
+    //            ^ plain text
+    @include wide { --wide: 1; }
+    //                ^ def wide
+    order: var(--wide);
+    //           ^ jump wide
+    color: app-var(--gap);
+    //               ^ plain text
+    background: url(https://example.com/a.png); --after: 1; order: var(--after);
+    //                                            ^ def after
+    //                                                                   ^ jump after
+}
+// Bootstrap 6 passes such a map to a mixin.
+$tokens: (
+    --row: 1rem,
+    // ^ def row
+    --cell: calc(var(--row) * 2),
+    // ^ def cell
+    //                 ^ jump row
+    --last: var(--cell)
+    // ^ def last
+    //            ^ jump cell
+);
+.list { order: var(--last); }
+//                   ^ jump last
+@function tokens() {
+    @return (
+        --made: 1px,
+        // ^ def made
+    );
+}
+@each $name, $value in (
+    --each: 1px,
+    // ^ def each
+) { a { order: var(--made) var(--each); } }
+//                   ^ jump made
+//                               ^ jump each
+@container style(
+    --cell: 1rem
+    // ^ plain text
+) {}
+@supports ((--cell: 1rem)) {}
+//             ^ plain text
+@supports not (
+    --cell: 1rem
+    // ^ plain text
+) {}
+@container style(--cell: 1rem) {}
+//                 ^ plain text

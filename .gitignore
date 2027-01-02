@@ -1,0 +1,8 @@
+/target/
+node_modules/
+dist/
+.diagram-check/
+*.log
+.env
+.env.*
+/THIRD-PARTY-NOTICES.txt

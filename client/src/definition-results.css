@@ -1,0 +1,19 @@
+.definitionPanel .results.candidateRows {
+  overflow: auto;
+  overflow-anchor: none;
+}
+.definitionPanel .results button.candidateRow {
+  position: static;
+  display: block;
+  width: 100%;
+  text-align: left;
+  height: auto;
+  padding-inline: 0;
+  border-radius: 0;
+}
+.definitionPanel .candidateRow .declaration {
+  overflow: hidden;
+}
+.definitionPanel .chosen .candidatePath {
+  color: var(--blue);
+}

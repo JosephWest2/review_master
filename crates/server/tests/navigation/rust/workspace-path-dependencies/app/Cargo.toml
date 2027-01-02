@@ -1,0 +1,11 @@
+[package]
+name = "app"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+shapes.workspace = true
+geometry.workspace = true
+tools-impl = { path = "../tools" }
+broken = { path = "../broken" }
+serde = "1"

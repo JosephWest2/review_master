@@ -1,0 +1,48 @@
+[package]
+name = "rvw-intelligence"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Oniguruma, because the pure Rust engine is up to four times slower here.
+syntect = { version = "5.3", default-features = false, features = ["parsing", "regex-onig"] }
+serde = { version = "1", features = ["derive"] }
+toml = "1"
+tree-sitter = "0.26"
+tree-sitter-rust = "0.24"
+tree-sitter-typescript = "0.23"
+tree-sitter-javascript = "0.25"
+tree-sitter-python = "0.25"
+tree-sitter-go = { git = "https://github.com/stefanvanburen/tree-sitter-go", rev = "a3b3fb20850e62e123af057b7579c23427ccf5fc" }
+tree-sitter-c = "0.24"
+tree-sitter-cpp = "0.23"
+tree-sitter-java = "0.23"
+tree-sitter-c-sharp = "0.23"
+tree-sitter-php = "0.24"
+tree-sitter-md = "0.5"
+tree-sitter-json = "0.24"
+tree-sitter-toml-ng = "0.7"
+tree-sitter-yaml = "0.7"
+tree-sitter-html = "0.23"
+tree-sitter-css = "0.25"
+tree-sitter-bash = "0.25"
+tree-sitter-xml = "0.7"
+tree-sitter-containerfile = "0.9"
+tree-sitter-make = "1.1"
+tree-sitter-less = "1"
+tree-sitter-lua = "0.5"
+tree-sitter-hcl = "1.1"
+tree-sitter-proto = "0.6"
+# 0.3.0 does not build: its package omits the queries its source includes.
+tree-sitter-graphql = "=0.2.1"
+tree-sitter-ini = "1.4"
+tree-sitter-fluent = "0.1"
+unicode-ident = "1"
+unicode-normalization = "0.1"
+
+[build-dependencies]
+syntect = { version = "5.3", default-features = false, features = ["parsing", "regex-onig"] }
+two-face = { version = "=0.5.3", default-features = false, features = ["syntect-onig"] }

@@ -1,0 +1,26 @@
+// entry: css.def.interpolation
+.#{$p}--btn:hover { color: red; }
+//       ^ plain text
+.#{$p}#{$q}--btn:hover { color: red; }
+//           ^ plain text
+.#{$p} --btn:hover { color: red; }
+//       ^ plain text
+.#{fn("#{$p}}")}--btn:hover { color: red; }
+//                 ^ plain text
+.#{fn("\"}", '}{')}--btn:hover { color: red; }
+//                    ^ plain text
+.a { --#{$p}--gap: 1rem; margin: var(--#{$p}--gap); }
+//             ^ plain text
+//                                             ^ plain text
+.b { margin: #{$p}var(--size) #{$p} var(--size) #{var(--size)}; }
+//                      ^ plain text
+//                                        ^ jump size
+//                                                      ^ jump size
+.#{$p}{--size:1rem}
+//       ^ def size
+.c{.d{color:#{$p}}--btn:0}
+//                  ^ def btn
+.e { width: #{$p}; --odd: 1; }
+//                   ^ def odd
+.f { margin: var(--btn); }
+//                 ^ jump btn

@@ -1,0 +1,4 @@
+/* entry: css.def.skipped-stylesheet */
+p { color: var(--brand-dark); margin: var(--gap); }
+/*               ^ list dark, other; marked without theme.css */
+/*                                          ^ jump gap; clear without theme.css */

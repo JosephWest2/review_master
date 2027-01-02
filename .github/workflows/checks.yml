@@ -1,0 +1,130 @@
+name: Checks
+
+# The steps shared by the Linux workflow (ci.yml) and the macOS workflow (macos.yml).
+# Concurrency is set by the callers.
+on:
+  workflow_call:
+    inputs:
+      runner:
+        description: Runner label to check on.
+        required: true
+        type: string
+      ref:
+        description: Commit, branch or tag to check. Empty checks the commit that triggered the caller.
+        required: false
+        type: string
+        default: ""
+      save-rust-cache:
+        description: Save the Rust build cache after the run. Only runs on main save it, so pull requests restore main's cache and the repository stays within its cache quota.
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  # The parts run at the same time, each with a build of its own, which takes less time
+  # than waiting for a job that builds for all of them.
+  check:
+    name: ${{ inputs.runner }}, ${{ matrix.part }}
+    runs-on: ${{ inputs.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # desktop/parts.mjs says what is in each part of the desktop tests.
+        part: [checks, desktop 1, desktop 2]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.ref }}
+          lfs: true
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            client/package-lock.json
+            desktop/package-lock.json
+      - run: rustc --version
+      - uses: Swatinem/rust-cache@v2
+        with:
+          # The parts share one key. Only "checks" compiles all that is in it.
+          save-if: ${{ inputs.save-rust-cache && matrix.part == 'checks' }}
+      - run: make lint
+        if: matrix.part == 'checks'
+      - run: make test
+        if: matrix.part == 'checks'
+      - name: Exercise the pre-2.45 transport guard with Ubuntu's Git
+        if: matrix.part == 'checks' && runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          version=$(apt-cache madison git | awk '$3 ~ /^1:2[.]43[.]/ {print $3; exit}')
+          test -n "$version"
+          (
+            cd "$RUNNER_TEMP"
+            apt-get download "git=$version"
+            dpkg-deb -x git_*.deb distro
+          )
+          export PATH="$RUNNER_TEMP/distro/usr/bin:$PATH"
+          git --version
+          cargo test --locked -p rvw-git
+      - run: make build
+      - run: make notices
+      - name: Install X11 test tools
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends xvfb xauth x11-utils
+      - name: Let the packaged Chromium sandbox create its user namespace
+        run: |
+          if [[ $(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || true) == 1 ]]; then
+            # Scope the profile to the tests' private installation directories.
+            parent=$(mktemp -d /tmp/rvw-ci.XXXXXX)
+            profile="$parent/desktop.profile"
+            cat > "$profile" <<PROFILE
+          abi <abi/4.0>,
+          include <tunables/global>
+          profile review-master-test "$parent/rvw-??????/Local Apps/lib/review-master/review-master" flags=(unconfined) {
+            userns,
+          }
+          PROFILE
+            sudo apparmor_parser -a "$profile"
+            echo "RVW_TEST_PARENT=$parent" >> "$GITHUB_ENV"
+          fi
+      - name: Test the packaged desktop application
+        if: matrix.part != 'checks'
+        env:
+          DEBUG: pw:browser
+          PART: ${{ matrix.part }}
+        run: make desktop-test PART="${PART#desktop }"
+      - name: Run the acceptance workflow
+        if: matrix.part == 'checks'
+        env:
+          DEBUG: pw:browser
+        run: make acceptance
+      - name: Rehearse the demo film
+        if: matrix.part == 'checks' && runner.os == 'macOS' && github.event_name != 'pull_request'
+        timeout-minutes: 5
+        run: make demo REHEARSE=1
+      - name: Remove the sandbox profile
+        if: always()
+        run: |
+          if [[ -n ${RVW_TEST_PARENT:-} ]]; then
+            sudo apparmor_parser -R "$RVW_TEST_PARENT/desktop.profile"
+            rm -rf "$RVW_TEST_PARENT"
+          fi
+
+  # The one result to read. It fails when a part failed, was cancelled or was skipped.
+  result:
+    name: ${{ inputs.runner }}
+    needs: check
+    if: always()
+    runs-on: ubuntu-24.04
+    permissions: {}
+    env:
+      RESULT: ${{ needs.check.result }}
+    steps:
+      - run: |
+          echo "The parts together: $RESULT"
+          [[ $RESULT == success ]]

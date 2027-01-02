@@ -1,0 +1,8 @@
+## workspace
+# ex.org/a v1.0.0
+## explicit; go 1.18
+ex.org/a
+# ex.org/b v1.0.0
+## explicit
+ex.org/b
+# ex.org/lib v0.0.0 => ./lib

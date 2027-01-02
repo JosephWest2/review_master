@@ -1,0 +1,10 @@
+# ex.org/a v1.0.0
+## explicit; go 1.18
+ex.org/a
+ex.org/a/gone
+# gopkg.in/b.v2 v2.0.0 => example.com/fork/b v0.1.0
+## explicit
+gopkg.in/b.v2
+# ex.org/c v1.0.0
+## explicit
+ex.org/c
