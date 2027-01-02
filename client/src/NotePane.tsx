@@ -10,10 +10,11 @@ import { noteHeight, noteWidth, saveSizes } from "./Divider";
 
 // Where a person moved the open note to, in the window. Without it the note is at the
 // top right. Each entry has a note of its own, and all of them open there until one is
-// collapsed.
+// collapsed. Without a width of its own it keeps the one it had when it was moved.
 export const [notePlace, setNotePlace] = createSignal<{
   x: number;
   y: number;
+  width: number;
 }>();
 export const noteMoved = () => !!notePlace();
 
@@ -48,8 +49,9 @@ export function NotePane(props: {
       pane.style.left = pane.style.top = "";
       return;
     }
-    const from = (pane.offsetParent as HTMLElement).getBoundingClientRect();
+    const from = (pane.parentElement as HTMLElement).getBoundingClientRect();
     const room = paneRoom(pane);
+    pane.style.setProperty("--moved-width", `${at.width}px`);
     const { offsetWidth, offsetHeight } = pane;
     const x = Math.max(room.left, Math.min(at.x, room.right - offsetWidth));
     const y = Math.max(room.top, Math.min(at.y, room.bottom - offsetHeight));
@@ -89,6 +91,7 @@ export function NotePane(props: {
         setNotePlace({
           x: Math.max(room.left, Math.min(left + dx, room.right - width)),
           y: Math.max(room.top, Math.min(top + dy, room.bottom - height)),
+          width: before?.width ?? width,
         });
       },
       end(commit) {
@@ -153,6 +156,7 @@ export function NotePane(props: {
         setNotePlace({
           x: west ? box.right - pane.offsetWidth : box.left,
           y: north ? box.bottom - pane.offsetHeight : box.top,
+          width: before?.width ?? box.width,
         });
       },
       end(commit) {
@@ -219,7 +223,10 @@ export function NotePane(props: {
     },
     onPointerMove(e: PointerEvent) {
       if (drag?.id !== e.pointerId) return;
-      next = [e.clientX - drag.x, e.clientY - drag.y];
+      const by: [number, number] = [e.clientX - drag.x, e.clientY - drag.y];
+      // The browser can send one for a click too.
+      if (!next && !by[0] && !by[1]) return;
+      next = by;
       frame ||= requestAnimationFrame(() => {
         frame = 0;
         if (drag && next) drag.by(...next);

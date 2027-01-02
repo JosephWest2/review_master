@@ -12,7 +12,7 @@ Press `?` or `Ctrl-Shift-P` anytime to search every command and shortcut (use `�
 ## Review a change
 
 - **Summary** (`i`) explains why the change exists, lets you toggle **Make blocking** / **Make non-blocking**, and opens on the first visit to a review or new revision (`viewer.open_summary`).
-- Step through the reading list with `j` / `k`, and through an item's line ranges with `Shift-J` / `Shift-K` (`b` returns to the current item). Long item notes expand over the code with `Shift-N`; drag the note's left or bottom edge to resize it.
+- Step through the reading list with `j` / `k`, and through an item's line ranges with `Shift-J` / `Shift-K` (`b` returns to the current item). `Shift-N` opens a long item note as a pane over the code: drag its title bar to move it and its edges to resize it. `Shift-N` again takes it back to the top right.
 - Press `x` to check off an item and advance, or `Shift-X` to tick one range. Check-offs mean "read", not approval — agents can see them but cannot change them. Click the eye button to hide or show read items.
 - Click **+** (or run **Add item**) to add a file or lines to the list. Changed files the agent left out appear in **Files**; `x` marks them read locally (invisible to agents), and without a reading list `j` / `k` and `x` move through changed files.
 - Press `r` to **Respond**: pick an answer (click or press `1`–`9`), write a comment, do both, or neither (without an answer, the agent goes by what you wrote and nothing is approved). An agent can also record your response for you. **Undo** cancels the response for 15 seconds (`review.undo_ms`) before delivering it and any held comments to the agent.

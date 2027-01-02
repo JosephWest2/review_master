@@ -177,6 +177,10 @@
   color: var(--muted);
   border-radius: 0;
 }
+/* It must never be the reason that a note needs it. */
+.noteFrame:has(> .measuring) > button {
+  position: absolute;
+}
 .noteFrame.pressable > button {
   --over: transparent;
   --down: transparent;
@@ -276,6 +280,7 @@
 }
 .noteFrame.moved:has(> .expanded:not(.measuring)) {
   right: auto;
+  width: var(--card-width, min(var(--moved-width), var(--card-widest)));
 }
 /* The code needs all of the width here. */
 @container window (max-width: 48rem) {

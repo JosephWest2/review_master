@@ -1035,11 +1035,12 @@ export async function readReview(page, root, env, rvw) {
   await page.mouse.click(place.x + place.width - 1, place.y + place.height - 2);
   await full.waitFor();
   const bar = await page.locator(".noteTitle").boundingBox();
-  const right = bar.x + bar.width - 1;
-  const [above, below] = [bar.y + 1, bar.y + bar.height - 2];
+  const right = bar.x + bar.width - 4;
+  const [above, below] = [bar.y + 3, bar.y + bar.height - 2];
   await full.evaluate((el) => el.scrollTo(0, 90));
   const corner = await page.evaluate(
-    (points) => points.map(([x, y]) => document.elementFromPoint(x, y).textContent),
+    (points) =>
+      points.map(([x, y]) => document.elementFromPoint(x, y).closest("button")?.ariaExpanded),
     [
       [right, above],
       [right, below],
@@ -1047,7 +1048,7 @@ export async function readReview(page, root, env, rvw) {
       [right - 70, below],
     ],
   );
-  assert.deepEqual(corner, Array(4).fill("Collapse"));
+  assert.deepEqual(corner, Array(4).fill("true"));
   const free = await page.evaluate(() => {
     const { left } = document.querySelector(".noteFrame > button").getBoundingClientRect();
     const text = document.createRange();
@@ -1587,6 +1588,10 @@ async function movesNote(page, items) {
   const room = await box(page.locator(".workspace"));
   assert.ok(low.x < 10 && low.y > home.y + 200, JSON.stringify(low));
   assert.ok(low.y + low.height <= room.y + room.height, JSON.stringify(low));
+  // It has its own width, also where its place in the bar has another.
+  await page.setViewportSize({ width: 700, height: 720 });
+  assert.deepEqual(await box(), low);
+  await page.setViewportSize({ width: 1280, height: 720 });
   // Escape takes a move back. The far corner follows the pointer, and the one across from
   // it stands still.
   const corner = [low.x + low.width - 1, low.y + 1];
@@ -1618,6 +1623,15 @@ async function movesNote(page, items) {
   await page.keyboard.press("j");
   await open.getByText("The scale is read").first().waitFor();
   assert.deepEqual(await box(), put);
+  // The page keys are for the code still.
+  await page.locator(".code .source").first().waitFor();
+  const active = await page.locator(".code .row.active").textContent();
+  await page.keyboard.press("PageUp");
+  await page.waitForFunction(
+    (was) => document.querySelector(".code .row.active").textContent !== was,
+    active,
+  );
+  assert.equal(await open.locator(".note").evaluate((el) => el.scrollTop), 0);
   // It stays in a smaller window, and is back where it was in the larger one.
   await page.setViewportSize({ width: 620, height: 400 });
   const small = await box();

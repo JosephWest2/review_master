@@ -73,13 +73,20 @@ export function Note(props: {
   // A pane that was moved shows the short notes too, which fit their place in the bar.
   const pane = () => more() || (!!props.view && noteMoved());
   const open = () => !!props.view && pane();
+  // It was open for the entry before. The keys that move stay with the code then.
+  let came = untrack(() => props.view === true);
   createEffect(() => {
+    if (props.view) return;
+    came = false;
     // It opens at the top right again.
-    if (!props.view) setNotePlace();
+    setNotePlace();
   });
   createEffect(() => {
     if (!open()) return;
-    opens(frame, props.close, { scrolls: ".note", behind: props.unasked });
+    opens(frame, props.close, {
+      scrolls: ".note",
+      behind: props.unasked || came,
+    });
   });
   onMount(() => {
     props.bind({
@@ -193,7 +200,7 @@ export function Note(props: {
       card.scrollTop += (at.top + at.bottom - box.top - box.bottom) / 2;
     }
     card.addEventListener("focusin", focus);
-    card.addEventListener("click", click);
+    frame.addEventListener("click", click);
     onCleanup(() => {
       props.bind();
       window.removeEventListener("resize", sized);
@@ -205,6 +212,7 @@ export function Note(props: {
   return (
     <div
       class="noteFrame"
+      data-area="note"
       classList={{ pressable: more() && !open() }}
       ref={frame}
     >
@@ -220,7 +228,6 @@ export function Note(props: {
       <div
         ref={card}
         class="note"
-        data-area="note"
         tabindex="-1"
         classList={{ expanded: open(), expandable: more() && !open() }}
       >
