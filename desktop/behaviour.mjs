@@ -841,13 +841,14 @@ export async function behaviourSettings(page, root, env, rvw) {
     await active("other.js", 90);
     await press("Alt+ArrowDown");
     await active("z.js", 20);
-    // Where a line stands in the pane. Without one, all that are whole in it.
+    // Where a line stands in the pane. Without one, all that show in it, also in part, as
+    // the first of them can be the one that stays.
     const stands = (line) =>
       find(".code").evaluate((el, line) => {
         const pane = el.getBoundingClientRect();
         const rows = [...el.querySelectorAll(".row")]
           .map((row) => [row.textContent.match(/\((\d+)\);/)?.[1], row.getBoundingClientRect()])
-          .filter(([n, box]) => n && box.top >= pane.top - 1 && box.bottom <= pane.bottom + 1)
+          .filter(([n, box]) => n && box.bottom > pane.top + 1 && box.top < pane.bottom - 1)
           .map(([n, box]) => [Number(n), box.top - pane.top]);
         return line ? rows.find(([n]) => n === line)?.[1] : rows;
       }, line);
