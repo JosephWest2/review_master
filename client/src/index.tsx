@@ -2,6 +2,7 @@ import "./lines.css";
 import { render } from "solid-js/web";
 import { App } from "./App";
 import "./autoscroll";
+import { lastFileIcons } from "./fileIcons";
 import { lastLook, lastStylesheet, lastText } from "./look";
 import { startMotion } from "./motion";
 import "./themes.css";
@@ -14,6 +15,7 @@ import "./window.css";
 lastStylesheet();
 lastLook();
 lastText();
+lastFileIcons();
 startMotion();
 const root = document.getElementById("root");
 // The page asked for the font before this script, so it is here or about to be.

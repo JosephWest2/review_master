@@ -1175,6 +1175,37 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         false,
         false,
     );
+    add(
+        "viewer.file_icons",
+        In("Appearance", "File icons"),
+        TEXT,
+        json!("Symbols"),
+        json!([
+            "Symbols",
+            "Material",
+            "Catppuccin",
+            "Seti",
+            "Outline",
+            "None"
+        ]),
+        "The set of icons beside files and folders. Outline has plain line drawings without colors of their own.",
+        "theme glyph symbol folder explorer tree pictogram",
+        "global",
+        false,
+        false,
+    );
+    add(
+        "viewer.file_icon_colors",
+        In("Appearance", "File icon colors"),
+        TEXT,
+        json!("Scheme"),
+        json!(["Scheme", "Original", "Plain"]),
+        "Scheme gives each icon the color of the color scheme that is nearest to its own. Original has the colors its author chose, and Plain one muted color.",
+        "theme colours colour folder explorer tree monochrome grey gray",
+        "global",
+        false,
+        false,
+    );
     let mut glow = scheme_color("glow");
     glow["choices"] = json!(["Scheme", "Off"]);
     glow["transparent"] = json!("Off");

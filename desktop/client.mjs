@@ -1150,6 +1150,64 @@ async function diffAppearance(page) {
 
 // Exercise the same packaged font files and preferences in both readers.
 // Give every colour of the scheme its own value at once, as an agent would.
+// The sets of file icons and where their colors come from.
+async function fileIcons(page, config) {
+  const sheet = page.locator(".fileSymbols");
+  const fetched = new Set();
+  const listen = (request) => fetched.add(/\/assets\/([a-z]+)-/.exec(request.url())?.[1]);
+  page.on("request", listen);
+  const settled = (icon, expected, same = true) =>
+    page.waitForFunction(
+      ([icon, expected, same]) => {
+        const all = [...document.querySelectorAll(`#file-icon-${icon} [fill]`)];
+        const found = all.map((el) => el.getAttribute("fill")).join(" | ");
+        return all.length && (found === expected) === same;
+      },
+      [icon, expected.join(" | "), same],
+    );
+  const rust = page.locator('.file[data-path="src/plan.rs"] .treeIcon use');
+
+  // Symbols in the colors of One Dark are the default.
+  await settled("rust", ["var(--number)"]);
+  config("set", "viewer.file_icons=Material");
+  // The kinds and the folders have drawings of this set, in the colors of the scheme.
+  await page.locator('.file[data-path="src"] use[href="#file-icon-folder-src"]').waitFor();
+  await settled("python", ["var(--blue)", "var(--type)"]);
+  assert.ok(await rust.evaluate((el) => el.getBBox().width > 0));
+  assert.equal(await sheet.count(), 1);
+  // Another scheme has other colors near them, at once.
+  config("set", "viewer.color_scheme=GitHub Dark");
+  await settled("rust", ["var(--type)"]);
+  config("unset", "viewer.color_scheme");
+  await settled("rust", ["var(--number)"]);
+  // So has a color that a person set.
+  config("set", "viewer.colors.number=#3060ff");
+  await settled("rust", ["var(--number)"], false);
+  config("unset", "viewer.colors.number");
+  config("set", "viewer.file_icon_colors=Original");
+  await settled("python", ["#0288d1", "#fdd835"]);
+  // Two tones of one color stay apart.
+  config("set", "viewer.file_icon_colors=Plain");
+  await settled("python", ["var(--muted)", "color-mix(in oklab, var(--muted) 45%, var(--panel))"]);
+  config("set", "viewer.file_icons=None");
+  await sheet.waitFor({ state: "detached" });
+  assert.equal(await page.locator(".treeIcon").count(), 0);
+  // The name of a file stays as far to the right as that of a folder.
+  const left = (path) =>
+    page
+      .locator(`.file[data-path="${path}"] .cut`)
+      .evaluate((el) => el.getBoundingClientRect().left);
+  assert.ok((await left("src/plan.rs")) > (await left("src")));
+  config("unset", "viewer.file_icons", "viewer.file_icon_colors");
+  await settled("rust", ["var(--number)"]);
+  page.off("request", listen);
+  const sets = ["symbols", "material", "catppuccin", "seti", "outline"];
+  assert.deepEqual(
+    sets.filter((name) => fetched.has(name)),
+    ["material"],
+  );
+}
+
 async function schemeColors(page, config) {
   const colors = JSON.parse(config("schema"))
     .settings.filter((s) => s.key.startsWith("viewer.colors."))
@@ -2064,6 +2122,7 @@ Count all three.`,
   await generatedSettings(page);
   await outsideEdits(page, env, (...args) => run(rvw, ["config", ...args]));
   await schemeColors(page, (...args) => run(rvw, ["config", ...args]));
+  await fileIcons(page, (...args) => run(rvw, ["config", ...args]));
   const settings = page.getByRole("dialog", { name: "Settings", exact: true });
   await button("Policy files changed").click();
   await settings.locator(".warning").filter({ hasText: ".review-master/rubric.md" }).waitFor();

@@ -1,6 +1,7 @@
 import { request } from "./api";
 import { type Colors, cssColor } from "./ColorField";
 import { readSizes } from "./Divider";
+import { applyFileIcons } from "./fileIcons";
 import { applyLook, applyStylesheet, applyText, type Scheme } from "./look";
 import { applyMotion, holdMotion } from "./motion";
 import { Preview } from "./Preview";
@@ -106,6 +107,10 @@ export function appearance(
       );
       if (changed) document.dispatchEvent(new Event("rvw-theme"));
       applyMotion(setting("viewer.motion"));
+      void applyFileIcons(
+        String(setting("viewer.file_icons")),
+        String(setting("viewer.file_icon_colors")),
+      );
       const wrapped = setting("viewer.wrap_lines");
       if (typeof wrapped === "boolean") wrap(wrapped);
       const font = (key: string) => {

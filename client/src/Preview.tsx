@@ -1,4 +1,6 @@
-import { For, type JSX, onCleanup } from "solid-js";
+import { For, type JSX, onCleanup, Show } from "solid-js";
+import { FileIcon } from "./FileIcon";
+import { hasFileIcons } from "./fileIcons";
 
 // One small reader showing every colour that has a setting, and the text and
 // parts of the code view, so that a change is seen beside everything it
@@ -62,6 +64,16 @@ export function Preview() {
           <span class="badge">Warning</span>
           <div style={ink("note")}>● Comment</div>
           <div style={ink("annotation")}>● Agent note</div>
+          <Show when={hasFileIcons()}>
+            <div class="previewIcons">
+              <FileIcon name="src" folder />
+              <For
+                each={["main.rs", "app.ts", "setup.py", "README.md", "a.png"]}
+              >
+                {(name) => <FileIcon name={name} />}
+              </For>
+            </div>
+          </Show>
         </div>
         <pre>
           {line(1, token("comment", "// Check the status"))}
