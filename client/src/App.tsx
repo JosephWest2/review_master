@@ -112,6 +112,7 @@ import { Indexes } from "./Indexes";
 import { Launcher } from "./Launcher";
 import { readNotes } from "./Markdown";
 import { fades } from "./motion";
+import { noteMoved } from "./NotePane";
 import {
   closedAt,
   comeBack,
@@ -465,7 +466,8 @@ export function App() {
     const lines = target?.lines?.length || target?.base_lines?.length;
     setNoteRoom(!lines && !second.shown());
     const opens = behaviour("viewer.expand_notes") && !search.open();
-    setNoteView(opens ? undefined : false);
+    // One that a person opened or moved stays where it is for the next entry.
+    if (noteView() !== true) setNoteView(opens ? undefined : false);
   }
   function fitNote(landed = false) {
     const first = landed && !noteStands;
@@ -1728,7 +1730,7 @@ export function App() {
         pointed,
       });
       setRendered(page);
-      setNoteView(closed ? false : undefined);
+      if (!noteMoved()) setNoteView(closed ? false : undefined);
       uncover(performance.now());
     });
     return true;
@@ -2884,12 +2886,12 @@ export function App() {
     },
     fail,
   );
-  // The card of the note would cover these.
+  // The note would cover these at the top right.
   for (const opens of [second.shown, search.open])
     createEffect(
       on(
         () => !!opens(),
-        (open) => open && setNoteView(false),
+        (open) => open && !noteMoved() && setNoteView(false),
       ),
     );
   const session = agents(
@@ -4780,11 +4782,14 @@ export function App() {
                   <Show when={items().some((item) => item.note)}>
                     <div
                       class="noteSlot"
-                      classList={{ opens: behaviour("viewer.expand_notes") }}
+                      classList={{
+                        opens: behaviour("viewer.expand_notes") && !noteMoved(),
+                      }}
                     >
                       <Show when={current()?.note} keyed>
                         <Note
                           text={current()?.note ?? ""}
+                          name={basename(current()?.target.path ?? "")}
                           events={current()?.note_events}
                           // Under Summary a card that nobody asked for would show only at its edges.
                           view={noteView() ?? (noteRoom() && !summary())}

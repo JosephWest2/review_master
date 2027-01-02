@@ -4,6 +4,7 @@ import {
   createSignal,
   For,
   Index,
+  on,
   onCleanup,
   onMount,
   Show,
@@ -29,17 +30,17 @@ import { behaviour, starting } from "./behaviour";
 import { Count } from "./Count";
 import { tip } from "./commands";
 import { type Thread, within } from "./comments/model";
-import { Divider, noteHeight, noteWidth } from "./Divider";
 import { Heading } from "./Heading";
 import { Icon } from "./Icon";
 import { when, writer } from "./Launcher";
 import { Markdown, type MarkdownEvent, noteEvents } from "./Markdown";
 import { Menu } from "./Menu";
+import { NotePane, noteMoved, paneRoom, setNotePlace } from "./NotePane";
 import { nameTip } from "./nameTip";
 import { Keys, Overlay } from "./Overlay";
 
-// Closed, a note has a place of fixed height in the bar. Open, it is a card that grows
-// from there over the code. Undefined opens it by itself where there is room.
+// Closed, a note has a place of fixed height in the bar. Open, it is a pane over the
+// code, which opens from there. Undefined opens it by itself where there is room.
 export type NoteView = boolean | undefined;
 export interface NoteCard {
   // What the button and its key do.
@@ -49,6 +50,8 @@ export interface NoteCard {
 }
 export function Note(props: {
   text: string;
+  // What the note is about.
+  name: string;
   events?: MarkdownEvent[];
   view: NoteView;
   // It is open without a person asking for it.
@@ -67,14 +70,28 @@ export function Note(props: {
   // selection in the note. A changed text mounts a new Note.
   const events = untrack(() => props.events ?? noteEvents(props.text));
   const [more, setMore] = createSignal(false);
+  // A pane that was moved shows the short notes too, which fit their place in the bar.
+  const pane = () => more() || (!!props.view && noteMoved());
+  const open = () => !!props.view && pane();
+  // It was open for the entry before. The keys that move stay with the code then.
+  let came = untrack(() => props.view === true);
   createEffect(() => {
-    if (!props.view || !more()) return;
-    opens(frame, props.close, { scrolls: ".note", behind: props.unasked });
+    if (props.view) return;
+    came = false;
+    // It opens at the top right again.
+    setNotePlace();
+  });
+  createEffect(() => {
+    if (!open()) return;
+    opens(frame, props.close, {
+      scrolls: ".note",
+      behind: props.unasked || came,
+    });
   });
   onMount(() => {
     props.bind({
       toggle() {
-        if (!more()) return;
+        if (!pane()) return;
         if (props.view) return props.close();
         props.show(true);
         // The keys scroll it.
@@ -83,36 +100,48 @@ export function Note(props: {
       box() {
         measure();
         if (!more()) return;
-        const open = card.classList.contains("expanded");
+        const was = card.classList.contains("expanded");
         card.classList.add("expanded");
-        const box = card.getBoundingClientRect();
-        if (!open) card.classList.remove("expanded");
+        const box = frame.getBoundingClientRect();
+        if (!was) card.classList.remove("expanded");
         return box;
       },
     });
     const slot = card.closest<HTMLElement>(".noteSlot") as HTMLElement;
     const head = slot.parentElement as HTMLElement;
     const body = card.firstElementChild as HTMLElement;
-    // How far down it can be dragged: a few lines of the code stay, also over a
-    // second pane at the bottom.
-    let pane: Element | null = null;
+    // How high it can be: a few lines of the code stay below it, also over a second
+    // pane at the bottom. One that was moved has all of the window.
+    let main: Element | null = null;
     function reach() {
       const { top } = slot.getBoundingClientRect();
-      const bottom = pane?.getBoundingClientRect().bottom;
-      if (bottom)
+      const bottom = main?.getBoundingClientRect().bottom;
+      if (noteMoved()) {
+        const room = paneRoom(frame);
+        slot.style.setProperty("--card-most", `${room.bottom - room.top}px`);
+        slot.style.setProperty("--card-widest", `${room.right - room.left}px`);
+      } else if (bottom)
         slot.style.setProperty(
           "--card-most",
           `max(5rem, ${bottom - top}px - 4rem)`,
         );
     }
     const reaches = new ResizeObserver(reach);
+    createEffect(
+      on(
+        noteMoved,
+        () => {
+          measure();
+        },
+        { defer: true },
+      ),
+    );
     function measure() {
       const now = document.querySelector(".mainPane");
-      if (now && now !== pane) {
-        pane = now;
+      if (now && now !== main) {
+        main = now;
         reaches.observe(now);
       }
-      reach();
       const { paddingTop } = getComputedStyle(card);
       const room = slot.clientHeight - 2 * parseFloat(paddingTop);
       // Its edge can be told from the one of the side panel, and grabbed. A card
@@ -121,19 +150,23 @@ export function Note(props: {
       slot.style.setProperty("--card-widest", `${widest}px`);
       card.style.setProperty("--room", `${room}px`);
       slot.style.setProperty("--slot-height", `${slot.offsetHeight}px`);
+      reach();
       // The buttons must never be the reason that a note needs them. The text can be
       // shorter meanwhile, which would leave the note scrolled less far.
       const { scrollTop } = card;
+      const { left, top } = frame.style;
+      frame.style.left = frame.style.top = "";
       card.classList.add("measuring");
       const hidden =
         !!body.querySelector("[data-diagram], .md-diagram") ||
         body.scrollHeight > body.clientHeight + 1 ||
         body.scrollWidth > body.clientWidth;
       card.classList.remove("measuring");
+      Object.assign(frame.style, { left, top });
       card.scrollTop = scrollTop;
       setMore(hidden);
-      // A narrower window does not open it then.
-      if (!hidden) props.show(false);
+      // A narrower window does not open it then, unless a person did before.
+      if (!hidden && props.unasked) props.show(false);
     }
     function sized() {
       measure();
@@ -151,7 +184,7 @@ export function Note(props: {
     function click({ target, detail }: MouseEvent) {
       if (
         more() &&
-        !props.view &&
+        !open() &&
         !(target as Element).closest("button, a, .md-link") &&
         (detail > 1 || document.getSelection()?.isCollapsed)
       )
@@ -161,19 +194,13 @@ export function Note(props: {
     // scrolled to it by the closed height, so the open note does that again.
     function focus({ target }: FocusEvent) {
       const link = target as Element;
-      if (!more() || props.view || !link.matches("a:focus-visible")) return;
+      if (!more() || open() || !link.matches("a:focus-visible")) return;
       props.show(true);
       const [at, box] = [link, card].map((el) => el.getBoundingClientRect());
       card.scrollTop += (at.top + at.bottom - box.top - box.bottom) / 2;
     }
-    // Who resizes the card wants it, also if it opened by itself.
-    const keep = ({ target }: Event) => {
-      if ((target as Element).matches(".divider")) props.show(true);
-    };
-    frame.addEventListener("pointerdown", keep);
-    frame.addEventListener("keydown", keep);
     card.addEventListener("focusin", focus);
-    card.addEventListener("click", click);
+    frame.addEventListener("click", click);
     onCleanup(() => {
       props.bind();
       window.removeEventListener("resize", sized);
@@ -183,55 +210,48 @@ export function Note(props: {
     });
   });
   return (
-    <div class="noteFrame" ref={frame}>
+    <div
+      class="noteFrame"
+      data-area="note"
+      classList={{ pressable: more() && !open() }}
+      ref={frame}
+    >
+      {/* Only an open note shows these. */}
+      <Show when={pane()}>
+        <NotePane
+          name={props.name}
+          pane={() => frame}
+          keep={() => props.show(true)}
+          fail={props.fail}
+        />
+      </Show>
       <div
         ref={card}
         class="note"
-        data-area="note"
         tabindex="-1"
-        classList={{
-          expanded: !!props.view && more(),
-          "expandable pressable": more() && !props.view,
-        }}
+        classList={{ expanded: open(), expandable: more() && !open() }}
       >
         <Markdown text={props.text} events={events} />
       </div>
-      {/* Beside what scrolls, so that it stays in the corner. */}
-      <Show when={more()}>
+      {/* It is the same one open and closed, and its key too. */}
+      <Show when={pane()}>
         <button
           type="button"
-          aria-expanded={!!props.view}
-          title={
-            props.view
-              ? tip("Back to the bar", "close")
-              : tip("Open the note over the code", "read_note")
-          }
-          onClick={() => props.show(!props.view)}
+          aria-expanded={open()}
+          title={tip(
+            open() ? "Back to the bar" : "Open the note over the code",
+            "read_note",
+          )}
+          onClick={() => props.show(!open())}
         >
-          <Show when={!props.view}>
-            <Keys id="read_note" first />
-          </Show>
+          <Keys id="read_note" first />
           <Icon name="down" />
-          {props.view ? "Collapse" : "Expand"}
+          {/* Both words have the same place, so that the key stays where it is. */}
+          <span class="either">
+            <span inert={open()}>Expand</span>
+            <span inert={!open()}>Collapse</span>
+          </span>
         </button>
-      </Show>
-      <Show when={props.view && more()}>
-        <Divider
-          size={noteHeight}
-          label="Resize the note height"
-          fail={props.fail}
-        />
-        <Divider
-          size={noteWidth}
-          label="Resize the note width"
-          fail={props.fail}
-        />
-        <Divider
-          size={noteWidth}
-          also={noteHeight}
-          label="Resize the note"
-          fail={props.fail}
-        />
       </Show>
     </div>
   );

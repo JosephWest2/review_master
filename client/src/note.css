@@ -1,0 +1,297 @@
+/* The note of a reading list entry: closed, one button in the bar over the code, and open,
+   a pane that can be moved and resized. Its place in the bar is in style.css. */
+
+/* The edges and corners of an open note. They are mostly outside it, and leave its text,
+   its scroll bar and its button alone. */
+.noteEdge {
+  display: none;
+  margin: 0;
+  border: 0;
+  position: absolute;
+  z-index: 2;
+  background: center / 100% 3px no-repeat;
+  touch-action: none;
+  user-select: none;
+}
+.noteEdge:hover,
+.noteEdge:focus-visible,
+.noteEdge:active {
+  background-image: linear-gradient(var(--blue), var(--blue));
+}
+[data-side="n"],
+[data-side="s"] {
+  &.noteEdge {
+    inset: -6px 0.7rem auto;
+    height: 8px;
+    cursor: ns-resize;
+  }
+}
+[data-side="s"].noteEdge {
+  top: auto;
+  bottom: -6px;
+}
+[data-side="e"],
+[data-side="w"] {
+  &.noteEdge {
+    inset: 0.7rem auto 0.7rem -6px;
+    width: 8px;
+    background-size: 3px 100%;
+    cursor: ew-resize;
+  }
+}
+/* Further out, beside the scroll bar. */
+[data-side="e"].noteEdge {
+  left: auto;
+  right: -7px;
+}
+[data-side="nw"].noteEdge {
+  inset: -6px auto auto -6px;
+  width: 1rem;
+  height: 1rem;
+  background: none;
+  border: solid transparent;
+  border-width: 3px 0 0 3px;
+  border-radius: 0.8rem 0 0;
+  cursor: nwse-resize;
+}
+[data-side="ne"].noteEdge {
+  inset: -6px -7px auto auto;
+  width: 1rem;
+  height: 1rem;
+  background: none;
+  border: solid transparent;
+  border-width: 3px 3px 0 0;
+  border-radius: 0 0.8rem 0 0;
+  cursor: nesw-resize;
+}
+[data-side="se"].noteEdge {
+  inset: auto -7px -6px auto;
+  width: 1rem;
+  height: 1rem;
+  background: none;
+  border: solid transparent;
+  border-width: 0 3px 3px 0;
+  border-radius: 0 0 0.8rem;
+  cursor: nwse-resize;
+}
+[data-side="sw"].noteEdge {
+  inset: auto auto -6px -6px;
+  width: 1rem;
+  height: 1rem;
+  background: none;
+  border: solid transparent;
+  border-width: 0 0 3px 3px;
+  border-radius: 0 0 0 0.8rem;
+  cursor: nesw-resize;
+}
+.noteEdge:is(:hover, :active) {
+  border-color: var(--blue);
+}
+.noteTitle {
+  display: none;
+  flex: none;
+  align-items: center;
+  height: var(--note-bar);
+  /* Clear of the button. */
+  padding: 0 12rem 0 1rem;
+  border-bottom: 1px solid var(--line);
+  border-radius: var(--radius) var(--radius) 0 0;
+  color: var(--muted);
+  font-size: 0.93rem;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+.noteTitle:active {
+  cursor: grabbing;
+}
+/* An arrow turns with what it opens. */
+.noteFrame [data-icon] {
+  transition: rotate var(--move) var(--curve);
+}
+.noteFrame :where([aria-expanded="true"]) > [data-icon] {
+  rotate: 180deg;
+}
+.noteFrame {
+  position: absolute;
+  inset: 0 0 auto;
+  /* Over the marks and dividers of the code, and under what opens from it. */
+  z-index: 3;
+  min-height: 100%;
+  display: flex;
+  align-items: start;
+  /* How far inside the card of the code an open one is. */
+  --in: 5px;
+  --beside: var(--in);
+  /* Both of its bars, with the button at one place. */
+  --note-bar: min(var(--slot-height, 100vh), var(--bar-height));
+}
+/* All of the closed bar opens it, and lights up as one. Its text and its button take the
+   colour from here, and ease with it. */
+.noteFrame.pressable {
+  --over: transparent;
+  --down: transparent;
+  color: var(--ink);
+  outline: none;
+  &::before {
+    content: "";
+    position: absolute;
+    inset: 4px;
+    z-index: -1;
+    border-radius: 6px;
+    outline: 2px solid transparent;
+    transition:
+      background-color var(--ease),
+      outline-color var(--ease);
+  }
+  &:hover::before {
+    background-color: var(--hover);
+  }
+  &:active::before {
+    background-color: var(--highlight);
+  }
+  &:has(> button:focus-visible)::before {
+    outline-color: var(--focus);
+  }
+}
+.note {
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
+  align-items: start;
+  padding: 0.65rem 1rem;
+  outline: none;
+}
+.note:not(.expanded) {
+  overflow: clip;
+}
+.note > div {
+  flex: 1;
+  min-width: 0;
+}
+.noteFrame > button {
+  flex: none;
+  height: var(--note-bar);
+  padding: 0 1rem;
+  font-size: 0.85rem;
+  color: var(--muted);
+  border-radius: 0;
+}
+/* It must never be the reason that a note needs it. */
+.noteFrame:has(> .measuring) > button {
+  position: absolute;
+}
+.noteFrame.pressable > button {
+  --over: transparent;
+  --down: transparent;
+  outline: none;
+}
+.either {
+  display: inline-grid;
+  text-align: left;
+  > * {
+    grid-area: 1 / 1;
+  }
+  > [inert] {
+    visibility: hidden;
+  }
+}
+/* The slot has it too, to tell the code how far down a note can reach. A higher one
+   than usual leaves the bars and a few lines of code in a low window. So does one
+   that was resized, which can go down further. */
+.noteSlot {
+  --card-most: calc(100vh - 13.5rem);
+}
+.noteSlot,
+.noteFrame:has(> .expanded) {
+  max-height: var(
+    --card-height,
+    min(var(--note-height, 40vh), max(40vh, 100vh - 13.5rem))
+  );
+}
+/* Open, it is a pane over the code, with its title bar above the text. */
+.noteFrame:has(> .expanded:not(.measuring)) {
+  inset: var(--in) var(--beside) auto auto;
+  flex-direction: column;
+  align-items: stretch;
+  width: var(--card-width, calc(100% - var(--beside)));
+  min-width: min(18.5rem, 100vw - 1rem);
+  min-height: 0;
+  --note-bar: calc(
+    min(var(--slot-height, 100vh), var(--bar-height)) -
+    2 *
+    var(--in)
+  );
+  background: var(--raised);
+  border-radius: var(--radius);
+  /* The line takes no room, which would move the button when it opens. */
+  box-shadow:
+    0 0 0 1px var(--edge),
+    0 16px 58px #0009;
+  > .noteTitle {
+    display: flex;
+  }
+  /* It keeps the words where they were in the bar, and the corner of the pane. */
+  > button {
+    position: absolute;
+    inset: 0 0 auto auto;
+    z-index: 3;
+    padding-right: calc(1rem - var(--beside));
+    border-radius: 0 var(--radius) 0 0;
+  }
+  > .noteEdge {
+    display: block;
+  }
+  > .note {
+    flex: 0 1 auto;
+    min-height: 0;
+  }
+}
+@container window (width < 60rem) {
+  .noteFrame:has(> .expanded:not(.measuring)) {
+    width: var(--card-width, calc(100% - 2 * var(--beside)));
+  }
+}
+/* The last line in view fades while there are more below it, so that it is not
+   cut in half. The fade takes no room: a note that grew while a key scrolls it
+   would stop before its end. */
+.note.expanded {
+  container-type: scroll-state;
+}
+/* A diagram is drawn later, and must not make the pane grow then. One from left to
+   right gets the room of the lowest, because most are low. */
+.noteFrame:has(> .expanded [data-diagram="tall"]) {
+  height: var(--card-height, var(--note-height, 40vh));
+}
+.note.expanded [data-diagram="wide"]:not(details > *) {
+  min-height: 8.4rem;
+}
+@container scroll-state(scrollable: bottom) {
+  .note.expanded > div::after {
+    content: "";
+    display: block;
+    position: sticky;
+    bottom: -0.65rem;
+    height: 1.7rem;
+    margin-top: -1.7rem;
+    background: linear-gradient(transparent, var(--raised));
+    pointer-events: none;
+  }
+}
+.noteFrame.moved:has(> .expanded:not(.measuring)) {
+  right: auto;
+  width: var(--card-width, min(var(--moved-width), var(--card-widest)));
+}
+/* The code needs all of the width here. */
+@container window (max-width: 48rem) {
+  .noteFrame {
+    --beside: 0px;
+  }
+  /* An edge can be at that of the window. */
+  :is([data-side="w"], [data-side="nw"], [data-side="sw"]).noteEdge {
+    left: 0;
+  }
+  :is([data-side="e"], [data-side="ne"], [data-side="se"]).noteEdge {
+    right: -3px;
+  }
+}

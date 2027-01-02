@@ -154,7 +154,8 @@ export async function fileNotes(page, review, window) {
     await folded();
     await text.click();
     await expanded();
-    assert.deepEqual(await position(), before);
+    // Its text comes below the title bar. The code stays.
+    assert.deepEqual((await position()).slice(1), before.slice(1));
     // A click in the open card is for its text. Only the button and the keys close it.
     const word = bar.locator("li").nth(2);
     const marked = () => page.evaluate(() => getSelection().toString().trim());
@@ -178,11 +179,10 @@ export async function fileNotes(page, review, window) {
     await page.keyboard.press("Escape");
     await folded();
     assert.deepEqual(await position(), before);
-    // A double click on the closed one opens it, and still marks the word.
+    // A double click on the closed one opens it too.
     await text.dblclick();
     await expanded();
-    assert.equal(await marked(), "counts");
-    await page.evaluate(() => getSelection().removeAllRanges());
+    assert.equal(await page.locator(".noteFrame.moved").count(), 0);
     await page.keyboard.press("Escape");
     await folded();
     // It opens in the next frame.
@@ -394,6 +394,27 @@ export async function fileNotes(page, review, window) {
     await open("rows");
     await table.locator("tr").nth(1).waitFor();
     await expanded();
+    // A note that a person opened is open for the next entries too, and leaves the page
+    // keys to the code there.
+    await open("long");
+    await expanded();
+    for (const shown of [folded, expanded]) {
+      await page.keyboard.press("Shift+n");
+      await shown();
+    }
+    await page.keyboard.press("j");
+    await fits();
+    await page.keyboard.press("k");
+    await expanded();
+    await page.locator('.code[aria-label="counts.ts"] .source').first().waitFor();
+    const active = () => document.querySelector(".code .row.active")?.id;
+    const stood = await page.evaluate(active);
+    await page.keyboard.press("PageDown");
+    await page.waitForFunction(
+      (row) => document.querySelector(".code .row.active")?.id !== row,
+      stood,
+    );
+    assert.equal(await bar.evaluate((el) => el.scrollTop), 0);
     await open("inline");
     const inline = bar.locator("li code");
     await inline.waitFor();
@@ -443,13 +464,14 @@ export async function fileNotes(page, review, window) {
     const zoomed = await position();
     await toggle.click();
     await expanded();
-    assert.deepEqual(await position(), zoomed);
+    assert.deepEqual((await position()).slice(1), zoomed.slice(1));
     await page.evaluate(() => {
       document.documentElement.style.zoom = "";
     });
     await fits();
+    // It is open still where it does not fit again.
     await resize(320);
-    await folded();
+    await expanded();
   } finally {
     await resize(...(window ? original : [original.width, original.height]));
   }

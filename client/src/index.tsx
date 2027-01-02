@@ -6,6 +6,7 @@ import { lastLook, lastStylesheet, lastText } from "./look";
 import { startMotion } from "./motion";
 import "./themes.css";
 import "./style.css";
+import "./note.css";
 import "./settings.css";
 import "./preview.css";
 import "./parts.css";

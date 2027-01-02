@@ -60,8 +60,8 @@ main[data-second="right"] {
   /* In a low window its bar and about six lines, while the code keeps a third. */
   min-height: min(12.8rem, 67%);
 }
-/* There the card of a note gives way too. In a higher window it keeps its height. */
-main[data-second="bottom"] :is(.noteSlot, .note.expanded) {
+/* There the open note gives way too. In a higher window it keeps its height. */
+main[data-second="bottom"] :is(.noteSlot, .noteFrame:has(> .expanded)) {
   max-height: var(
     --card-height,
     min(var(--note-height, 40vh), max(5rem, 100vh - 28rem))

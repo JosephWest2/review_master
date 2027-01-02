@@ -1526,179 +1526,12 @@ main {
     max-width: none;
   }
 }
-.noteFrame {
-  position: absolute;
-  inset: 0 0 auto;
-  /* Over the marks and dividers of the code, and under what opens from it. */
-  z-index: 3;
-  min-height: 100%;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  --collapse: 7.6rem;
-  /* How far inside the card of the code an open one is. */
-  --in: 5px;
-  --beside: var(--in);
-}
-/* All of the closed bar opens it, and lights up as one. */
-.noteFrame:has(> .expandable)::before {
-  content: "";
-  position: absolute;
-  inset: 4px;
-  z-index: -1;
-  border-radius: 6px;
-}
-.noteFrame:has(> .expandable):hover::before {
-  background: var(--hover);
-}
-.note {
-  min-width: 0;
-  overflow: auto;
-  align-items: start;
-  padding: 0.65rem 1rem;
-  color: var(--ink);
-  outline: none;
-}
-/* The slot has it too, to tell the code how far down a card can reach. A higher one
-   than usual leaves the bars and a few lines of code in a low window. So does one
-   that was dragged, which can go down further. */
-.noteSlot {
-  --card-most: calc(100vh - 13.5rem);
-}
-.noteSlot,
-.note.expanded {
-  max-height: var(
-    --card-height,
-    min(var(--note-height, 40vh), max(40vh, 100vh - 13.5rem))
-  );
-}
-.note.expanded {
-  background: var(--raised);
-  border-radius: var(--radius);
-  /* The line takes no room, which would move the text when it opens. */
-  box-shadow:
-    0 0 0 1px var(--edge),
-    0 16px 58px #0009;
-}
-.note.expandable,
-.noteFrame > button {
-  --over: transparent;
-  --down: transparent;
-}
-.note:not(.expanded) {
-  overflow: clip;
-}
-/* In the closed bar and in the corner of the open card, which it fills. There it is
-   over the edges and the scroll bar, which begins below it, and the text keeps clear. */
-.noteFrame > button {
-  min-height: var(--slot-height, var(--bar-height));
-  padding: 0 1rem;
-  font-size: 0.85rem;
-  color: var(--muted);
-  white-space: nowrap;
-  border-radius: 0;
-  outline-offset: -6px;
-}
-.noteFrame > button[aria-expanded="true"] {
-  --rest: var(--raised);
-  --over: var(--hover-here);
-  --down: var(--press-here);
-  position: absolute;
-  inset: 0 0 auto auto;
-  z-index: 3;
-  /* Its words stay where they were in the bar. */
-  width: calc(var(--collapse) - 2 * var(--in));
-  min-height: calc(var(--slot-height, var(--bar-height)) - 2 * var(--in));
-  padding: 0;
-  border-radius: 0 var(--radius) 0 0;
-}
-/* It has the corner of the bar too, around the card. */
-.noteFrame > button[aria-expanded="true"]::before {
-  content: "";
-  position: absolute;
-  inset: calc(-1 * var(--in));
-}
-.note > div {
-  flex: 1;
-  min-width: 0;
-  margin: var(--up, 0) 0 0 var(--back, 0);
-}
-/* The last line in view fades while there are more below it, so that it is not
-   cut in half. The fade takes no room: a note that grew while a key scrolls it
-   would stop before its end. */
-.note.expanded {
-  container-type: scroll-state;
-  /* These would override the look of the scroll bar below. */
-  scrollbar-width: auto;
-  scrollbar-color: auto;
-}
-/* A diagram is drawn later, and must not make the card grow then. One from left to
-   right gets the room of the lowest, because most are low. */
-.note.expanded:has([data-diagram="tall"]) {
-  height: var(--card-height, var(--note-height, 40vh));
-}
-.note.expanded [data-diagram="wide"]:not(details > *) {
-  min-height: 8.4rem;
-}
-.note.expanded::-webkit-scrollbar {
-  width: 0.75rem;
-  height: 0.75rem;
-}
-.note.expanded::-webkit-scrollbar-track:vertical {
-  margin-top: var(--slot-height, var(--bar-height));
-}
-.note.expanded::-webkit-scrollbar-thumb {
-  background: var(--thumb) content-box;
-  border: solid transparent;
-  border-width: 0 2px;
-}
-.note.expanded:not(.measuring) {
-  padding-right: calc(var(--collapse) + 0.6rem);
-  /* The text stays where it was in the bar. */
-  --up: calc(-1 * var(--in));
-}
-@container window (width < 60rem) {
-  .note.expanded:not(.measuring) {
-    --back: calc(-1 * var(--beside));
-  }
-}
-@container scroll-state(scrollable: bottom) {
-  .note.expanded > div::after {
-    content: "";
-    display: block;
-    position: sticky;
-    bottom: -0.65rem;
-    height: 1.7rem;
-    margin-top: -1.7rem;
-    background: linear-gradient(transparent, var(--raised));
-    pointer-events: none;
-  }
-}
-/* The button must never be the reason that a note needs it. */
-.note:is(.expanded, .measuring) {
-  grid-column: 1 / -1;
-  grid-row: 1;
-}
-/* A width of its own goes over the bar too. */
-.noteFrame:has(> .expanded:not(.measuring)) {
-  inset: var(--in) var(--beside) auto auto;
-  border-radius: var(--radius);
-  width: var(--card-width, calc(100% - var(--beside)));
-}
-@container window (width < 60rem) {
-  .noteFrame:has(> .expanded:not(.measuring)) {
-    width: var(--card-width, calc(100% - 2 * var(--beside)));
-  }
-}
 /* An arrow turns with what it opens. */
-[data-icon="arrow"],
-.noteFrame [data-icon] {
+[data-icon="arrow"] {
   transition: rotate var(--move) var(--curve);
 }
 [aria-expanded="true"] > [data-icon="arrow"] {
   rotate: 90deg;
-}
-.noteFrame :where([aria-expanded="true"]) > [data-icon] {
-  rotate: 180deg;
 }
 .empty {
   outline-offset: 0.4rem;
@@ -1760,41 +1593,6 @@ main {
 }
 .listEdge:where(:hover, :focus-visible, :active) {
   background-size: 100% 3px;
-}
-/* The edges of an open note. They leave the scroll bars at the right alone. */
-.divider.noteEdge {
-  inset: 0 auto 0.8rem -4px;
-  background-image: none;
-}
-.divider.noteEdge.flat {
-  inset: auto 1rem -4px 0.8rem;
-  width: auto;
-  height: 8px;
-  cursor: row-resize;
-}
-.divider.noteEdge.corner {
-  inset: auto auto -4px -4px;
-  width: 1.1rem;
-  height: 1.1rem;
-  cursor: nesw-resize;
-}
-/* There the card reaches the edge of the window. */
-@container window (width < 60rem) {
-  .divider.noteEdge:not(.flat) {
-    left: 0;
-  }
-}
-.divider.noteEdge:where(:hover, :focus-visible, :active) {
-  background-image: linear-gradient(var(--blue), var(--blue));
-}
-.divider.flat:where(:hover, :focus-visible, :active) {
-  background-size: 100% 3px;
-}
-.divider.corner:where(:hover, :active) {
-  background: none;
-  border: solid var(--blue);
-  border-width: 0 0 3px 3px;
-  border-bottom-left-radius: 0.8rem;
 }
 /* Compute the gutter once in the line-number font. Use the same pixel
    limit for the guide and both cells, leaving 5rem of text after padding. */
@@ -3108,9 +2906,6 @@ textarea {
   .workspace {
     --taken: 0px;
     padding-inline: 0;
-  }
-  .noteFrame {
-    --beside: 0px;
   }
 }
 @container window (max-width: 33.24rem) {

@@ -893,6 +893,7 @@ export async function readReview(page, root, env, rvw) {
   await page.keyboard.press("Shift+n");
   await noteButton("Collapse").waitFor();
   // So does what they resize, although it opened by itself.
+  await page.keyboard.press("Shift+n");
   await page.setViewportSize({ width: 1280, height: 720 });
   await page.keyboard.press("k");
   await at("store/count.txt", "line 60");
@@ -992,10 +993,10 @@ export async function readReview(page, root, env, rvw) {
     assert.deepEqual(places[0], places[1], `at ${width} px`);
   }
   await page.setViewportSize({ width: 1280, height: 720 });
-  // A long note is a card over the code, which stays where it was for a short one.
+  // A long note is a pane over the code, which stays where it was for a short one.
   const heights = () =>
     page.evaluate(() => [
-      document.querySelector(".note").offsetHeight,
+      document.querySelector(".noteFrame").offsetHeight,
       document.querySelector(".code").getBoundingClientRect().top,
     ]);
   const [closed, top] = await heights();
@@ -1006,9 +1007,10 @@ export async function readReview(page, root, env, rvw) {
   assert.equal(same, top);
   const lengths = submit("A long and a short note", [
     { path: "store/count.txt", note: long },
-    { path: "basket/count.txt", note: "Some words of a note. ".repeat(10) },
+    { path: "basket/count.txt", note: "Some words of a note. ".repeat(13) },
   ]);
   await resizesNote(page, lengths.items[0].url);
+  await movesNote(page, review.items);
   agent("withdraw", { review_id: lengths.review_id });
   await page.goto(review.items[1].url);
   await page.locator(".note.expanded").waitFor();
@@ -1027,15 +1029,18 @@ export async function readReview(page, root, env, rvw) {
     await button(shown ? "Collapse" : "Expand").waitFor();
     await focused(shown ? ".note" : ".code");
   }
-  // All of the closed bar opens it, up to the corner of the window. Collapse fills that
-  // corner of the card, over its edges, also while the note is scrolled.
+  // All of the closed bar opens it. Collapse fills the corner of the pane, over its edges,
+  // also while the note is scrolled, and the text has the full width below it.
   const place = await page.locator(".noteSlot").boundingBox();
-  const right = place.x + place.width - 1;
-  const [above, below] = [place.y + 1, place.y + place.height - 2];
-  await page.mouse.click(right, below);
+  await page.mouse.click(place.x + place.width - 1, place.y + place.height - 2);
+  await full.waitFor();
+  const bar = await page.locator(".noteTitle").boundingBox();
+  const right = bar.x + bar.width - 4;
+  const [above, below] = [bar.y + 3, bar.y + bar.height - 2];
   await full.evaluate((el) => el.scrollTo(0, 90));
   const corner = await page.evaluate(
-    (points) => points.map(([x, y]) => document.elementFromPoint(x, y).textContent),
+    (points) =>
+      points.map(([x, y]) => document.elementFromPoint(x, y).closest("button")?.ariaExpanded),
     [
       [right, above],
       [right, below],
@@ -1043,16 +1048,16 @@ export async function readReview(page, root, env, rvw) {
       [right - 70, below],
     ],
   );
-  assert.deepEqual(corner, Array(4).fill("Collapse"));
+  assert.deepEqual(corner, Array(4).fill("true"));
   const free = await page.evaluate(() => {
     const { left } = document.querySelector(".noteFrame > button").getBoundingClientRect();
     const text = document.createRange();
     text.selectNodeContents(document.querySelector(".note > div"));
-    return [...text.getClientRects()].every((ink) => ink.right <= left);
+    return [...text.getClientRects()].some((ink) => ink.right > left + 20);
   });
-  assert.ok(free, "the text runs under the button");
+  assert.ok(free, "the text leaves a strip under the button empty");
   // A click on the text at the top is for the text.
-  await page.mouse.click(place.x + 40, above + 12);
+  await page.mouse.click(place.x + 40, below + 14);
   await button("Collapse").waitFor();
   await page.mouse.click(right, above);
   await button("Expand").waitFor();
@@ -1373,7 +1378,7 @@ export async function readReview(page, root, env, rvw) {
 
 // The edges of an open note follow the pointer, over code that stays where it is.
 async function resizesNote(page, lengths) {
-  const note = page.locator(".note.expanded");
+  const note = page.locator(".noteFrame:has(> .expanded)");
   const edge = (label) => page.getByRole("separator", { name: label, exact: true });
   const [lower, left] = [edge("Resize the note height"), edge("Resize the note width")];
   const code = () =>
@@ -1417,7 +1422,8 @@ async function resizesNote(page, lengths) {
   await page.reload();
   // The sizes of the edges are read after the page.
   await page.waitForFunction(
-    (left) => document.querySelector(".note.expanded")?.getBoundingClientRect().left === left,
+    (left) =>
+      document.querySelector(".noteFrame:has(> .expanded)")?.getBoundingClientRect().left === left,
     kept.left,
   );
   assert.deepEqual(await size(), kept);
@@ -1440,7 +1446,7 @@ async function resizesNote(page, lengths) {
   await page.keyboard.press("Escape");
   await page.mouse.up();
   await page.setViewportSize(usual);
-  // The widest card leaves its edge beside that of the side panel.
+  // The widest note leaves its edge beside that of the side panel.
   await page.mouse.move(start.left, kept.bottom - 60);
   await page.mouse.down();
   await page.mouse.move(0, kept.bottom - 60);
@@ -1455,7 +1461,7 @@ async function resizesNote(page, lengths) {
 
 // A short note ends with its text. A pull beyond that leaves the height for the others.
 async function keepsNoteHeight(page, url) {
-  const note = page.locator(".note.expanded");
+  const note = page.locator(".noteFrame:has(> .expanded)");
   const size = async () => {
     await frames(page);
     const { x, y, width, height } = await note.boundingBox();
@@ -1480,7 +1486,8 @@ async function keepsNoteHeight(page, url) {
   await note.waitFor();
   for (const kept of [undefined, 60]) {
     await change(page, "viewer.note_card_height", kept);
-    if (kept) await page.waitForFunction(() => document.querySelector(".note").offsetHeight > 400);
+    if (kept)
+      await page.waitForFunction(() => document.querySelector(".noteFrame").offsetHeight > 400);
     for (const [dx, dy] of [
       [-60, 3],
       [-60, -3],
@@ -1498,7 +1505,7 @@ async function keepsNoteHeight(page, url) {
     }
     await change(page, "viewer.note_card_width");
     await page.waitForFunction(() => {
-      const { offsetWidth } = document.querySelector(".note");
+      const { offsetWidth } = document.querySelector(".noteFrame");
       return offsetWidth === document.querySelector(".noteSlot").offsetWidth - 5;
     });
   }
@@ -1511,8 +1518,131 @@ async function keepsNoteHeight(page, url) {
   };
   await lower(0, -20);
   await change(page, "viewer.note_card_height", 25);
-  await page.waitForFunction(() => document.querySelector(".note").offsetHeight === 180);
+  await page.waitForFunction(() => document.querySelector(".noteFrame").offsetHeight === 180);
   await lower(-300, -10);
   await change(page, "viewer.note_card_width");
   await change(page, "viewer.note_card_height");
+}
+
+// The closed bar is one button. Open, the note is a pane that stays where it was put, until
+// it is collapsed.
+async function movesNote(page, items) {
+  const pane = page.locator(".noteFrame");
+  const open = page.locator(".noteFrame:has(> .expanded)");
+  const title = page.locator(".noteTitle");
+  const box = async (at = pane) => {
+    await frames(page);
+    const { x, y, width, height } = await at.boundingBox();
+    return { x, y, width, height };
+  };
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  await page.goto(items[1].url);
+  await open.waitFor();
+  await page.locator(".code .source").first().waitFor();
+  await page.keyboard.press("Shift+n");
+  await button("Expand").waitFor();
+  // All of it lights up from either end, and the key stays what and where it is.
+  const look = () =>
+    pane.evaluate((el) => {
+      const color = (node, part) => {
+        const { color, backgroundColor } = getComputedStyle(node, part);
+        return [color, backgroundColor];
+      };
+      const parts = [...el.querySelectorAll(".note p, button, kbd")];
+      return [color(el, "::before"), ...parts.map((node) => color(node))];
+    });
+  const closed = await box();
+  const looks = [];
+  for (const x of [closed.x + 30, closed.x + closed.width - 30]) {
+    await page.mouse.move(closed.x + closed.width / 2, 600);
+    await frames(page);
+    looks.push(await look());
+    await page.mouse.move(x, closed.y + 15);
+    await frames(page);
+    looks.push(await look());
+  }
+  const [rest, left, again, right] = looks;
+  assert.notDeepEqual(left, rest);
+  assert.deepEqual([right, again], [left, rest]);
+  const key = page.locator(".noteFrame kbd");
+  const [hint, at] = [await key.textContent(), await box(key)];
+  await page.keyboard.press("Shift+n");
+  const home = await box(open);
+  assert.deepEqual([await key.textContent(), await box(key)], [hint, at]);
+
+  // The title bar moves it from the first pixel on, and stops at the window's bars.
+  const grip = await box(title);
+  const from = [grip.x + 40, grip.y + 8];
+  await page.mouse.move(...from);
+  await page.mouse.down();
+  for (const [dx, dy] of [
+    [-1, 0],
+    [-200, 90],
+  ]) {
+    await page.mouse.move(from[0] + dx, from[1] + dy);
+    assert.deepEqual(await box(), { ...home, x: home.x + dx, y: home.y + dy });
+  }
+  await page.mouse.move(0, 720);
+  await page.mouse.up();
+  const low = await box();
+  const room = await box(page.locator(".workspace"));
+  assert.ok(low.x < 10 && low.y > home.y + 200, JSON.stringify(low));
+  assert.ok(low.y + low.height <= room.y + room.height, JSON.stringify(low));
+  // It has its own width, also where its place in the bar has another.
+  await page.setViewportSize({ width: 700, height: 720 });
+  assert.deepEqual(await box(), low);
+  await page.setViewportSize({ width: 1280, height: 720 });
+  // Escape takes a move back. The far corner follows the pointer, and the one across from
+  // it stands still.
+  const corner = [low.x + low.width - 1, low.y + 1];
+  for (const taken of [true, false]) {
+    await page.mouse.move(...corner);
+    await page.mouse.down();
+    await page.mouse.move(corner[0] + 120, corner[1] - 50);
+    const now = await box();
+    assert.ok(Math.abs(now.width - low.width - 120) <= 1, JSON.stringify(now));
+    assert.ok(Math.abs(now.y - low.y + 50) <= 1, JSON.stringify(now));
+    assert.ok(Math.abs(now.y + now.height - low.y - low.height) <= 1, JSON.stringify(now));
+    if (taken) await page.keyboard.press("Escape");
+    await page.mouse.up();
+    if (taken) assert.deepEqual(await box(), low);
+  }
+  // Its text can be marked, and the code beside it can be used. It stays open.
+  const word = open.locator("p").first();
+  await word.dblclick({ position: { x: 10, y: 8 } });
+  assert.equal(await page.evaluate(() => getSelection().toString().trim()), "The");
+  const row = page.locator(".code .row").filter({ hasText: "line 84" });
+  await row.click({ position: { x: 300, y: 5 } });
+  await page.locator(".code .row.active").filter({ hasText: "line 84" }).waitFor();
+  const put = await box(open);
+  // The next entry shows its note there, also one line of it.
+  await page.keyboard.press("k");
+  await open.getByText("One line.").waitFor();
+  const short = await box();
+  assert.deepEqual([short.x, short.y, short.width], [put.x, put.y, put.width]);
+  await page.keyboard.press("j");
+  await open.getByText("The scale is read").first().waitFor();
+  assert.deepEqual(await box(), put);
+  // It stays in a smaller window, and is back where it was in the larger one.
+  await page.setViewportSize({ width: 620, height: 400 });
+  const small = await box();
+  const less = await box(page.locator(".workspace"));
+  assert.ok(small.y >= less.y && small.x + small.width <= 620, JSON.stringify(small));
+  assert.ok(small.y + small.height <= less.y + less.height, JSON.stringify(small));
+  await page.setViewportSize({ width: 1280, height: 720 });
+  assert.deepEqual(await box(), put);
+  // Find leaves it alone there. Collapsed, it is in the bar, and opens at the top right.
+  await page.keyboard.press("Control+f");
+  await page.locator(".findBar").waitFor();
+  assert.equal(await open.count(), 1);
+  await page.keyboard.press("Escape");
+  await button("Collapse").click();
+  await button("Expand").waitFor();
+  assert.deepEqual(await box(), closed);
+  await page.keyboard.press("Shift+n");
+  const last = await box(open);
+  assert.ok(Math.abs(last.x + last.width - home.x - home.width) < 1 && last.y === home.y);
+  for (const name of ["Resize the note height", "Resize the note width"])
+    await page.getByRole("separator", { name }).dblclick();
+  assert.deepEqual(await box(), home);
 }

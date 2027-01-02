@@ -918,7 +918,7 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }, phase
   const texts = [".note", ".document article", ".summary .contents"];
   const sizes = () => Promise.all(texts.map((text) => size(text)));
   const [before, tall] = [await sizes(), 900 * 0.4];
-  assert.equal(await size(".note", "height"), tall);
+  assert.equal(await size(".noteFrame", "height"), tall);
   const wide = await size(".document article", "width");
   // The pane without its padding.
   const pane = () =>
@@ -934,7 +934,7 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }, phase
     const now = await sizes();
     for (const [i, text] of texts.entries())
       assert.ok(Math.abs(now[i] - (before[i] * prose_scale) / 100) < 0.1, text);
-    assert.equal(await size(".note", "height"), (900 * note_height) / 100);
+    assert.equal(await size(".noteFrame", "height"), (900 * note_height) / 100);
     const width = await size(".document article", "width");
     const expected = document_width ? (wide * 0.75 * document_width) / 90 : await pane();
     assert.ok(Math.abs(width - expected) < 1, `${width} px instead of ${expected}`);
@@ -942,7 +942,7 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }, phase
   // In a small window it ends above the status line, with some of the page between them.
   await page.setViewportSize({ width: 760, height: 640 });
   await frames();
-  const shown = await page.locator(".note").boundingBox();
+  const shown = await page.locator(".noteFrame").boundingBox();
   const foot = await page.locator("footer").boundingBox();
   assert.ok(shown.y + shown.height + 20 < foot.y, `${shown.y + shown.height} px and ${foot.y} px`);
   await page.setViewportSize({ width: 1440, height: 900 });
