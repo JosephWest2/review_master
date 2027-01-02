@@ -2,7 +2,7 @@
 */	folder	folder-src#folder:#90a4ae	_folder	folder:grey-light	folder
 src/	folder-orange-code	folder-src	folder_src	folder:orange	folder-code
 test/ tests/	folder	folder-test	folder_tests	folder:green	folder-check
-doc/ docs/	folder	folder-docs	folder_docs	folder:blue	folder-open
+doc/ docs/	folder	folder-docs	folder_docs	folder:blue	folder
 *	document	document:#90a4ae	_file	default:white	file
 .rs	rust	rust	rust	rust:grey-light	brand-rust
 .toml	gear	toml	toml	config:grey-light	settings

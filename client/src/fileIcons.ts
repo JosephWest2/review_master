@@ -127,7 +127,10 @@ function match({ light, hue }: Shade, scheme: Shade[]) {
     return Math.min(steps, 8 - steps) + 0.3 * Math.abs(light - other.light);
   };
   const all = scheme.map(distance);
-  return `var(${palette[all.indexOf(Math.min(...all))]})`;
+  const least = Math.min(...all);
+  // A person can have made all of them grey.
+  if (!Number.isFinite(least)) return "var(--muted)";
+  return `var(${palette[all.indexOf(least)]})`;
 }
 
 let chosen = { set: "", colors: "" };
