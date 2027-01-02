@@ -1955,7 +1955,10 @@ fn a_submodule_is_its_own_repository_in_every_checkout() {
         git(&tmp, &["clone", "-q", "--bare", r.scope(), bare]);
         let add = ["worktree", "add", "-q", "--detach"];
         let to = tmp.join(at);
-        git(&tmp.join(bare), &[&add[..], &[to.to_str().unwrap()]].concat());
+        git(
+            &tmp.join(bare),
+            &[&add[..], &[to.to_str().unwrap()]].concat(),
+        );
     }
     let moved = tmp.join("moved");
     fs::create_dir(&moved).unwrap();
