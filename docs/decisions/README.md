@@ -56,3 +56,4 @@ consideration* are not yet agreed. Only the owner moves a decision to *Accepted*
 | D43 | [Each explanation has a reading list of its own](reviews.md#d43-each-explanation-has-a-reading-list-of-its-own) | From the owner 2026-12-30; built | reviews |
 | D44 | [A name is found in the parser's index](reading.md#d44-a-name-is-found-in-the-parsers-index) | One box from the owner 2026-12-30, the rest proposed; built | reading |
 | D45 | [The lists and the code lie on a background](platform.md#d45-the-lists-and-the-code-lie-on-a-background) | The look from the owner 2026-12-31, the rest proposed; built | platform |
+| D49 | [File icons come in sets and take the scheme's colours](platform.md#d49-file-icons-come-in-sets-and-take-the-schemes-colours) | The sets and colours from the owner 2027-01-02, the default proposed; built | platform |

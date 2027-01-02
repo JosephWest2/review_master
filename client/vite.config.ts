@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { type CSSOptions, defineConfig } from "vite";
 import solid from "vite-plugin-solid";
 
@@ -74,19 +74,17 @@ export default defineConfig({
       },
     },
     {
-      // External SVG references can reload on every virtualized tree page.
-      // Share one set of drawings across all rows and both reader modes.
       name: "file-icons",
-      transformIndexHtml(html) {
-        const icons = readFileSync(
-          new URL("./src/symbols.svg", import.meta.url),
-          "utf8",
-        );
-        if (!icons.startsWith("<svg"))
-          throw new Error(
-            "Missing Symbols icons. Run git lfs pull before building.",
-          );
-        return html.replace("<body>", () => `<body>\n${icons}`);
+      buildStart() {
+        const folder = new URL("./src/icons/", import.meta.url);
+        for (const name of readdirSync(folder))
+          if (
+            name.endsWith(".svg") &&
+            !readFileSync(new URL(name, folder), "utf8").startsWith("<svg")
+          )
+            throw new Error(
+              "Missing file icons. Run git lfs pull before building.",
+            );
       },
     },
   ],

@@ -1280,7 +1280,7 @@ main {
 .file > :first-child {
   margin-left: calc(0.9rem * var(--depth));
 }
-.file:not([aria-expanded]) .treeIcon {
+.file:not([aria-expanded]) > :first-child {
   /* Reserve the same space as the folder disclosure arrow. */
   margin-left: calc(0.9rem * (var(--depth) + 1));
 }

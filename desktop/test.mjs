@@ -1094,7 +1094,8 @@ async function installed(t, part, pages, phase) {
   cli("config", "set", "viewer.open_summary=never");
   const notices = readFileSync(join(resources, "THIRD-PARTY-NOTICES.txt"), "utf8");
   assert.match(notices, /Electron 45.7.0/);
-  assert.ok(notices.includes(readFileSync("scripts/licenses/symbols", "utf8").trim()));
+  for (const set of ["symbols", "material", "catppuccin", "seti", "outline"])
+    assert.ok(notices.includes(readFileSync(`scripts/licenses/${set}`, "utf8").trim()));
   if (mac) {
     const plist = join(runtime, "Info.plist");
     const field = (name) =>

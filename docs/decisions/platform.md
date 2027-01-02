@@ -146,3 +146,21 @@ any glow, whose lightness is limited for that. A narrow window has no gap at its
 
 **Alternatives.** A bar on a card of its own: it moved the code by the gap. A colour setting for the
 background: `--ground` in a person's CSS does it. `clip-path` for the fills: it cuts the click as well.
+
+## D49: File icons come in sets and take the scheme's colours
+
+**Decision.** A setting chooses one of five sets or none, and another where the colours come from: the
+scheme, the set's author, or one muted colour. Symbols stays the default, in the colours of the scheme. A
+colour of a drawing becomes the variable of the scheme that is nearest in hue, and parts that would get
+the same one become tones of it.
+
+**Status.** The sets and the colours are from the owner 2027-01-02
+([#1273](https://github.com/JosephWest2/review_master/issues/1273)). The scheme as the default is proposed.
+
+**What a change must keep.** Nothing is listed per scheme, so a new one needs no work here. Only the chosen
+set is loaded. One table, `client/src/icons/kinds.tsv`, has the kinds of file and each set's names for
+them. Only drawings that it names are shipped, and only from sets whose drawings, not just their code,
+have a licence that allows it.
+
+**Alternatives.** vscode-icons: its drawings are CC BY-SA. The icons of JetBrains' editors: no drawing for
+Rust, Python or Go. A filter over the original colours: it dims all alike, and a vivid one still stands out.

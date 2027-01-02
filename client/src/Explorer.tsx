@@ -14,6 +14,7 @@ import { basename, type Comparison, request } from "./api";
 import { behaviour, starting } from "./behaviour";
 import { Count } from "./Count";
 import { closes, control } from "./commands";
+import { FileIcon } from "./FileIcon";
 import { Heading } from "./Heading";
 import { Icon } from "./Icon";
 import { listSpacing, rowsInView } from "./look";
@@ -109,69 +110,10 @@ function fill(root: Branch, folders: NonNullable<Page["folders"]>) {
     }
   }
 }
-// Keep the mappings next to the bundled Symbols subset. Try exact filenames
-// before extensions so Cargo.lock and package-lock.json can share a glyph.
-const icons = new Map<string, string>();
-for (const [icon, patterns] of Object.entries({
-  rust: ".rs",
-  gear: ".toml .ini .cfg .conf .env",
-  lock: ".lock package-lock.json",
-  git: ".gitignore .gitattributes .gitmodules .gitconfig",
-  license: "license license-apache license-mit license.md license.txt",
-  editorconfig: ".editorconfig",
-  markdown: ".md .mdx .markdown",
-  "brackets-yellow": ".json .jsonc .jsonl",
-  yaml: ".yaml .yml",
-  text: ".txt",
-  node: "package.json",
-  tsconfig: "tsconfig.json",
-  ts: ".ts .mts .cts",
-  js: ".js .mjs .cjs",
-  react: ".jsx",
-  "react-ts": ".tsx",
-  vue: ".vue",
-  svelte: ".svelte",
-  "code-orange": ".html .htm",
-  "brackets-purple": ".css .scss .less",
-  xml: ".xml",
-  python: ".py .pyi .pyw",
-  java: ".java",
-  kotlin: ".kt .kts",
-  go: ".go",
-  c: ".c",
-  h: ".h",
-  cplus: ".cpp .cc .cxx .hpp .hxx .hh .ipp .tcc .inl .cppm",
-  csharp: ".cs",
-  php: ".php",
-  ruby: ".rb",
-  swift: ".swift",
-  zig: ".zig",
-  lua: ".lua",
-  shell: ".sh .bash .zsh .fish",
-  docker: "dockerfile .dockerfile",
-  database: ".sql .sqlite .db",
-  svg: ".svg",
-  image: ".png .jpg .jpeg .gif .ico .webp .bmp .avif",
-  compressed: ".zip .gz .tar .xz .bz2 .7z",
-})) {
-  for (const pattern of patterns.split(" ")) icons.set(pattern, icon);
-}
-
 // Files in one page. A tree with more is read folder by folder.
 const limit = 4096;
 // The same with a filter, which has no folders to open one by one.
 const many = 16384;
-
-function treeIcon(node: Branch) {
-  const name = node.name.toLowerCase();
-  if (!node.file) return name === "src" ? "folder-orange-code" : "folder";
-  const dot = name.lastIndexOf(".");
-  return (
-    icons.get(name) ??
-    (dot > 0 ? icons.get(name.slice(dot)) : undefined) ??
-    "document"
-  );
-}
 
 // A regular expression, or file patterns.
 type Paths = string | string[];
@@ -1005,9 +947,7 @@ export function Explorer(props: {
                   <Show when={!node.file}>
                     <Icon name="arrow" />
                   </Show>
-                  <svg class="treeIcon" aria-hidden="true">
-                    <use href={`#file-icon-${treeIcon(node)}`} />
-                  </svg>
+                  <FileIcon name={node.name} folder={!node.file} />
                   <span
                     class="cut"
                     onPointerEnter={(e) =>

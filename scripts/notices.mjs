@@ -180,11 +180,14 @@ for (const line of read("crates/intelligence/definitions.tsv").split("\n")) {
 console.log("\n=== Syntax definitions for languages without a grammar ===\n");
 console.log(definitions);
 
-console.log("\n=== Symbols 0.0.25 (MIT, file and folder icons) ===\n");
-console.log(
-  "https://github.com/miguelsolorio/vscode-symbols/tree/a405d32cca082d838ad7739b6d0044dea9dbbb79",
-);
-console.log(read("scripts/licenses/symbols"));
+// Each sheet of drawings says where it is from.
+for (const name of ["symbols", "material", "catppuccin", "seti", "outline"]) {
+  const [, title, source] = /<!-- (.+?)\. MIT license.*?(https:\S+)/s.exec(
+    read(`client/src/icons/${name}.svg`),
+  );
+  console.log(`\n=== ${title} (MIT, file and folder icons) ===\n\n${source}`);
+  console.log(read(`scripts/licenses/${name}`));
+}
 
 console.log("\n=== Inter 4.1 (OFL-1.1, interface font) ===\n");
 console.log("https://github.com/rsms/inter/releases/tag/v4.1");

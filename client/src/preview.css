@@ -46,6 +46,14 @@
 .previewPanel .badge {
   margin-left: 0.6rem;
 }
+.previewIcons {
+  display: flex;
+  justify-content: space-between;
+}
+.previewIcons svg {
+  width: 1.23rem;
+  height: 1.23rem;
+}
 .previewFocus {
   outline: 2px solid var(--focus);
   outline-offset: -2px;

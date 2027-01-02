@@ -560,6 +560,8 @@ async fn reader_appearance_uses_global_defaults_and_undo() {
         ("viewer.show.status_bar", json!(true)),
         ("viewer.show.key_hints", json!(true)),
         ("viewer.motion", json!("System")),
+        ("viewer.file_icons", json!("Symbols")),
+        ("viewer.file_icon_colors", json!("Scheme")),
         ("viewer.code_ligatures", json!(true)),
         ("viewer.added_color", json!("Green")),
         ("viewer.deleted_color", json!("Red")),

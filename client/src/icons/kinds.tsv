@@ -1,0 +1,68 @@
+# files	symbols	material	catppuccin	seti	outline
+*/	folder	folder-src#folder:#90a4ae	_folder	folder:grey-light	folder
+src/	folder-orange-code	folder-src	folder_src	folder:orange	folder-code
+test/ tests/	folder	folder-test	folder_tests	folder:green	folder-check
+doc/ docs/	folder	folder-docs	folder_docs	folder:blue	folder
+*	document	document:#90a4ae	_file	default:white	file
+.rs	rust	rust	rust	rust:grey-light	brand-rust
+.toml	gear	toml	toml	config:grey-light	settings
+.ini .cfg .conf .env	gear	settings	config	config:grey-light	settings
+.lock package-lock.json	lock	lock	lock	lock:green	lock
+.gitignore .gitattributes .gitmodules .gitconfig	git	git	git	git:ignore	brand-git
+license license-apache license-mit license.md license.txt	license	license	license	license:yellow	license
+.editorconfig	editorconfig	editorconfig	editorconfig	config:grey-light	adjustments
+.md .mdx .markdown	markdown	markdown	markdown	markdown:blue	markdown
+.json .jsonc .jsonl	brackets-yellow	json	json	json:yellow	braces
+.yaml .yml	yaml	yaml	yaml	yml:purple	list-tree
+.txt	text	document	text	default:white	file-text
+package.json	node	nodejs	package-json	npm:red	brand-nodejs
+tsconfig.json	tsconfig	tsconfig	typescript-config	tsconfig:blue	brand-typescript
+.ts .mts .cts	ts	typescript	typescript	typescript:blue	brand-typescript
+.js .mjs .cjs	js	javascript	javascript	javascript:yellow	brand-javascript
+.jsx	react	react	javascript-react	react:blue	brand-react
+.tsx	react-ts	react_ts	typescript-react	react:blue	brand-react
+.vue	vue	vue	vue	vue:green	brand-vue
+.svelte	svelte	svelte	svelte	svelte:red	brand-svelte
+.html .htm	code-orange	html	html	html:orange	brand-html5
+.css	brackets-purple	css	css	css:blue	brand-css3
+.scss	brackets-purple	sass	sass	sass:pink	brand-sass
+.less	brackets-purple	less	less	less:blue	brand-css3
+.xml	xml	xml	xml	xml:orange	code
+.py .pyi .pyw	python	python	python	python:blue	brand-python
+.java	java	java	java	java:red	coffee
+.kt .kts	kotlin	kotlin	kotlin	kotlin:orange	brand-kotlin
+.go	go	go	go	go2:blue	brand-golang
+.c	c	c	c	c:blue	letter-c
+.h	h	h	c-header	c:purple	letter-h
+.cpp .cc .cxx .hpp .hxx .hh .ipp .tcc .inl .cppm	cplus	cpp	cpp	cpp:blue	brand-cpp
+.cs	csharp	csharp	csharp	c-sharp:blue	brand-c-sharp
+.php	php	php	php	php:purple	brand-php
+.rb	ruby	ruby	ruby	ruby:red	diamond
+.swift	swift	swift	swift	swift:orange	brand-swift
+.zig	zig	zig	zig	zig:orange	letter-z
+.lua	lua	lua	lua	lua:blue	moon
+.sh .bash .zsh .fish	shell	console	bash	shell:green	terminal-2
+dockerfile .dockerfile	docker	docker	docker	docker:blue	brand-docker
+.sql .sqlite .db	database	database	database	db:pink	database
+.svg	svg	svg	svg	svg:purple	vector
+.png .jpg .jpeg .gif .ico .webp .bmp .avif	image	image	image	image:purple	photo
+.zip .gz .tar .xz .bz2 .7z	compressed	zip	zip	zip:grey-light	file-zip
+makefile gnumakefile .mk	document	makefile	makefile	makefile:orange	hammer
+cmakelists.txt .cmake	cmake	cmake	cmake	makefile:blue	triangle
+.csv .tsv	csv	table	csv	csv:green	table
+.pdf	pdf	pdf	pdf	pdf:red	file-type-pdf
+.mp4 .webm .mov	video	video	video	video:pink	video
+.mp3 .ogg .wav .flac	audio	audio	audio	audio:purple	music
+.ttf .otf .woff .woff2	font	font	font	font:red	typography
+.ipynb	notebook	jupyter	jupyter	notebook:blue	notebook
+.dart	dart	dart	dart	dart:blue	file-code
+.scala	scala	scala	scala	scala:red	file-code
+.hs	haskell	haskell	haskell	haskell:purple	lambda
+.ex .exs	elixir	elixir	elixir	elixir:purple	droplet
+.r	r	r	r	R:blue	letter-r
+.jl	julia	julia	julia	julia:purple	file-code
+.pl .pm	document	perl	perl	perl:blue	file-code
+.ps1	shell	powershell	powershell	powershell:blue	brand-powershell
+.nix	nix	nix	nix	default:white	snowflake
+.tf	terraform	terraform	terraform	terraform:purple	brand-terraform
+.graphql .gql	graphql	graphql	graphql	graphql:pink	brand-graphql
