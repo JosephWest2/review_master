@@ -2952,7 +2952,10 @@ Count all three.`,
   assert.equal(await find(".launcher").getByText("Nothing matches").count(), 2);
   // The keys on the way back stay when the focus leaves the search field.
   const way = button("Back to code");
-  const keysBack = async () => [await way.locator("kbd").allTextContents(), await way.boundingBox()];
+  const keysBack = async () => [
+    await way.locator("kbd").allTextContents(),
+    await way.boundingBox(),
+  ];
   const typing = await keysBack();
   assert.deepEqual(typing[0], ["Esc", "q"]);
   await page.getByLabel("Sort reviews").focus();
