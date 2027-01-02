@@ -713,9 +713,30 @@ header {
 .indexSource.link {
   color: var(--strong);
 }
-.brand {
+.launcher .brand {
   font-weight: 750;
   font-size: 1rem;
+}
+/* The repository, the title and the way back give up their room in this order: the
+   title, then the other two. The tag and the buttons keep theirs. */
+.top > .brand {
+  flex: 0 1 auto;
+  min-width: 2.5rem;
+  max-width: max(20%, 9rem);
+  font-weight: 500;
+}
+.top h1 {
+  flex: 0 9999 auto;
+  padding-inline-start: 0.35rem;
+  font-size: 1rem;
+  font-weight: 650;
+}
+.top > .link {
+  flex: 0 1 auto;
+  min-width: 2.5rem;
+}
+.top > .link svg {
+  display: none;
 }
 .brand.btn {
   --rest: transparent;
@@ -758,7 +779,7 @@ header {
   margin-left: 0.5rem;
   background: var(--edge);
 }
-/* Reserve enough for a short answer. A longer one shares the row with the title. */
+/* Reserve enough for a short answer. A longer one shares the row with what is before it. */
 .top .response {
   min-width: 7rem;
   max-width: min(50%, 28rem);
@@ -793,7 +814,9 @@ header {
 .standing {
   align-self: stretch;
   display: flex;
-  min-width: 7rem;
+  /* The same with and without words, so that these move nothing when they come. */
+  --words: clamp(7rem, 16%, 18rem);
+  min-width: var(--words);
   container-type: inline-size;
 }
 .standing button {
@@ -1344,14 +1367,6 @@ main {
   .toolbar {
     flex-basis: clamp(34rem, 100% - 26.5rem, 53rem);
   }
-}
-/* The bar wraps before it cuts a title shorter than this. Room that is left
-   goes to the title, up to its text, and to the row of the file. */
-.toolbar h1 {
-  color: var(--ink);
-  flex: 1 1 min(18rem, 40%);
-  max-width: max-content;
-  padding-inline: var(--bar-inset);
 }
 /* The path and what shows the file. It has the same width for each file, so that
    the bar has as many rows for the next one and the code stays where it is. */
@@ -2990,10 +3005,19 @@ textarea {
   flex: 1;
   padding: 0.65rem 1rem;
 }
-@container window (max-width: 59.08rem) {
-  .top:has(> .link, > .hold) .summaryToggle span,
-  .feedbackButton:has(.says) .word {
+/* The title comes before the words on these buttons. */
+@container window (max-width: 70.16rem) {
+  .top:has(> h1) :is(.summaryToggle span, .feedbackButton .word) {
     display: none;
+  }
+}
+@container window (max-width: 59.08rem) {
+  .feedbackButton:has(.says) .word,
+  .top > .link .cut {
+    display: none;
+  }
+  .top > .link svg {
+    display: block;
   }
 }
 @container window (max-width: 41.85rem) {
@@ -3017,8 +3041,18 @@ textarea {
     max-width: 100%;
   }
   .summaryToggle span,
-  .feedbackButton .word {
+  .feedbackButton .word,
+  .top > .brand svg {
     display: none;
+  }
+  .top > .brand {
+    max-width: 7rem;
+  }
+  .standing {
+    --words: 5.5rem;
+  }
+  .bar .respond {
+    padding-inline: 0.3rem;
   }
 }
 @container window (max-width: 91.08rem) {
@@ -3035,18 +3069,6 @@ textarea {
   }
   .bar {
     --bar-inset: 0.6rem;
-  }
-  /* The desktop header stays in one draggable row beside the native controls. */
-  :root:not(.window-controls) .top {
-    flex-wrap: wrap;
-    --bar-row: var(--bar-height);
-  }
-  :root:not(.window-controls) .top .hold {
-    min-width: 0;
-  }
-  :root:not(.window-controls) .top .response {
-    max-width: calc(100% - 2 * var(--bar-inset));
-    line-height: var(--bar-height);
   }
   .scrim {
     display: block;
@@ -3117,8 +3139,20 @@ textarea {
   footer.bar {
     --bar-inset: 0.4rem;
   }
-  .top:has(.hold) .brand svg {
-    display: none;
+  .standing {
+    --words: 4rem;
+  }
+  .top .badge {
+    padding-inline: 0.3rem;
+    letter-spacing: 0;
+  }
+  /* The answer is cut before Undo leaves the window. */
+  .top .hold {
+    flex: 0 1 auto;
+    min-width: 5.8rem;
+  }
+  :where(.top .hold) > .cut {
+    min-width: 0;
   }
   .bar {
     --bar-inset: 0.38rem;

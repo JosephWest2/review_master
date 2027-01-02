@@ -7,6 +7,7 @@ mod exploration;
 mod markdown;
 mod marks;
 pub use colours::{COLOUR_HELPER, colour_helper};
+pub(crate) use exploration::repository_name;
 pub(crate) use markdown::note_events;
 mod navigation;
 use axum::{

@@ -240,7 +240,7 @@ export async function behaviourSettings(page, root, env, rvw) {
     await find(".entry").filter({ hasText: "Notice 4" }).locator("button").first().click();
     await page.unroute("**/owner/get_exploration");
     held.resolve();
-    await find(".toolbar h1").getByText("Notice 4").waitFor();
+    await find(".top h1").getByText("Notice 4").waitFor();
     await page.waitForTimeout(200);
     assert.equal(await uncompared.count(), 0);
     set({ "viewer.explore_compare": "none" }, "repo");
@@ -673,7 +673,7 @@ export async function behaviourSettings(page, root, env, rvw) {
     await page.goBack();
     await current("guide");
     await page.goBack();
-    const title = (text) => find(".toolbar h1").getByText(text).waitFor();
+    const title = (text) => find(".top h1").getByText(text).waitFor();
     await title("Choice B");
     assert.equal(await find(".summary").count(), 0);
     await page.goForward();

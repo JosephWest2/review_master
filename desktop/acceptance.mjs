@@ -329,7 +329,7 @@ test("Install, review and explore in one paired desktop window", async (t) => {
     return result.cursor;
   };
   const reopen = async (id) => {
-    await button("Launcher").click();
+    await page.locator(".top .brand").click();
     await find(".entry button").filter({ hasText: submission.title }).click();
     await find(`.reading .item.current[data-item="${id}"]`).waitFor();
     await find(`.file.current[data-path="${items.find((item) => item.id === id).path}"]`).waitFor();
@@ -496,7 +496,7 @@ test("Install, review and explore in one paired desktop window", async (t) => {
   // Its own retry over the CLI must recover exactly the same receipt.
   options.cwd = repo;
   const viaMcp = { ...submission, key: "mcp-first" };
-  const launcher = button("Launcher");
+  const launcher = page.locator(".top .brand");
   const background = () => launcher.evaluate((el) => getComputedStyle(el).backgroundColor);
   await page.mouse.move(0, 0);
   const resting = await background();

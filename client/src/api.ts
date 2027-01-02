@@ -258,6 +258,8 @@ export type Checks = Record<string, { at: number; carried: boolean }>;
 export type RangeRef = { side: Side; index: number };
 export type Ticks = Record<string, RangeRef[]>;
 export interface View {
+  // Its name, in a linked worktree that of the repository it belongs to.
+  repository: string;
   held_comments: number;
   entry: Entry;
   revision: Revision;

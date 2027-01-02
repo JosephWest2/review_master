@@ -755,10 +755,19 @@ impl Api {
                 obj.remove("manifest");
             }
         }
-        let mut view = json!({"repo":shot.repo,"git":shot.git,"target":shot.target,"revision":revision,"list_id":list_id,"list_title":title,"checks":checks,"partial":partial,"threads":threads});
+        let repository = repository_name(&shot.repo).await?;
+        let mut view = json!({"repo":shot.repo,"repository":repository,"git":shot.git,"target":shot.target,"revision":revision,"list_id":list_id,"list_title":title,"checks":checks,"partial":partial,"threads":threads});
         note_events(&mut view["revision"]["items"]);
         Ok(view)
     }
+}
+
+/// What the top bar calls a repository.
+pub(crate) async fn repository_name(scope: &str) -> Result<String> {
+    let root = PathBuf::from(scope);
+    tokio::task::spawn_blocking(move || rvw_git::repository_name(&root))
+        .await
+        .map_err(|_| Error::Panic)
 }
 
 impl Api {

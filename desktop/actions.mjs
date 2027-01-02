@@ -2643,7 +2643,11 @@ async function explanations(page, list, input) {
   const same = { ...input, title: "The same again", items: [entry] };
   const box = page.locator(`[data-item="${entry.id}"]`).getByRole("checkbox");
   const title = page.locator(".listTitle");
-  const shown = (name) => title.getByText(name, { exact: true }).waitFor();
+  // The top bar names the list beside the repository.
+  const shown = (name) =>
+    Promise.all(
+      [title, page.locator(".top h1")].map((el) => el.getByText(name, { exact: true }).waitFor()),
+    );
   const choose = async (name) => {
     await title.click();
     await page.getByRole("menuitemradio", { name }).click();
@@ -3362,7 +3366,7 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }, phase
     await whole(page).click();
     await check;
     await box(page, "1").click();
-    await page.locator(".toolbar h1").filter({ hasText: "Later" }).waitFor();
+    await page.locator(".top h1").filter({ hasText: "Later" }).waitFor();
     await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => setTimeout(done))));
     assert.equal(await page.locator(".items .fold").textContent(), "2/3");
     late.resolve();

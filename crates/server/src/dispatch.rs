@@ -1292,7 +1292,10 @@ impl Api {
                     .mapped_threads(&shot.repo, &to, view.threads, Some(&view.revision))
                     .await?;
             }
+            let scope = &view.entry.review.scope;
+            let repository = crate::viewer::repository_name(scope).await?;
             let mut view = json!(view);
+            view["repository"] = json!(repository);
             crate::viewer::note_events(&mut view["revision"]["items"]);
             return Ok(view);
         }

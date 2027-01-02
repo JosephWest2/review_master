@@ -599,6 +599,9 @@ export function App() {
   // Only reload the tree when its query or the list's file membership
   // changes. In particular a check, title edit or note leaves it intact.
   const scope = createMemo(() => review()?.scope ?? shot()?.repo ?? "");
+  // The button to the launcher, and what the bar names beside it.
+  const repository = () => view()?.repository || "rvw";
+  const title = () => (review() ? rev()?.title : shot()?.list_title);
   const membership = createMemo(() =>
     JSON.stringify([listId(), items().map((i) => [i.id, i.target.path])]),
   );
@@ -4346,7 +4349,8 @@ export function App() {
               <button
                 type="button"
                 class="brand btn"
-                aria-label="Launcher"
+                aria-label={`${repository()} · Launcher`}
+                title={`${scope()} · ${tip("Reviews and repositories", "launcher")}`}
                 aria-description={
                   arrivals()
                     ? `${arrivals()} new ${arrivals() === 1 ? "review" : "reviews"}`
@@ -4354,11 +4358,18 @@ export function App() {
                 }
                 onClick={() => setLauncher(true)}
               >
-                rvw
+                <span class="cut">{repository()}</span>
                 <Show when={arrivals()} fallback={<Icon name="down" />}>
                   <span class="arrivals">{arrivals()}</span>
                 </Show>
               </button>
+              <Show when={title()}>
+                {(title) => (
+                  <h1 class="cut" title={title()}>
+                    {title()}
+                  </h1>
+                )}
+              </Show>
               <Show when={review()?.mode === "blocking"}>
                 <span class="badge">Blocking</span>
               </Show>
@@ -4367,9 +4378,11 @@ export function App() {
                   <button
                     class="link"
                     type="button"
+                    aria-label="Back to repository"
                     title="Back to repository"
                     onClick={() => open(here())}
                   >
+                    <Icon name="left" />
                     <span class="cut">Back to repository</span>
                   </button>
                 )}
@@ -4627,9 +4640,6 @@ export function App() {
               <main data-second={second.place()}>
                 <div class="readerHead">
                   <div class="toolbar bar" data-area="toolbar">
-                    <h1 class="cut" title={rev()?.title}>
-                      {rev()?.title}
-                    </h1>
                     <Show
                       when={review() && behaviour("viewer.revisions_in_bar")}
                     >

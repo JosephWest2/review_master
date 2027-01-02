@@ -1873,7 +1873,7 @@ async function barsWithoutRevisions(page) {
   const bars = () => page.locator(".top, .toolbar, footer").allTextContents();
   const places = () =>
     page
-      .locator(".top > button, .toolbar h1, .fileBar")
+      .locator(".top > button, .top h1, .fileBar")
       .evaluateAll((all) =>
         all.map((el) => [el.getBoundingClientRect().x, el.getBoundingClientRect().y]),
       );
@@ -2292,7 +2292,7 @@ Count all three.`,
   await find(".split .base .word").filter({ hasText: "100" }).dblclick();
   await copied("100");
   // What was marked last is copied, here by the browser itself.
-  await find(".toolbar h1").dblclick();
+  await find(".top h1").dblclick();
   await page.evaluate(() => {
     window.copied = undefined;
     const marked = () => {
@@ -2495,7 +2495,7 @@ Count all three.`,
   await active(1198);
   const currentScroll = await code.evaluate((el) => el.scrollTop);
   agent("amend", { review_id, revision: 1, title: "Fresh harvest" });
-  await find(".toolbar h1").filter({ hasText: "Fresh harvest" }).waitFor();
+  await find(".top h1").filter({ hasText: "Fresh harvest" }).waitFor();
   assert.ok(currentScroll > 0);
   assert.equal(await code.evaluate((el) => el.scrollTop), currentScroll);
   await find(".code:focus").waitFor();
@@ -2659,7 +2659,7 @@ Count all three.`,
   await press("Enter");
   const before = await code.evaluate((el) => el.scrollTop);
   agent("amend", { review_id, revision: 1, title: "Autumn harvest", mode: "non_blocking" });
-  await find(".toolbar h1").filter({ hasText: "Autumn harvest" }).waitFor();
+  await find(".top h1").filter({ hasText: "Autumn harvest" }).waitFor();
   assert.equal(await badge.count(), 0);
   assert.equal(await note.inputValue(), "Ready to land.");
   assert.equal(await note.evaluate((el) => el === document.activeElement), true);
@@ -2893,7 +2893,7 @@ Count all three.`,
   await find('[data-item="rows"] .itemLink').click();
   await find("aside").waitFor({ state: "hidden" });
   await page.setViewportSize({ width: 1440, height: 900 });
-  await button("Launcher").click();
+  await find(".top .brand").click();
   await page.getByLabel("Blocking filter").selectOption("non_blocking");
   assert.equal(await find(".entry").count(), 0);
   // Without a matching review, Enter in the search opens the project, and so
@@ -2910,18 +2910,18 @@ Count all three.`,
   await find(".launcher").waitFor({ state: "detached" });
   assert.equal(explored.length, 1);
   page.off("request", watch);
-  await button("Launcher").click();
+  await find(".top .brand").click();
   // A new folder that was typed here is the first one after it was left.
   mkdirSync(join(root, "orchard"));
   writeFileSync(join(root, "orchard", "trees.txt"), "Apple\n");
   await search.fill(join(root, "orchard"));
   await search.press("Enter");
   await find(".launcher").waitFor({ state: "detached" });
-  await button("Launcher").click();
+  await find(".top .brand").click();
   await find(".repository").first().filter({ hasText: "orchard" }).waitFor();
   await button("Explore fruit").dblclick();
   await find(".launcher").waitFor({ state: "detached" });
-  await button("Launcher").click();
+  await find(".top .brand").click();
   await page.getByLabel("Blocking filter").selectOption("blocking");
   await page.setViewportSize({ width: 800, height: 720 });
   const wide = await find(".entry .cut")
@@ -3095,10 +3095,10 @@ Count all three.`,
   // before the original get_review for A reaches the client.
   const entry = (title) => find(".entry button").filter({ hasText: title }).first();
   for (const change of ["amend", "revise"]) {
-    await button("Launcher").click();
+    await find(".top .brand").click();
     await entry("Plain snapshot").click();
-    await find(".toolbar h1").filter({ hasText: "Plain snapshot" }).waitFor();
-    await button("Launcher").click();
+    await find(".top h1").filter({ hasText: "Plain snapshot" }).waitFor();
+    await find(".top .brand").click();
     const match = "**/owner/get_review";
     const pause = async (route) => {
       const { review_id, revision: requested } = route.request().postDataJSON();
@@ -3116,7 +3116,7 @@ Count all three.`,
     };
     await page.route(match, pause);
     await entry(change === "amend" ? "Fast keyboard selections" : "Amended selections").click();
-    await find(".toolbar h1").filter({ hasText: "Amended selections" }).waitFor();
+    await find(".top h1").filter({ hasText: "Amended selections" }).waitFor();
     await badge.waitFor();
     await page.unroute(match, pause);
   }
@@ -3223,7 +3223,7 @@ Count all three.`,
   });
   await find(".messages").filter({ hasText: "Blocking review · Waiting for review" }).waitFor();
   await find(".messages").filter({ hasText: "Policy warning" }).waitFor();
-  assert.equal(await find(".toolbar h1").textContent(), "Amended selections");
+  assert.equal(await find(".top h1").textContent(), "Amended selections");
   await page.goto(required.url);
   await badge.waitFor();
   await button("Review warnings").click();
@@ -3287,7 +3287,7 @@ Count all three.`,
   await find(".summary").getByText("Recorded by agent session reader-test").waitFor();
   await find(".summary").getByText("Ready to ship.").waitFor();
   await press("Escape");
-  await button("Launcher").click();
+  await find(".top .brand").click();
   await find(".resolved").click();
   const finished = find(".entry").filter({ hasText: "Final inventory" });
   await finished.locator("small").filter({ hasText: "closed Approve" }).waitFor();
@@ -3649,7 +3649,7 @@ export async function copyReferences(page, { repo, put, commit, agent }) {
   await point(page, "price();", "price");
   await page.keyboard.press("v");
   await page.locator(".secondPane .row").first().waitFor();
-  await page.getByRole("button", { name: "Launcher", exact: true }).click();
+  await page.locator(".top .brand").click();
   await page.locator(".entry").filter({ hasText: title }).locator("button").first().click();
   await page.locator('.code[aria-label="pear.ts"] .source').first().waitFor();
   assert.equal(await page.locator(".secondPane").count(), 0);

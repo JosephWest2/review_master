@@ -72,11 +72,8 @@ dialog .windowButtons {
   min-width: 2.5rem;
 }
 .window-controls .top .standing {
-  min-width: 9.5rem;
+  min-width: calc(var(--words) + 2.5rem);
   padding-right: 2.5rem;
-}
-.window-controls .top > .link {
-  flex: none;
 }
 .launcherScroll {
   display: contents;
@@ -157,9 +154,6 @@ dialog .windowButtons {
   }
   .window-controls .top {
     --bar-inset: 0.35rem;
-  }
-  .window-controls .brand svg {
-    display: none;
   }
 }
 @container window (max-width: 30.77rem) {

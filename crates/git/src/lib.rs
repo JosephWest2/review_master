@@ -7,7 +7,9 @@ mod kept;
 mod repository;
 mod settings;
 pub use command::{exhausted, limit_children, unreadable};
-pub use repository::{IndexStamps, Refusal, Repository, ShallowRepository, refusal, repository_at};
+pub use repository::{
+    IndexStamps, Refusal, Repository, ShallowRepository, refusal, repository_at, repository_name,
+};
 pub use settings::{Budgets, Configuration, Policy, ProjectFiles, ProjectRevision};
 
 pub use code::Code;

@@ -5,7 +5,14 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { change, changeAndRead } from "./installation.mjs";
 import { frames } from "./navigation.mjs";
-import { news, openRevision, setLayout, since, whole as wholeReview } from "./responses.mjs";
+import {
+  barFits,
+  news,
+  openRevision,
+  setLayout,
+  since,
+  whole as wholeReview,
+} from "./responses.mjs";
 
 const paragraph =
   "The scale is read before the total is written, so that the evening count includes the last basket. ".repeat(
@@ -89,14 +96,14 @@ async function stepsOverRemoved(page, { git, commit, repo }) {
   git("switch", "-q", "change");
 }
 
-// The buttons after "rvw" take the pointer over the height of the bar, and up to what
+// The buttons after the title take the pointer over the height of the bar, and up to what
 // stands before them.
 async function fillsBar(page) {
   const gaps = await page.locator(".top").evaluate((bar) => {
     const box = (el) => el.getBoundingClientRect();
-    const { top, bottom, right } = box(bar.querySelector(".brand"));
-    let end = right;
-    return [...bar.querySelectorAll(".badge, .standing > button")].flatMap((el) => {
+    const { top, bottom } = box(bar.querySelector(".brand"));
+    let end = 0;
+    return [...bar.querySelectorAll("h1, .badge, .standing > button")].flatMap((el) => {
       const own = box(el);
       const gaps = [own.top - top, bottom - own.bottom, own.left - end];
       end = own.right;
@@ -104,6 +111,45 @@ async function fillsBar(page) {
     });
   });
   assert.ok(gaps.length && gaps.every((gap) => Math.abs(gap) < 1), `gaps of ${gaps} px`);
+}
+
+// The repository, the title and the tag, in this order. Only the first two are cut.
+async function titleInBar(page, agent, { review_id, revision }) {
+  const brand = page.locator(".top .brand");
+  const title = page.locator(".top h1");
+  const cut = (el) => el.evaluate((el) => el.scrollWidth > el.clientWidth);
+  const texts = page.locator(".top > :is(.brand, h1, .badge)");
+  const before = await title.textContent();
+  const rename = async (to) => {
+    agent("amend", { review_id, revision, title: to });
+    await title.getByText(to, { exact: true }).waitFor();
+  };
+  assert.deepEqual(await texts.allTextContents(), ["harvest", before, "Blocking"]);
+  assert.equal(await brand.getAttribute("aria-label"), "harvest · Launcher");
+  assert.equal(await page.locator(".toolbar").getByText(before).count(), 0);
+  await rename("Check the compact header");
+  for (const width of [1280, 960, 800]) {
+    await page.setViewportSize({ width, height: 720 });
+    assert.equal(await cut(title), false, `a short title is cut at ${width} px`);
+  }
+  const long = `${"Weigh the harvest of each basket again, ".repeat(6)}twice`;
+  await rename(long);
+  assert.equal(await title.getAttribute("title"), long);
+  for (const scale of [1, 1.5]) {
+    await page.evaluate((scale) => {
+      document.documentElement.style.setProperty("--interface-scale", scale);
+    }, scale);
+    for (const width of [1920, 1280, 920, 760, 640, 540].map((width) => width * scale)) {
+      await page.setViewportSize({ width, height: 720 });
+      await barFits(page, `${width} px at ${scale}`);
+      assert.ok(await cut(title), `the title is not cut at ${width} px`);
+    }
+  }
+  await page.evaluate(() => document.documentElement.style.removeProperty("--interface-scale"));
+  await page.setViewportSize({ width: 400, height: 720 });
+  await barFits(page, "400 px");
+  await rename(before);
+  await page.setViewportSize({ width: 1280, height: 720 });
 }
 
 // What a person does with a review from an agent: read its notes beside the code,
@@ -497,20 +543,7 @@ export async function readReview(page, root, env, rvw) {
   // entry without lines opens at the first change of its file.
   await page.goto(revised.items[0].url);
   await at("basket/count.txt", "measured");
-  // The bar wraps before it cuts a short title.
-  const title = page.locator(".toolbar h1");
-  for (const width of [580, 600, 620, 640, 900, 920, 940, 960]) {
-    await page.setViewportSize({ width, height: 720 });
-    const cut = await title.evaluate((title) => {
-      const text = title.textContent;
-      title.textContent = "Check the compact header";
-      const cut = title.scrollWidth - title.clientWidth;
-      title.textContent = text;
-      return cut;
-    });
-    assert.ok(cut <= 0, `${cut} px of the title are cut at ${width} px`);
-  }
-  await page.setViewportSize({ width: 1280, height: 720 });
+  await titleInBar(page, agent, revised);
   await since(page, 1);
   await at(".cargo/audit.txt", "fresh 20");
   const marked = page.locator(".item").filter({ hasText: "Changed" });
@@ -944,9 +977,8 @@ export async function readReview(page, root, env, rvw) {
   for (const width of [500, 620, 1024, 1280, 1366, 1920]) {
     await page.setViewportSize({ width, height: 720 });
     const rows = await page.locator(".toolbar").evaluate((bar) => {
-      const [title, name] = ["h1", ".path .name"].map((part) => bar.querySelector(part));
-      const texts = [title.textContent, name.textContent];
-      title.textContent = "Weigh the harvest of each basket again";
+      const name = bar.querySelector(".path .name");
+      const text = name.textContent;
       const heights = ["main.ts", "server-action-reducer.ts", "a_long_name_".repeat(20)].map(
         (text) => {
           name.textContent = text;
@@ -964,7 +996,7 @@ export async function readReview(page, root, env, rvw) {
       heights.push([height, bar.offsetHeight]);
       slot.style.minWidth = "";
       name.before(folders);
-      [title.textContent, name.textContent] = texts;
+      name.textContent = text;
       return heights;
     });
     const [short, ordinary, long, [height, least]] = rows;

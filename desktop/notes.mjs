@@ -66,7 +66,7 @@ export async function fileNotes(page, review, window) {
         const bounds = (selector) => document.querySelector(selector).getBoundingClientRect();
         const path = bounds(".path");
         return (
-          bounds(".toolbar h1").bottom <= path.top &&
+          bounds(".top h1").bottom <= path.top &&
           bounds('[aria-label="Compare with"]').bottom <= path.top &&
           note.getBoundingClientRect().left >= path.right &&
           parseFloat(getComputedStyle(note).fontSize) >=

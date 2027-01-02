@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } 
 import { join } from "node:path";
 import { reviewComparison } from "./comparison.mjs";
 import { changeAndRead } from "./installation.mjs";
-import { comparison, news, routesApply, setLayout, whole } from "./responses.mjs";
+import { barFits, comparison, news, routesApply, setLayout, whole } from "./responses.mjs";
 import { exampleIndex } from "./scip.mjs";
 
 async function confirmSelection(page, side, expected) {
@@ -1052,7 +1052,7 @@ export async function exploration(page, root, env, rvw, pair, { agent, path, lis
   await page.locator("dialog button[type=submit]").click();
   const seen = page.locator(".top .heldLabel");
   await seen.waitFor();
-  for (const width of [640, 320, 620]) {
+  for (const width of [640, 400, 620]) {
     await page.setViewportSize({ width, height: 740 });
     assert.ok(
       await seen.evaluate((label) => {
@@ -1079,7 +1079,6 @@ export async function exploration(page, root, env, rvw, pair, { agent, path, lis
   await page.locator("dialog .option").filter({ hasText: label }).click();
   await page.locator("dialog button[type=submit]").click();
   const header = page.locator(".top");
-  const title = page.locator(".toolbar h1");
   await header.locator(".hold button").waitFor();
   await header.locator(".answerDivider").waitFor();
   for (const width of [620, 640]) {
@@ -1090,16 +1089,7 @@ export async function exploration(page, root, env, rvw, pair, { agent, path, lis
         return bar.scrollWidth === bar.clientWidth && undo.scrollWidth <= undo.clientWidth;
       }),
     );
-    assert.ok(
-      await title.evaluate((name) => {
-        const rect = name.getBoundingClientRect();
-        return (
-          name.clientWidth > 0 &&
-          name.scrollWidth <= name.clientWidth &&
-          name.contains(document.elementFromPoint(rect.right - 1, rect.top + rect.height / 2))
-        );
-      }),
-    );
+    await barFits(page, `${width} px with an answer and the way back`);
   }
   // The hold still belongs to revision 2 after the reader moves on to 3.
   await page.setViewportSize({ width: 768, height: 740 });

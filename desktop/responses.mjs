@@ -34,6 +34,26 @@ export const news = (page) =>
   page.locator(".standing button").filter({ hasText: "The agent has sent changes" });
 export const whole = (page) =>
   page.locator(".standing button").filter({ hasText: "Back to the whole review" });
+// The top bar is one row. Whatever its title, each thing in it can be seen and clicked.
+export async function barFits(page, what) {
+  const wrong = await page.locator(".top").evaluate((bar) => {
+    const box = (el) => el.getBoundingClientRect();
+    const { top, bottom, left, right } = box(bar);
+    const all = ".badge, .hold > *, .response, .spacer, :is(button, h1):not(.hold *)";
+    const shown = [...bar.querySelectorAll(all)].filter((el) => box(el).width > 0);
+    const name = (el) => el.ariaLabel || el.textContent || el.className;
+    const out = shown.filter((el) => {
+      const at = box(el);
+      const inside = at.top >= top - 1 && at.bottom <= bottom + 1;
+      return !inside || at.left < left - 1 || at.right > right + 1;
+    });
+    // In their order, and none over another.
+    const row = [...bar.children].filter((el) => box(el).width > 0);
+    const over = row.filter((el, i) => i && box(el).left < box(row[i - 1]).right - 1);
+    return [...out, ...over].map(name);
+  });
+  assert.deepEqual(wrong, [], `out of the top bar or its row: ${what}`);
+}
 // Summary has what changed since a revision, and the revisions themselves.
 export async function since(page, revision) {
   await page.locator(".summaryToggle").click();

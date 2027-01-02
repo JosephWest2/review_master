@@ -730,6 +730,35 @@ fn is_git_directory(dir: &Path) -> std::io::Result<bool> {
     })
 }
 
+/// What a person calls the repository of this directory. A linked worktree has the
+/// name of its main checkout, or of the bare repository. That takes a few small
+/// reads and no Git. What does not lead back here has the name of its own folder.
+pub fn repository_name(root: &Path) -> String {
+    let linked = || {
+        let dot = root.join(".git");
+        let git_dir = root.join(metadata_text(&dot).ok()?.strip_prefix("gitdir: ")?);
+        let back = git_dir.join(metadata_text(&git_dir.join("gitdir")).ok()?);
+        if back.canonicalize().ok()? != dot.canonicalize().ok()? {
+            return None;
+        }
+        let common = git_dir.join(metadata_text(&git_dir.join("commondir")).ok()?);
+        let common = common.canonicalize().ok()?;
+        // ".git", or a hidden folder with the bare repository beside its worktrees.
+        let hidden = common.file_name()?.to_string_lossy().starts_with('.');
+        Some(match common.parent() {
+            Some(parent) if hidden => parent.to_owned(),
+            _ => common,
+        })
+    };
+    let linked = linked();
+    let directory = linked.as_deref().unwrap_or(root);
+    let name = directory.file_name().unwrap_or_default().to_string_lossy();
+    match &linked {
+        Some(_) => name.strip_suffix(".git").unwrap_or(&name).to_owned(),
+        None => name.into_owned(),
+    }
+}
+
 /// How a checkout's `.git` file leads to its Git directory.
 #[derive(Clone, Debug)]
 pub(super) enum Link {

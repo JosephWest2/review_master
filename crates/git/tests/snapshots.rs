@@ -1950,6 +1950,27 @@ fn a_submodule_is_its_own_repository_in_every_checkout() {
     git(&outer, &["add", "deps"]);
     git(&outer, &["commit", "-qm", "outer"]);
     git(&outer, &["worktree", "add", "-q", "--detach", "../other"]);
+    // What the top bar calls them, by the repository that a linked worktree belongs to.
+    for (bare, at) in [("hull.git", "on-hull"), ("keel/.bare", "keel/main")] {
+        git(&tmp, &["clone", "-q", "--bare", r.scope(), bare]);
+        let add = ["worktree", "add", "-q", "--detach"];
+        let to = tmp.join(at);
+        git(&tmp.join(bare), &[&add[..], &[to.to_str().unwrap()]].concat());
+    }
+    let moved = tmp.join("moved");
+    fs::create_dir(&moved).unwrap();
+    fs::copy(other.join(".git"), moved.join(".git")).unwrap();
+    for (path, name) in [
+        ("outer", "outer"),
+        ("outer/deps/sub", "sub"),
+        ("other", "outer"),
+        ("on-hull", "hull"),
+        ("keel/main", "keel"),
+        ("moved", "moved"),
+        ("gone", "gone"),
+    ] {
+        assert_eq!(rvw_git::repository_name(&tmp.join(path)), name, "{path}");
+    }
     let open = |path: &Path| {
         Reader::new(
             path,
