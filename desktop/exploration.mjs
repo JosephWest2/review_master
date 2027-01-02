@@ -1127,6 +1127,7 @@ export async function exploration(page, root, env, rvw, pair, { agent, path, lis
     await page.keyboard.press("1");
     await page.locator("dialog button[type=submit]").click();
     await header.locator(".response").filter({ hasText: label }).waitFor();
+    const title = header.locator("h1");
     assert.ok(await title.evaluate((name) => name.clientWidth > 32));
     assert.equal(await page.locator(".launcher").count(), 0);
     await back.waitFor();
