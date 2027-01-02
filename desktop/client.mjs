@@ -1871,10 +1871,11 @@ async function barsWithoutRevisions(page) {
   const press = (key) => page.keyboard.press(key);
   const button = (name) => page.getByRole("button", { name, exact: true });
   const bars = () => page.locator(".top, .toolbar, footer").allTextContents();
-  // The path starts where the pickers end, and the name in one of them changes.
+  // Between the pickers and the last button the names change, and a comparison brings the
+  // menu of its views.
   const places = () =>
     page
-      .locator(".top > button, .top h1, .tools")
+      .locator(".top > button, .top h1, [aria-label='Open in editor']")
       .evaluateAll((all) =>
         all.map((el) => [el.getBoundingClientRect().x, el.getBoundingClientRect().y]),
       );
