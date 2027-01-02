@@ -1172,12 +1172,12 @@ async function fileIcons(page, config) {
   config("set", "viewer.file_icons=Material");
   // The kinds and the folders have drawings of this set, in the colors of the scheme.
   await page.locator('.file[data-path="src"] use[href="#file-icon-folder-src"]').waitFor();
-  await settled("python", ["var(--blue)", "var(--type)"]);
+  await settled("python", ["var(--function)", "var(--amber)"]);
   assert.ok(await rust.evaluate((el) => el.getBBox().width > 0));
   assert.equal(await sheet.count(), 1);
   // Another scheme has other colors near them, at once.
   config("set", "viewer.color_scheme=GitHub Dark");
-  await settled("rust", ["var(--type)"]);
+  await settled("rust", ["var(--red)"]);
   config("unset", "viewer.color_scheme");
   await settled("rust", ["var(--number)"]);
   // So has a color that a person set.
