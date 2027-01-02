@@ -1871,9 +1871,10 @@ async function barsWithoutRevisions(page) {
   const press = (key) => page.keyboard.press(key);
   const button = (name) => page.getByRole("button", { name, exact: true });
   const bars = () => page.locator(".top, .toolbar, footer").allTextContents();
+  // The path starts where the pickers end, and the name in one of them changes.
   const places = () =>
     page
-      .locator(".top > button, .top h1, .fileBar")
+      .locator(".top > button, .top h1, .tools")
       .evaluateAll((all) =>
         all.map((el) => [el.getBoundingClientRect().x, el.getBoundingClientRect().y]),
       );
