@@ -1614,13 +1614,8 @@ async function movesNote(page, items) {
   const row = page.locator(".code .row").filter({ hasText: "line 84" });
   await row.click({ position: { x: 300, y: 5 } });
   await page.locator(".code .row.active").filter({ hasText: "line 84" }).waitFor();
-  // Low enough for the note to scroll.
-  await change(page, "viewer.note_card_height", 25);
-  await page.waitForFunction(() => document.querySelector(".noteFrame").offsetHeight === 180);
   const put = await box(open);
-  // The next entry shows its note there, also one line of it. The pointer is on neither
-  // the code nor the note.
-  await page.mouse.move(8, 8);
+  // The next entry shows its note there, also one line of it.
   await page.keyboard.press("k");
   await open.getByText("One line.").waitFor();
   const short = await box();
@@ -1628,12 +1623,6 @@ async function movesNote(page, items) {
   await page.keyboard.press("j");
   await open.getByText("The scale is read").first().waitFor();
   assert.deepEqual(await box(), put);
-  // The page keys are for the code still.
-  const active = page.locator('.code[aria-label="store/count.txt"] .row.active');
-  await active.filter({ hasText: "measured" }).waitFor();
-  await page.keyboard.press("PageDown");
-  await active.filter({ hasNotText: "measured" }).waitFor();
-  assert.equal(await open.locator(".note").evaluate((el) => el.scrollTop), 0);
   // It stays in a smaller window, and is back where it was in the larger one.
   await page.setViewportSize({ width: 620, height: 400 });
   const small = await box();

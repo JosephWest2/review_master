@@ -394,6 +394,27 @@ export async function fileNotes(page, review, window) {
     await open("rows");
     await table.locator("tr").nth(1).waitFor();
     await expanded();
+    // A note that a person opened is open for the next entries too, and leaves the page
+    // keys to the code there.
+    await open("long");
+    await expanded();
+    for (const shown of [folded, expanded]) {
+      await page.keyboard.press("Shift+n");
+      await shown();
+    }
+    await page.keyboard.press("j");
+    await fits();
+    await page.keyboard.press("k");
+    await expanded();
+    await page.locator('.code[aria-label="counts.ts"] .source').first().waitFor();
+    const active = () => document.querySelector(".code .row.active")?.id;
+    const stood = await page.evaluate(active);
+    await page.keyboard.press("PageDown");
+    await page.waitForFunction(
+      (row) => document.querySelector(".code .row.active")?.id !== row,
+      stood,
+    );
+    assert.equal(await bar.evaluate((el) => el.scrollTop), 0);
     await open("inline");
     const inline = bar.locator("li code");
     await inline.waitFor();
