@@ -1198,7 +1198,8 @@ async function fileIcons(page, config) {
       .locator(`.file[data-path="${path}"] .cut`)
       .evaluate((el) => el.getBoundingClientRect().left);
   assert.ok((await left("src/plan.rs")) > (await left("src")));
-  config("unset", "viewer.file_icons", "viewer.file_icon_colors");
+  config("unset", "viewer.file_icons");
+  config("unset", "viewer.file_icon_colors");
   await settled("rust", ["var(--number)"]);
   page.off("request", listen);
   const sets = ["symbols", "material", "catppuccin", "seti", "outline"];
