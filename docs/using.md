@@ -74,7 +74,7 @@ Pointing at a name shows its signature and doc comment beside (or above) the cod
 ## Customize settings and shortcuts
 
 - Press `Ctrl-,` for searchable Settings, ask an agent, or run `rvw config`. Changes apply immediately with a notice and **Undo**.
-- **Your standing instructions** sends your personal rules to every agent. **Appearance** configures fonts, sizes, light/dark schemes, visible UI parts, and [your own CSS](styling.md).
+- **Your standing instructions** sends your personal rules to every agent. **Appearance** configures fonts, sizes, light/dark schemes, file icons and their colors, visible UI parts, and [your own CSS](styling.md).
 - Settings live in `config.toml` (live-reloaded; invalid lines are ignored and turn the gear amber; an unreadable file keeps the last valid settings and blocks saving changes until you fix it). Repositories can set review defaults (such as `review.require_read`) in `.review-master/` on the default branch. Pass `--repo <path>` to `rvw config set` to override a setting locally for one repository.
 
 ### Shortcuts

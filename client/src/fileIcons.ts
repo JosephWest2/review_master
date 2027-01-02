@@ -17,10 +17,14 @@ const byName = new Map(
   kinds.flatMap((kind) => kind[0].split(" ").map((name) => [name, kind])),
 );
 
-// The column of the set that is in the page.
+// The column of the set that is in the page. Until the first one is here, the names
+// already leave room for it.
 const [column, setColumn] = createSignal(0);
-export const hasFileIcons = () => column() > 0;
+const [shown, setShown] = createSignal(true);
+
+export { shown as fileIconsShown };
 export function fileIcon(name: string, folder: boolean) {
+  if (!column()) return;
   const key = name.toLowerCase();
   const dot = key.lastIndexOf(".");
   // Exact names come first, so that package-lock.json has the icon of Cargo.lock.
@@ -200,7 +204,7 @@ export async function applyFileIcons(set: string, colors: string) {
     text = (await sheets[`./icons/${name}.svg`]?.()) ?? "";
   } catch {
     // The daemon is gone. The tree keeps what it has, and the next change asks again.
-    if (chosen === now) chosen = { ...before, set: before.set };
+    if (chosen === now) chosen = before;
     return;
   }
   if (chosen !== now && chosen.set !== set) return;
@@ -214,6 +218,7 @@ export async function applyFileIcons(set: string, colors: string) {
     paint();
     if (sheet) document.body.prepend(sheet);
     setColumn(sheet ? head.indexOf(name) : 0);
+    setShown(set !== "None");
   });
 }
 

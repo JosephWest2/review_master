@@ -20,6 +20,8 @@ Your rules take precedence over built-in styles and settings without `!important
 | Lists and code | `--radius` of their corners, `--gap` between them |
 | Sizes (`1` is normal) | `--interface-scale` (0.75 to 1.5), `--code-scale`, `--line-spacing`, `--list-spacing`, `--prose-scale` |
 
+File icons in *Scheme* colors take the nearest of the meaning and code colors, so they follow your own.
+
 | Area | Selector |
 | --- | --- |
 | Top bar | `[data-area="top-bar"]` |
