@@ -1,0 +1,1 @@
+{"compilerOptions":{"paths":{"@babel/core":["./packages/core/src/index.ts"]}}}

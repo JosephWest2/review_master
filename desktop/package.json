@@ -1,0 +1,11 @@
+{
+  "name": "review-master",
+  "productName": "Review Master",
+  "private": true,
+  "version": "0.1.0",
+  "main": "main.cjs",
+  "devDependencies": {
+    "electron": "45.7.0",
+    "playwright-core": "1.66.0"
+  }
+}

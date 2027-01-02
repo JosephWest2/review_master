@@ -1,0 +1,258 @@
+::highlight(follow),
+::highlight(second-follow) {
+  text-decoration: underline;
+  text-decoration-color: var(--jump);
+}
+.signature,
+.removedCard,
+.followMessage {
+  display: flex;
+  align-items: center;
+  gap: 0.8rem;
+  background: var(--raised);
+  border: 1px solid var(--edge);
+  color: var(--ink);
+  box-shadow: 0 5px 17px color-mix(in srgb, var(--stock-shade) 40%, transparent);
+  border-radius: 0.45rem;
+  padding: 0.55rem 0.85rem;
+  z-index: 4;
+  max-width: min(95vw, 60rem);
+  pointer-events: none;
+}
+.signature,
+.removedCard {
+  position: fixed;
+  width: max-content;
+  min-width: min(320px, 100vw - 16px);
+  max-width: none;
+  user-select: none;
+}
+.removedCard {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.3rem;
+  padding-inline: 0;
+}
+.removedLines {
+  min-height: 0;
+  overflow: hidden;
+  font: var(--code-size) / var(--code-line) var(--mono);
+  tab-size: var(--tab-width, 4);
+}
+.removedCard .hint {
+  margin: 0 0.8rem;
+}
+/* Moving an arrow on a full-height list should not restyle all its rows. */
+@property --tip {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+/* One arrow for every card and list that opens from a name. */
+:is(.signature, .popover, .removedCard):is(
+  [data-arrow="left"],
+  [data-arrow="up"],
+  [data-arrow="down"]
+)::before {
+  content: "";
+  --tip: inherit;
+  pointer-events: none;
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  background: var(--raised);
+  border: solid var(--edge);
+  border-width: 0 0 1px 1px;
+}
+[data-arrow="left"]::before {
+  left: -6px;
+  top: calc(var(--tip) - 6px);
+  transform: rotate(45deg);
+}
+[data-arrow="up"]::before {
+  top: -6px;
+  left: calc(var(--tip) - 6px);
+  transform: rotate(135deg);
+}
+[data-arrow="down"]::before {
+  bottom: -6px;
+  left: calc(var(--tip) - 6px);
+  transform: rotate(-45deg);
+}
+.symbolCard {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 0.45rem 0.6rem;
+  overflow-wrap: anywhere;
+}
+.signature.candidateCard {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.45rem;
+  width: min(29rem, 100vw - 16px);
+}
+.candidateHeading,
+.candidateFoot,
+.candidateOpen {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+}
+.candidateHeading code {
+  color: var(--strong);
+  font: 550 1rem var(--mono);
+}
+.candidateRows {
+  min-height: 0;
+  overflow: hidden;
+}
+.candidateRow {
+  border-top: 1px solid var(--edge);
+  padding: 0.35rem 0;
+}
+/* Only the list that a key opens has rows to click. */
+.signature .candidateRow + .candidateRow {
+  border-color: transparent;
+}
+.candidateRow code {
+  display: block;
+  font: 0.92rem / 1.4 var(--mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.candidatePath,
+.candidateFoot {
+  display: flex;
+  color: var(--muted);
+  font-size: 0.86rem;
+}
+.candidatePath .cut {
+  direction: rtl;
+  text-align: left;
+}
+.candidateOpen {
+  gap: 0.3rem;
+  color: var(--ink);
+}
+.candidateFoot {
+  padding-top: 0.4rem;
+  border-top: 1px solid var(--edge);
+}
+.symbolCard .declaration,
+.symbolCard .documentation {
+  grid-column: 1 / -1;
+  align-self: stretch;
+  min-width: 0;
+}
+.symbolCard .declaration {
+  white-space: pre-wrap;
+  tab-size: var(--tab-width, 4);
+  user-select: text;
+}
+.signature .declaration {
+  overflow: hidden;
+}
+.signature .documentation {
+  /* Size the card to the declaration and location. Prose wraps inside it. */
+  contain: inline-size;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: var(--card-lines, 9);
+  overflow: hidden;
+}
+.symbolCard .documentation {
+  grid-row: 2;
+  line-height: 1.45;
+  border-top: 1px solid var(--edge);
+  padding-top: 0.1rem;
+}
+/* No `* + *`: it would restyle the whole file on each new row beside an open list. */
+.documentation > * {
+  margin: 0.35rem 0 0;
+}
+.documentation > .docTag + .docTag {
+  margin-top: 0.18rem;
+}
+.documentation code,
+.documentation pre {
+  font: 0.94rem / 1.45 var(--mono);
+  white-space: pre-wrap;
+  color: var(--ink);
+  background: var(--line);
+  border-radius: 0.25rem;
+  padding-inline: 0.24rem;
+}
+.documentation pre {
+  padding-inline: 0.55rem;
+  border-block: 0.4rem solid var(--panel);
+  overflow: clip;
+  tab-size: var(--tab-width, 4);
+  background: var(--panel);
+}
+.documentation ul,
+.documentation ol {
+  padding-left: 1.6rem;
+}
+.documentation li::marker,
+.documentation .docLabel {
+  color: var(--blue);
+}
+.documentation .docLabel {
+  font-weight: 550;
+}
+.documentation .docType {
+  color: var(--muted);
+}
+.docHeading {
+  display: block;
+}
+.definitionPath {
+  display: flex;
+  align-items: baseline;
+  min-width: 0;
+  gap: 0.55rem;
+  color: var(--muted);
+  font-size: 0.88rem;
+}
+.definitionPath strong {
+  color: var(--strong);
+  font-weight: 550;
+  max-width: 45%;
+}
+.signature:not(.aboveSource) .definitionPath strong {
+  max-width: none;
+}
+/* Reserve the last row for provenance even when the viewport limits the card. */
+.signature.aboveSource {
+  grid-template-rows: minmax(0, max-content) auto;
+  row-gap: 0.3rem;
+  padding-block: 0.45rem;
+  overflow: clip;
+  overflow-clip-margin: 7px;
+}
+.signature.aboveSource:has(.documentation) {
+  grid-template-rows: minmax(0, max-content) minmax(0, auto) auto;
+}
+.signature.aboveSource .documentation {
+  /* There the lines cost more of the code: 5 for 9. */
+  -webkit-line-clamp: max(1, round(var(--card-lines, 9) * 5 / 9));
+}
+.symbolCard .declaration {
+  font: var(--code-size) / calc(1.6 * var(--line-spacing, 1)) var(--mono);
+}
+.provenance {
+  flex: none;
+  font-size: 0.85rem;
+  background: var(--highlight);
+  color: var(--blue);
+  padding: 0.09rem 0.45rem;
+  border-radius: 0.3rem;
+}
+.followMessage {
+  position: fixed;
+  bottom: 3.6rem;
+  align-self: center;
+  overflow-wrap: anywhere;
+}

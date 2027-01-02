@@ -1,0 +1,120 @@
+ActionScript	Packages	*.as
+AppleScript	Packages	*.applescript #!osascript
+Batch File	Packages	*.bat *.cmd
+Clojure	Packages	*.clj *.cljs *.cljc *.edn
+D	Packages	*.d
+Erlang	Packages	*.erl *.hrl #!escript
+Graphviz (DOT)	Packages	*.dot *.gv
+Groovy	Packages	*.groovy *.gvy *.gradle Jenkinsfile #!groovy
+Haskell	Packages	*.hs
+Java Server Page (JSP)	Packages	*.jsp
+Java Properties	Packages	*.properties
+BibTeX	Packages	*.bib
+LaTeX	Packages	*.tex *.ltx
+TeX	Packages	*.sty *.cls
+Lisp	Packages	*.lisp *.lsp *.el *.scm *.ss #!sbcl #!guile
+MATLAB	Packages	*.matlab
+OCaml	Packages	*.ml *.mli #!ocaml
+OCamllex	Packages	*.mll
+OCamlyacc	Packages	*.mly
+Objective-C++	Packages	*.mm
+Objective-C	Packages	*.m
+Pascal	Packages	*.pas *.dpr
+Perl	Packages	*.pl *.pm *.pod *.t #!perl
+R	Packages	*.r Rprofile .Rprofile #!Rscript
+HTML (Rails)	Packages	*.html.erb *.rhtml
+JavaScript (Rails)	Packages	*.js.erb
+SQL (Rails)	Packages	*.sql.erb
+Ruby Haml	Packages	*.haml
+Ruby on Rails	Packages	*.builder *.rxml
+Ruby	Packages	*.rb *.rake *.gemspec *.podspec *.jbuilder *.rabl *.ru Rakefile Gemfile Guardfile Capfile Podfile Fastfile Appfile Brewfile Vagrantfile Berksfile Dangerfile .irbrc .pryrc #!ruby #!jruby
+reStructuredText	Packages	*.rst
+Scala	Packages	*.scala *.sbt #!scala
+Tcl	Packages	*.tcl #!tclsh #!wish
+Textile	Packages	*.textile
+AWK	AWK	*.awk #!awk #!gawk
+Ada	Ada	*.adb *.ads *.gpr
+Apache Conf	Apache	.htaccess
+AsciiDoc (Asciidoctor)	AsciiDoc	*.adoc *.asciidoc
+CFML	CFML	*.cfm *.cfml *.cfc
+CMake	CMake	*.cmake CMakeLists.txt
+COBOL	COBOL	*.cob *.cbl
+CUE	CUE	*.cue
+Caddyfile	Caddy	Caddyfile
+CoffeeScript	CoffeeScript	*.coffee *.cson Cakefile #!coffee
+Crontab	Crontab	crontab
+Crystal	Crystal	*.cr #!crystal
+Dart	Dart	*.dart #!dart
+DotENV	DotENV	.env .env.example .env.sample .env.template .env.dist .env.local .env.test .env.test.local .env.development .env.development.local .env.production .env.production.local .env.staging .envrc
+Elixir	Elixir	*.ex *.exs #!elixir
+HTML (EEx)	Elixir	*.html.eex *.html.leex *.heex
+Elm	Elm	*.elm
+Fish	Fish	*.fish #!fish
+GDScript (Godot Engine)	GDScript-sublime	*.gd
+GLSL	GLSL	*.glsl *.vert *.frag *.geom *.tesc *.tese *.comp *.vsh *.fsh
+Gomod	Gomod	go.mod go.work
+Gosum	Gomod	go.sum go.work.sum
+HTML (Twig)	HTML_(Twig)	*.twig
+Idris	Idris2	*.idr
+jsonnet	Jsonnet	*.jsonnet *.libsonnet
+Julia	Julia	*.jl #!julia
+Kotlin	Kotlin	*.kt *.kts #!kotlin
+LLVM	LLVM	*.ll
+Lean 4	Lean	*.lean
+MediaWiki	MediaWiki	*.mediawiki
+NSIS	NSIS	*.nsi *.nsh
+nginx	Nginx	nginx.conf mime.types fastcgi_params scgi_params uwsgi_params
+Ninja	Ninja	*.ninja
+Nix	Nix	*.nix
+orgmode	Org_mode	*.org
+PowerShell	PowerShell	*.ps1 *.psm1 *.psd1 #!pwsh
+Protocol Buffer (TEXT)	Protobuf	*.pbtxt *.textproto *.prototxt
+Puppet	Puppet	*.pp
+PureScript	PureScript	*.purs
+QML	QML	*.qml
+Robot Framework	Robot	*.robot
+SCSS	SCSS_Sass	*.scss
+Sass	SCSS_Sass	*.sass
+Ruby Slim	Slim	*.slim
+VHDL	SmartVHDL	*.vhd *.vhdl
+Stylus	Stylus	*.styl
+Solidity	SublimeEthereum	*.sol
+Vyper	SublimeEthereum	*.vy
+JQ	SublimeJQ	*.jq #!jq
+Svelte	Svelte	*.svelte
+Swift	Swift	*.swift #!swift
+SystemVerilog	SystemVerilog	*.sv *.svh *.v *.vh
+VimL	VimL	*.vim vimrc .vimrc gvimrc .gvimrc .ideavimrc
+Vue Component	Vue	*.vue
+Zig	Zig	*.zig *.zon
+gnuplot	gnuplot	*.gnuplot *.plt
+Odin	sublime-odin	*.odin
+Typst	typst-syntax-highlight	*.typ
+WGSL	vscode-wgsl	*.wgsl
+C	Packages	
+C++	Packages	
+CSS	Packages	
+HTML	Packages	
+JSON	Packages	
+Java	Packages	
+Javadoc	Packages	
+Python	Packages	
+Regular Expressions (Python)	Packages	
+Regular Expression	Packages	
+SQL	Packages	
+Bourne Again Shell (bash)	Packages	
+Shell-Unix-Generic	Packages	
+commands-builtin-shell-bash	Packages	
+XML	Packages	
+YAML	Packages	
+camlp4	Packages	
+Plain Text	Packages	
+JavaScript (Babel)	JavaScript_(Babel)	
+Regular Expressions (Javascript)	Packages	
+GraphQL	GraphQL	
+CFML Script	CFML	
+CFML Script (Tags)	CFML	
+CMakeCommands	CMake	
+Regular Expressions (Elixir)	Elixir	
+TypeScript	TypeScript	
+Typst Code	typst-syntax-highlight	

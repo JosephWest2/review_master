@@ -1,0 +1,88 @@
+.marker.annotation {
+  --note: var(--annotation);
+}
+.sign-of[data-kind="annotation"] {
+  --note: var(--annotation);
+  width: min(var(--sign-width), var(--sign-height));
+  border-radius: 50%;
+  &::after {
+    content: none;
+  }
+}
+.threadMarks .marker.annotation {
+  left: auto;
+  right: 0;
+}
+/* A comment and a note on one line share the room before its number. */
+.code .marker:has(+ .annotation),
+.code .marker + .marker.annotation {
+  --pair: min(1.2rem, (var(--mark-room) - 0.06rem) / 2);
+  --sign-width: var(--pair);
+  width: calc(var(--mark-left) + var(--pair));
+}
+.code .marker.many:has(+ .annotation) > .sign-of {
+  /* A bold digit is up to 0.7 of this wide in some system fonts. */
+  font-size: min(0.78rem, var(--pair) * 0.7);
+}
+.code .marker + .marker.annotation {
+  left: calc(var(--mark-left) + var(--mark-room) - var(--pair));
+  width: var(--pair);
+  padding-left: 0;
+}
+.annotationBox .contents section {
+  padding: 1rem;
+  overflow-wrap: anywhere;
+  border-top: 1px solid var(--edge);
+}
+.annotationBox b {
+  color: var(--annotation);
+}
+.agentBanner {
+  display: flex;
+  align-items: baseline;
+  gap: 1rem;
+  background: var(--raised);
+  border-bottom: 1px solid var(--edge);
+  padding: 0.4rem 1rem;
+  max-height: 18vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.agentBanner.bar {
+  --bar-row: 2.4rem;
+  gap: 1rem;
+  padding: 0 0 0 1rem;
+}
+.agentBanner span {
+  color: var(--blue);
+}
+.agentBanner button {
+  margin-left: auto;
+}
+.agentBanner .markdown,
+.locations .markdown {
+  margin: 0;
+  padding: 0;
+  font: inherit;
+}
+.locations :is(.locationHeader, .results) .markdown > * {
+  margin: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.results button.agentPlace {
+  grid-template-columns: minmax(0, 1fr) 5rem minmax(0, 3fr);
+}
+.results button.agentPlace:disabled {
+  opacity: 0.8;
+  cursor: default;
+}
+.agentPlace .placeText {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+}
+.results button.agentPlace:disabled small:last-child {
+  color: var(--amber);
+}

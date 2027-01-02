@@ -1,0 +1,4 @@
+/* entry: css.def.skipped-stylesheet */
+:root { --brand-dark: navy; --gap: 1rem; }
+/*         ^ def dark */
+/*                             ^ def gap */
